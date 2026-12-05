@@ -10,6 +10,7 @@ import {
   isProtectedProjectPath,
   parseAgentToolInput,
   type AgentToolExecutor,
+  type FileReadSnapshot,
   type FileWriteOptions,
 } from "@ai-workspace/agent-core";
 import {
@@ -107,7 +108,7 @@ export class LocalProjectExecutor implements AgentToolExecutor {
   async readFileSnapshot(
     relPath: string,
     signal?: AbortSignal,
-  ): Promise<{ path: string; content: string; revision: string }> {
+  ): Promise<FileReadSnapshot> {
     const buffer = this.readBuffer(relPath, signal);
     return { path: relPath, content: buffer.toString("utf8"), revision: revision(buffer) };
   }
@@ -127,8 +128,21 @@ export class LocalProjectExecutor implements AgentToolExecutor {
     if (!created && !fs.lstatSync(target).isFile())
       throw new Error("Cannot overwrite an existing directory or special file");
     const prior = created ? null : revision(this.readBuffer(args.path, options.signal));
-    if (args.expectedRevision !== undefined && args.expectedRevision !== prior)
-      throw new Error("REVISION_CONFLICT: File changed since it was opened");
+    const expectedRevision = args.expectedRevision;
+    if (created) {
+      if (
+        expectedRevision !== undefined &&
+        expectedRevision !== null &&
+        expectedRevision !== ""
+      )
+        throw new Error("REVISION_CONFLICT: New files require a create-only revision");
+    } else if (
+      typeof expectedRevision !== "string" ||
+      expectedRevision.length === 0 ||
+      expectedRevision !== prior
+    ) {
+      throw new Error("REVISION_CONFLICT: Existing files require their current revision");
+    }
     const parentRelative = path.relative(this.rootPath, path.dirname(target));
     let parent = this.rootPath;
     for (const part of parentRelative.split(path.sep).filter(Boolean)) {

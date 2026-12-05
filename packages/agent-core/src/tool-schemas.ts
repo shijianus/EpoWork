@@ -65,6 +65,7 @@ const content = z
     "File exceeds byte limit",
   );
 export const FileRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const ExpectedFileRevisionSchema = z.union([FileRevisionSchema, z.literal("")]).nullable().optional();
 
 export const AgentToolSchemas = {
   list_files: z.object({ dir: directory }).strict(),
@@ -74,7 +75,7 @@ export const AgentToolSchemas = {
     .object({
       path: FilePathSchema,
       content,
-      expectedRevision: FileRevisionSchema.nullable().optional(),
+      expectedRevision: ExpectedFileRevisionSchema,
     })
     .strict(),
   delete_file: z.object({ path: FilePathSchema }).strict(),

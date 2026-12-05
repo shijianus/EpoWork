@@ -1,0 +1,121 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
+
+const scriptPath = fileURLToPath(import.meta.url);
+const args = process.argv.slice(2);
+const value = (key, fallback = "") => {
+  const index = args.indexOf(key);
+  return index < 0 ? fallback : args[index + 1] ?? fallback;
+};
+const role = value("--role", "executor");
+const marker = value("--marker");
+const journal = value("--journal");
+const helper = value("--helper");
+const fixture = value("--fixture");
+const probe = value("--probe");
+const depth = value("--depth", "2");
+const holdMs = value("--hold-ms", "30000");
+
+function log(event) {
+  appendFileSync(journal, `${JSON.stringify({ at: new Date().toISOString(), marker, pid: process.pid, ppid: process.ppid, ...event })}\n`);
+}
+
+function fixtureArgs(mode = "tree") {
+  const target = [
+    fixture,
+    "--marker",
+    marker,
+    "--journal",
+    journal,
+    "--role",
+    `${role}-root`,
+    "--mode",
+    mode,
+    "--depth",
+    depth,
+    "--hold-ms",
+    holdMs,
+    "--exit-code",
+    "0",
+    "--probe",
+    probe,
+  ];
+  if (role === "nested") target.push("--breakaway-probe");
+  return target;
+}
+
+function launchHelper(targetArgs, label) {
+  const token = randomBytes(16).toString("hex");
+  const prefix = `\x1eEPOJOB:${token}:`;
+  const child = spawn(
+    helper,
+    [
+      "--owner",
+      String(process.pid),
+      "--ancestor",
+      String(process.ppid),
+      "--token",
+      token,
+      "--verbatim",
+      "0",
+      "--",
+      process.execPath,
+      ...targetArgs,
+    ],
+    { cwd: process.cwd(), env: process.env, windowsHide: true, stdio: ["pipe", "ignore", "pipe"] },
+  );
+  let pending = "";
+  const decoder = new StringDecoder("utf8");
+  child.stderr.on("data", (chunk) => {
+    pending += decoder.write(chunk);
+    let newline;
+    while ((newline = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, newline).replace(/\r$/, "");
+      pending = pending.slice(newline + 1);
+      if (!line.startsWith(prefix)) {
+        log({ type: "helper-stderr", label, line });
+        continue;
+      }
+      try {
+        log({ type: "helper-event", label, helperPid: child.pid, event: JSON.parse(line.slice(prefix.length)) });
+      } catch (error) {
+        log({ type: "helper-protocol-error", label, message: String(error), line });
+      }
+    }
+  });
+  child.once("error", (error) => log({ type: "helper-error", label, message: error.message }));
+  child.once("close", (code, signal) => {
+    pending += decoder.end();
+    if (pending.startsWith(prefix)) {
+      try {
+        log({ type: "helper-event", label, helperPid: child.pid, event: JSON.parse(pending.slice(prefix.length)) });
+      } catch (error) {
+        log({ type: "helper-protocol-error", label, message: String(error), line: pending });
+      }
+    }
+    log({ type: "helper-close", label, helperPid: child.pid, code, signal });
+  });
+  child.stdin.on("error", () => undefined);
+  return child;
+}
+
+log({ type: "host", role, phase: "start" });
+if (role === "main") {
+  const child = spawn(process.execPath, [scriptPath, "--role", "executor", ...args.slice(args.indexOf("--role") + 2)], {
+    cwd: process.cwd(),
+    env: process.env,
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  log({ type: "host", role, phase: "spawned", childPid: child.pid });
+  child.once("error", (error) => log({ type: "host", role, phase: "error", message: error.message }));
+} else if (role === "executor") {
+  launchHelper(fixtureArgs(), role);
+} else if (role === "nested") {
+  launchHelper(fixtureArgs("tree"), "nested-inner");
+} else {
+  throw new Error(`Unknown host role ${role}`);
+}

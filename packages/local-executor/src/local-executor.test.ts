@@ -51,7 +51,10 @@ describe("local-executor real project filesystem, git and shell", () => {
     const executor = executorAt(root);
     expect((await executor.execCommand("npm test")).exitCode).toBe(0);
     expect((await executor.execCommand("npm run build")).exitCode).toBe(0);
-    await executor.writeFile("src/index.mjs", "export const broken = ;\n");
+    const current = await executor.readFileSnapshot("src/index.mjs");
+    await executor.writeFile("src/index.mjs", "export const broken = ;\n", {
+      expectedRevision: current.revision,
+    });
     const failed = await executor.execCommand("npm run build");
     expect(failed.exitCode).not.toBe(0);
     expect(failed.stderr).toContain("SyntaxError");
@@ -172,21 +175,55 @@ describe("local-executor real project filesystem, git and shell", () => {
     expect(await executor.grepFiles("SECRET")).toEqual([]);
     expect(fs.readFileSync(path.join(root, ".env.local"), "utf8")).toBe("SECRET_VALUE");
   });
-  it("returns revisions, rejects stale/create-only writes and preserves original content", async () => {
+  it("requires a fresh revision for existing files and preserves create-only writes", async () => {
     const executor = executorAt(makeTempDir());
     const first = await executor.writeFile("a.txt", "one", { expectedRevision: null });
     const snapshot = await executor.readFileSnapshot("a.txt");
     expect(snapshot.revision).toBe(first.revision);
-    const second = await executor.writeFile("a.txt", "two", { expectedRevision: first.revision });
+    expect(snapshot).toEqual({ path: "a.txt", content: "one", revision: first.revision });
+
+    await expect(executor.writeFile("a.txt", "missing revision")).rejects.toThrow(
+      "REVISION_CONFLICT",
+    );
+    expect(await executor.readFile("a.txt")).toBe("one");
+
+    const second = await executor.writeFile("a.txt", "two", {
+      expectedRevision: snapshot.revision,
+    });
     expect(second.created).toBe(false);
     await expect(
       executor.writeFile("a.txt", "lost update", { expectedRevision: first.revision }),
     ).rejects.toThrow("REVISION_CONFLICT");
     await expect(
-      executor.writeFile("a.txt", "overwrite", { expectedRevision: null }),
+      executor.writeFile("a.txt", "create only", { expectedRevision: null }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    await expect(
+      executor.writeFile("a.txt", "empty create only", { expectedRevision: "" }),
     ).rejects.toThrow("REVISION_CONFLICT");
     expect(await executor.readFile("a.txt")).toBe("two");
-    expect(await executor.listFiles()).toEqual(["a.txt"]);
+
+    const created = await executor.writeFile("new.txt", "created", { expectedRevision: "" });
+    expect(created.created).toBe(true);
+    expect(await executor.readFile("new.txt")).toBe("created");
+    await expect(
+      executor.writeFile("another.txt", "not create-only", { expectedRevision: first.revision }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    expect(fs.existsSync(path.join(executor.rootPath, "another.txt"))).toBe(false);
+    expect(await executor.listFiles()).toEqual(["a.txt", "new.txt"]);
+  });
+  it("rejects a write when an external edit changes the read snapshot", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    fs.writeFileSync(path.join(root, "outside-edit.txt"), "original");
+    const snapshot = await executor.readFileSnapshot("outside-edit.txt");
+    fs.writeFileSync(path.join(root, "outside-edit.txt"), "external update");
+
+    await expect(
+      executor.writeFile("outside-edit.txt", "agent update", {
+        expectedRevision: snapshot.revision,
+      }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    expect(await executor.readFile("outside-edit.txt")).toBe("external update");
   });
   it("bounds actual UTF-8 byte sizes and rejects an aborted write before creating paths", async () => {
     const root = makeTempDir();
@@ -225,7 +262,8 @@ describe("local-executor real project filesystem, git and shell", () => {
     const committed = await executor.gitCommit("safe initial commit");
     expect(committed.exitCode, committed.stdout).toBe(0);
     expect(fs.existsSync(hookMarker)).toBe(false);
-    await executor.writeFile("README.md", "changed\n");
+    const readme = await executor.readFileSnapshot("README.md");
+    await executor.writeFile("README.md", "changed\n", { expectedRevision: readme.revision });
     expect(await executor.gitDiff()).toContain("+changed");
     fs.appendFileSync(
       path.join(root, ".git", "config"),

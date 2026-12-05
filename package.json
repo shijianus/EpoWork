@@ -23,7 +23,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "vitest run",
+    "test": "node scripts/build-windows-job.mjs --test && vitest run",
     "test:unit": "vitest run packages/",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test",

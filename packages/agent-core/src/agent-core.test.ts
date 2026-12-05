@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ApprovalManager,
+  dispatchAgentTool,
   ExecutionPolicy,
   parseAgentToolInput,
+  type AgentToolExecutor,
   type ApprovalBinding,
 } from "./index.js";
 
@@ -76,6 +78,27 @@ describe("agent-core policy and approval manager", () => {
   ])("rejects protected or non-relative tool paths: %s", (path) => {
     expect(() => parseAgentToolInput("read_file", { path })).toThrow();
     expect(new ExecutionPolicy().evaluate("read_file", { path }).action).toBe("deny");
+  });
+  it("exposes snapshot revisions from read_file for revision-bound writes", async () => {
+    const snapshot = {
+      path: "src/a.ts",
+      content: "export const value = 1;\n",
+      revision: "a".repeat(64),
+    };
+    const readFileSnapshot = vi.fn(async () => snapshot);
+    const executor = { readFileSnapshot } as unknown as AgentToolExecutor;
+
+    await expect(
+      dispatchAgentTool(executor, "read_file", { path: "src/a.ts" }),
+    ).resolves.toEqual(snapshot);
+    expect(readFileSnapshot).toHaveBeenCalledWith("src/a.ts", undefined);
+    expect(
+      parseAgentToolInput("write_file", {
+        path: snapshot.path,
+        content: "export const value = 2;\n",
+        expectedRevision: snapshot.revision,
+      }).expectedRevision,
+    ).toBe(snapshot.revision);
   });
   it("strict schemas reject unknown arguments and preserve full content in parsed writes", () => {
     expect(() => parseAgentToolInput("read_file", { path: "a", projectRoot: "/escape" })).toThrow();

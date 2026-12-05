@@ -111,3 +111,10 @@
 - Windows actual detached-orphan probing confirmed a remaining containment limitation after a parent exits. Test processes were independently cleaned. This is not an OS sandbox or an all-descendants cleanup guarantee; RC remains blocked pending containment and installation/live acceptance.
 - Added guarded NSIS installed-artifact/provenance/retention scripts and CI steps; scripts were parsed on Windows PowerShell after adding UTF-8 BOM compatibility. Did not run installation/uninstallation on the current non-disposable user host.
 - Initial whole-source test failures were retained and fixed: Windows Git rejected its null-device configuration path, an outdated create-directory fixture conflicted with no-overwrite semantics, provider tool helpers were missing, and new React lint rules exposed unsafe render refs/effects. Generated Playwright report bundles are excluded from ESLint as generated artifacts; production/source tests remain covered.
+
+## 2026-12-06 — CLOSE-R0 recovery checkpoint (WIP, unverified)
+
+- Resumed at `18a4e6c3cdc36d6a52574d2201fd8188ba0f0dc1` on `desktop/stage1-readiness`; initial staged diff was empty. Captured tracked diff against HEAD, staged/unstaged patches, status, branch/HEAD/recent commits, and all 11 untracked source/test files outside the repository at `../EpoWork-recovery-20261206-030923`; all manifest SHA256 checks passed. No `node_modules`, ignored release output, or generated test data was included.
+- Existing ignored `apps/desktop/release/win-unpacked` and generated test/provenance directories were observed. A process inventory found no EpoWork build, Electron, MSVC or NSIS process; unrelated host Node services were left untouched.
+- Confirmed DPR-04/05/07/08 remain `IN_PROGRESS`; their authoritative definitions and acceptance criteria were read from `CHECKLIST.log`. No new status is verified by this recovery checkpoint.
+- Recovery backup path: `D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork-recovery-20261206-030923`. This checkpoint is not a release or product-verification claim.

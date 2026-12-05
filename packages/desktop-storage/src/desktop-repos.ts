@@ -1,6 +1,6 @@
 import path from "node:path";
 import { AgentEventSchema, type AgentEvent, type RunStatus } from "@ai-workspace/contracts";
-import type { D1DatabaseLike } from "@ai-workspace/database";
+import type { D1DatabaseLike, D1PreparedStatementLike } from "@ai-workspace/database";
 import { createId } from "@ai-workspace/shared";
 import { LOCAL_DESKTOP_USER_ID } from "./sqlite-db.js";
 
@@ -112,6 +112,9 @@ type StatusUpdate = {
   inputTokens?: number;
   outputTokens?: number;
 };
+type EventInsertPlan =
+  | { inserted: false; seq: number }
+  | { inserted: true; seq: number; event: AgentEvent };
 type EventRow = {
   id: string;
   run_id: string;
@@ -203,7 +206,44 @@ export class DesktopRunRepository {
     return (await this.findById(runId))!;
   }
 
-  private async insertEvent(event: AgentEvent): Promise<{ inserted: boolean; seq: number }> {
+  private validateStatusUpdate(current: DesktopRunRow, updates: StatusUpdate): void {
+    if (TERMINAL.has(current.status)) return;
+    if (current.status !== updates.status && !NEXT[current.status].includes(updates.status)) {
+      throw new Error(`Invalid run transition: ${current.status} -> ${updates.status}`);
+    }
+    for (const tokens of [updates.inputTokens, updates.outputTokens]) {
+      if (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 0))
+        throw new Error("Invalid run usage.");
+    }
+  }
+
+  private statusStatement(
+    runId: string,
+    current: DesktopRunRow,
+    updates: StatusUpdate,
+    now: string,
+  ): D1PreparedStatementLike {
+    return this.db
+      .prepare(
+        `UPDATE runs SET status = ?, error_message = ?, input_tokens = COALESCE(?, input_tokens),
+        output_tokens = COALESCE(?, output_tokens), started_at = COALESCE(started_at, ?), ended_at = COALESCE(ended_at, ?), updated_at = ?
+        WHERE id = ? AND user_id = ? AND status = ?`,
+      )
+      .bind(
+        updates.status,
+        updates.errorMessage === undefined ? current.error_message : updates.errorMessage,
+        updates.inputTokens ?? null,
+        updates.outputTokens ?? null,
+        updates.status === "running" ? now : null,
+        TERMINAL.has(updates.status) ? now : null,
+        now,
+        runId,
+        LOCAL_DESKTOP_USER_ID,
+        current.status,
+      );
+  }
+
+  private async prepareEventInsert(event: AgentEvent): Promise<EventInsertPlan> {
     AgentEventSchema.parse(event);
     const run = await this.findById(event.runId);
     if (!run) throw new Error("Event run not found.");
@@ -229,9 +269,32 @@ export class DesktopRunRepository {
       .first<{ seq: number | null }>();
     if (last?.seq != null ? event.seq !== last.seq + 1 : event.seq !== 0 && event.seq !== 1)
       throw new Error("Run event sequence must be contiguous.");
-    await this.db
+    return { inserted: true, seq: event.seq, event };
+  }
+
+  private eventInsertStatement(
+    event: AgentEvent,
+    expectedStatus?: RunStatus,
+  ): D1PreparedStatementLike {
+    if (expectedStatus === undefined)
+      return this.db
+        .prepare(
+          `INSERT INTO run_events (id, run_id, user_id, seq, type, payload_json, provider_raw_json, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+        )
+        .bind(
+          event.id,
+          event.runId,
+          LOCAL_DESKTOP_USER_ID,
+          event.seq,
+          event.type,
+          JSON.stringify(event.payload),
+          event.timestamp,
+        );
+    return this.db
       .prepare(
-        `INSERT INTO run_events (id, run_id, user_id, seq, type, payload_json, provider_raw_json, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+        `INSERT INTO run_events (id, run_id, user_id, seq, type, payload_json, provider_raw_json, created_at)
+        SELECT ?, ?, ?, ?, ?, ?, NULL, ?
+        WHERE EXISTS (SELECT 1 FROM runs WHERE id = ? AND user_id = ? AND status = ?)`,
       )
       .bind(
         event.id,
@@ -241,13 +304,50 @@ export class DesktopRunRepository {
         event.type,
         JSON.stringify(event.payload),
         event.timestamp,
-      )
-      .run();
-    return { inserted: true, seq: event.seq };
+        event.runId,
+        LOCAL_DESKTOP_USER_ID,
+        expectedStatus,
+      );
+  }
+
+  private async insertEvent(event: AgentEvent): Promise<{ inserted: boolean; seq: number }> {
+    const plan = await this.prepareEventInsert(event);
+    if (!plan.inserted) return plan;
+    await this.eventInsertStatement(plan.event).run();
+    return { inserted: true, seq: plan.seq };
+  }
+
+  private async atomicStatusAndEvent(
+    event: AgentEvent,
+    updates: StatusUpdate,
+  ): Promise<{ inserted: boolean; seq: number }> {
+    const plan = await this.prepareEventInsert(event);
+    if (!plan.inserted) return plan;
+    const current = await this.findById(event.runId);
+    if (!current) throw new Error("Run not found.");
+    this.validateStatusUpdate(current, updates);
+    const now = new Date().toISOString();
+    if (!this.db.batch) throw new Error("Atomic run status and event writes are unavailable.");
+    const resultingStatus = TERMINAL.has(current.status) ? current.status : updates.status;
+    const statements = TERMINAL.has(current.status)
+      ? [this.eventInsertStatement(plan.event, resultingStatus)]
+      : [
+          this.statusStatement(event.runId, current, updates, now),
+          this.eventInsertStatement(plan.event, resultingStatus),
+        ];
+    await this.db.batch(statements);
+    return { inserted: true, seq: plan.seq };
   }
 
   appendEvent(event: AgentEvent): Promise<{ inserted: boolean; seq: number }> {
     return this.serial(() => this.insertEvent(event));
+  }
+
+  appendEventWithStatus(
+    event: AgentEvent,
+    updates: StatusUpdate,
+  ): Promise<{ inserted: boolean; seq: number }> {
+    return this.serial(() => this.atomicStatusAndEvent(event, updates));
   }
 
   appendEventForRun(
@@ -271,6 +371,50 @@ export class DesktopRunRepository {
     });
   }
 
+  transitionWithEvent(
+    runId: string,
+    updates: StatusUpdate,
+    event: Pick<AgentEvent, "type" | "payload">,
+  ): Promise<AgentEvent> {
+    return this.serial(async () => {
+      const last = await this.db
+        .prepare("SELECT MAX(seq) AS seq FROM run_events WHERE run_id = ?")
+        .bind(runId)
+        .first<{ seq: number | null }>();
+      const created: AgentEvent = {
+        id: createId("evt"),
+        runId,
+        seq: (last?.seq ?? 0) + 1,
+        timestamp: new Date().toISOString(),
+        ...event,
+      };
+      await this.atomicStatusAndEvent(created, updates);
+      return created;
+    });
+  }
+
+  recordFinalUsage(
+    runId: string,
+    updates: Pick<StatusUpdate, "inputTokens" | "outputTokens">,
+  ): Promise<void> {
+    return this.serial(async () => {
+      const current = await this.findById(runId);
+      if (!current) throw new Error("Run not found.");
+      if (!TERMINAL.has(current.status)) return;
+      for (const tokens of [updates.inputTokens, updates.outputTokens]) {
+        if (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 0))
+          throw new Error("Invalid run usage.");
+      }
+      await this.db
+        .prepare(
+          `UPDATE runs SET input_tokens = COALESCE(?, input_tokens), output_tokens = COALESCE(?, output_tokens)
+          WHERE id = ? AND user_id = ? AND status IN ('completed', 'failed', 'cancelled', 'interrupted')`,
+        )
+        .bind(updates.inputTokens ?? null, updates.outputTokens ?? null, runId, LOCAL_DESKTOP_USER_ID)
+        .run();
+    });
+  }
+
   async recoverInterruptedRuns(): Promise<Array<{ runId: string; status: "interrupted" }>> {
     const rows = (
       await this.db
@@ -284,11 +428,14 @@ export class DesktopRunRepository {
     for (const run of rows) {
       const error =
         "Application or executor stopped before completion. Review previous changes before starting a new task; operations were not replayed.";
-      await this.updateStatus(run.id, { status: "interrupted", errorMessage: error });
-      await this.appendEventForRun(run.id, {
-        type: "run.failed",
-        payload: { error, interrupted: true, recoveredAfterRestart: true },
-      });
+      await this.transitionWithEvent(
+        run.id,
+        { status: "interrupted", errorMessage: error },
+        {
+          type: "run.failed",
+          payload: { error, interrupted: true, recoveredAfterRestart: true },
+        },
+      );
       recovered.push({ runId: run.id, status: "interrupted" });
     }
     return recovered;

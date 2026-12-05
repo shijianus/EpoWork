@@ -5,7 +5,7 @@
 最后更新时间: 2026-12-06 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
 当前进行中的任务: DESKTOP-P1 Stage 1 Product Readiness (DPR-01 ~ DPR-08，新增关联修复，保留历史验证记录)；DESK-11 / DESK-12 未完成；P1-15 保持 BLOCKED
-项目总体进度: 原P0/AUDIT/P1/P2/DESK历史记录保留；本轮DPR关联修复与验收如下。Stage 1总体IN_PROGRESS，RC放行BLOCKED；最终默认205 PASS/3 live SKIPPED，源码Electron18 PASS，实际安装和live未完成
+项目总体进度: 原P0/AUDIT/P1/P2/DESK历史记录保留；本轮恢复分支截至 18a4e6c 的 tracked/untracked 实现已独立备份并完成SHA256校验，正在集成与复验；所有新阶段仍为WIP，Stage 1总体IN_PROGRESS，RC放行BLOCKED。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:

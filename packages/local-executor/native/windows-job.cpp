@@ -1,0 +1,640 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <process.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <cwchar>
+#include <exception>
+#include <limits>
+#include <new>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+constexpr DWORD kFailure = 125;
+constexpr DWORD kCancelled = 130;
+constexpr DWORD kTimedOut = 124;
+constexpr ULONGLONG kDrainTimeoutMs = 10000;
+constexpr DWORD kLimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+struct Failure {
+  const char* operation;
+  DWORD error;
+};
+[[noreturn]] void Fail(const char* operation, DWORD error = GetLastError()) {
+  throw Failure{operation, error ? error : ERROR_GEN_FAILURE};
+}
+
+class Handle {
+ public:
+  Handle() = default;
+  explicit Handle(HANDLE value) : value_(value) {}
+  ~Handle() { Reset(); }
+  Handle(const Handle&) = delete;
+  Handle& operator=(const Handle&) = delete;
+  HANDLE Get() const { return value_; }
+  explicit operator bool() const { return value_ && value_ != INVALID_HANDLE_VALUE; }
+  void Reset(HANDLE value = nullptr) {
+    if (*this) CloseHandle(value_);
+    value_ = value;
+  }
+ private:
+  HANDLE value_ = nullptr;
+};
+
+std::string Number(DWORD value) { return std::to_string(static_cast<unsigned long>(value)); }
+std::string PidsJson(const std::vector<DWORD>& pids) {
+  std::string result = "[";
+  for (DWORD pid : pids) {
+    if (result.size() != 1) result += ',';
+    result += Number(pid);
+  }
+  return result + ']';
+}
+
+class Status {
+ public:
+  explicit Status(std::string token) : token_(std::move(token)) {}
+  bool Emit(const std::string& json) const {
+    // A preceding LF keeps the record on its own line even if target stderr
+    // ended mid-line. Target bytes otherwise pass through without rewriting.
+    const std::string line = "\n\x1e" "EPOJOB:" + token_ + ':' + json + '\n';
+    size_t offset = 0;
+    while (offset < line.size()) {
+      DWORD written = 0;
+      const DWORD length = static_cast<DWORD>((std::min)(
+          line.size() - offset, static_cast<size_t>(MAXDWORD)));
+      if (!WriteFile(GetStdHandle(STD_ERROR_HANDLE), line.data() + offset,
+                     length, &written, nullptr) || written == 0) return false;
+      offset += written;
+    }
+    return true;
+  }
+  void Error(const char* operation, DWORD error) const {
+    // operation is always an ASCII constant, never untrusted argv or output.
+    Emit(std::string("{\"event\":\"error\",\"operation\":\"") + operation +
+         "\",\"win32Error\":" + Number(error) + '}');
+  }
+ private:
+  std::string token_;
+};
+
+bool IsToken(const wchar_t* value) {
+  if (wcslen(value) != 32) return false;
+  for (size_t i = 0; i < 32; ++i) {
+    const wchar_t c = value[i];
+    if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') ||
+          (c >= L'A' && c <= L'F'))) return false;
+  }
+  return true;
+}
+std::string FindToken(int argc, wchar_t** argv) {
+  std::string result(32, '0');
+  unsigned matches = 0;
+  for (int i = 1; i + 1 < argc && wcscmp(argv[i], L"--") != 0; ++i) {
+    if (wcscmp(argv[i], L"--token") == 0 && IsToken(argv[i + 1])) {
+      ++matches;
+      for (size_t j = 0; j < 32; ++j) result[j] = static_cast<char>(argv[i + 1][j]);
+    }
+  }
+  return matches == 1 ? result : std::string(32, '0');
+}
+DWORD ParsePid(const wchar_t* text) {
+  if (!*text) Fail("Arguments", ERROR_INVALID_PARAMETER);
+  uint64_t value = 0;
+  for (const wchar_t* p = text; *p; ++p) {
+    if (*p < L'0' || *p > L'9') Fail("Arguments", ERROR_INVALID_PARAMETER);
+    value = value * 10 + static_cast<unsigned>(*p - L'0');
+    if (value > MAXDWORD) Fail("Arguments", ERROR_INVALID_PARAMETER);
+  }
+  if (!value) Fail("Arguments", ERROR_INVALID_PARAMETER);
+  return static_cast<DWORD>(value);
+}
+bool IsAbsolute(const std::wstring& file) {
+  return (file.size() >= 3 &&
+          ((file[0] >= L'A' && file[0] <= L'Z') || (file[0] >= L'a' && file[0] <= L'z')) &&
+          file[1] == L':' && (file[2] == L'\\' || file[2] == L'/')) ||
+         (file.size() > 2 && file[0] == L'\\' && file[1] == L'\\');
+}
+std::wstring QuoteArg(const std::wstring& value) {
+  // CRT / CommandLineToArgvW quoting, including empty args and trailing '\\'.
+  std::wstring quoted = L"\"";
+  size_t slashes = 0;
+  for (wchar_t c : value) {
+    if (c == L'\\') {
+      ++slashes;
+    } else {
+      quoted.append(slashes * (c == L'"' ? 2 : 1), L'\\');
+      slashes = 0;
+      if (c == L'"') quoted += L'\\';
+      quoted += c;
+    }
+  }
+  quoted.append(slashes * 2, L'\\');
+  return quoted + L'"';
+}
+struct Options {
+  DWORD owner = 0;
+  DWORD ancestor = 0;
+  bool verbatim = false;
+  bool failAssignment = false;
+  std::wstring file;
+  std::wstring commandLine;
+};
+Options ParseOptions(int argc, wchar_t** argv) {
+  Options options;
+  unsigned seen = 0;
+  int i = 1;
+  for (; i < argc && wcscmp(argv[i], L"--") != 0; ++i) {
+#ifdef EPO_JOB_TEST
+    if (wcscmp(argv[i], L"--fail-assignment") == 0) {
+      if (options.failAssignment) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.failAssignment = true;
+      continue;
+    }
+#endif
+    const std::wstring flag = argv[i];
+    unsigned bit = 0;
+    if (flag == L"--owner") bit = 1;
+    else if (flag == L"--ancestor") bit = 2;
+    else if (flag == L"--token") bit = 4;
+    else if (flag == L"--verbatim") bit = 8;
+    else Fail("Arguments", ERROR_INVALID_PARAMETER);
+    if ((seen & bit) || ++i >= argc) Fail("Arguments", ERROR_INVALID_PARAMETER);
+    seen |= bit;
+    if (bit == 1) options.owner = ParsePid(argv[i]);
+    else if (bit == 2) options.ancestor = ParsePid(argv[i]);
+    else if (bit == 4) {
+      if (!IsToken(argv[i])) Fail("Arguments", ERROR_INVALID_PARAMETER);
+    } else {
+      if (wcscmp(argv[i], L"0") != 0 && wcscmp(argv[i], L"1") != 0)
+        Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.verbatim = wcscmp(argv[i], L"1") == 0;
+    }
+  }
+  if (seen != 15 || i >= argc || ++i >= argc) Fail("Arguments", ERROR_INVALID_PARAMETER);
+  options.file = argv[i++];
+  if (!IsAbsolute(options.file) || options.file.find(L'"') != std::wstring::npos)
+    Fail("Arguments", ERROR_INVALID_PARAMETER);
+  options.commandLine = QuoteArg(options.file);
+  for (; i < argc; ++i) {
+    options.commandLine += L' ';
+    options.commandLine += options.verbatim ? argv[i] : QuoteArg(argv[i]);
+  }
+  if (options.commandLine.size() >= 32767) Fail("Arguments", ERROR_BAD_LENGTH);
+  return options;
+}
+
+// NtQueryInformationProcess(ProcessBasicInformation) obtains kernel-recorded
+// parent identities from the real, held process handles. No PID enumeration is
+// used for containment or cleanup. Fail closed if this query is unavailable.
+struct BasicProcessInformation {
+  ULONG_PTR reserved1;
+  PVOID peb;
+  ULONG_PTR reserved2[2];
+  ULONG_PTR pid;
+  ULONG_PTR parentPid;
+};
+DWORD ParentPid(HANDLE process) {
+  using Query = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (!ntdll) Fail("GetModuleHandleW(ntdll)");
+  const FARPROC address = GetProcAddress(ntdll, "NtQueryInformationProcess");
+  if (!address) Fail("GetProcAddress(NtQueryInformationProcess)");
+  Query query = nullptr;
+  static_assert(sizeof(query) == sizeof(address), "function pointer size");
+  std::memcpy(&query, &address, sizeof(query));
+  BasicProcessInformation info{};
+  const LONG status = query(process, 0, &info, sizeof(info), nullptr);
+  if (status < 0) Fail("NtQueryInformationProcess", ERROR_GEN_FAILURE);
+  if (!info.parentPid || info.parentPid > MAXDWORD)
+    Fail("ValidateParentIdentity", ERROR_INVALID_PARAMETER);
+  return static_cast<DWORD>(info.parentPid);
+}
+ULONGLONG CreationTime(HANDLE process) {
+  FILETIME created{}, exited{}, kernel{}, user{};
+  if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) Fail("GetProcessTimes");
+  ULARGE_INTEGER value{};
+  value.LowPart = created.dwLowDateTime;
+  value.HighPart = created.dwHighDateTime;
+  return value.QuadPart;
+}
+bool InJob(HANDLE process, HANDLE job = nullptr) {
+  BOOL result = FALSE;
+  if (!IsProcessInJob(process, job, &result)) Fail("IsProcessInJob");
+  return result != FALSE;
+}
+void RequireAlive(HANDLE process, const char* operation) {
+  const DWORD result = WaitForSingleObject(process, 0);
+  if (result == WAIT_FAILED) Fail("WaitForSingleObject");
+  if (result != WAIT_TIMEOUT) Fail(operation, ERROR_PROCESS_ABORTED);
+}
+
+class Attributes {
+ public:
+  ~Attributes() {
+    if (initialized_) DeleteProcThreadAttributeList(list_);
+    if (list_) HeapFree(GetProcessHeap(), 0, list_);
+  }
+  void Initialize() {
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !size)
+      Fail("InitializeProcThreadAttributeList");
+    list_ = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, size));
+    if (!list_) Fail("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
+    if (!InitializeProcThreadAttributeList(list_, 2, 0, &size))
+      Fail("InitializeProcThreadAttributeList");
+    initialized_ = true;
+  }
+  void Set(DWORD_PTR attribute, void* value, SIZE_T size) {
+    if (!UpdateProcThreadAttribute(list_, 0, attribute, value, size, nullptr, nullptr))
+      Fail("UpdateProcThreadAttribute");
+  }
+  LPPROC_THREAD_ATTRIBUTE_LIST Get() const { return list_; }
+ private:
+  LPPROC_THREAD_ATTRIBUTE_LIST list_ = nullptr;
+  bool initialized_ = false;
+};
+
+HANDLE Duplicate(HANDLE source, bool inherit, DWORD access = 0, DWORD options = DUPLICATE_SAME_ACCESS) {
+  HANDLE result = nullptr;
+  if (!source || source == INVALID_HANDLE_VALUE)
+    Fail("DuplicateHandle", ERROR_INVALID_HANDLE);
+  if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &result,
+                       access, inherit ? TRUE : FALSE, options)) Fail("DuplicateHandle");
+  return result;
+}
+
+enum class Reason { None, Exited, Cancel, Timeout, Cleanup, OwnerExit, AncestorExit, Disconnect };
+const char* ReasonName(Reason reason) {
+  switch (reason) {
+    case Reason::Exited: return "exited";
+    case Reason::Cancel: return "cancel";
+    case Reason::Timeout: return "timeout";
+    case Reason::Cleanup: return "cleanup";
+    case Reason::OwnerExit: return "owner-exit";
+    case Reason::AncestorExit: return "ancestor-exit";
+    default: return "disconnect";
+  }
+}
+struct ControlBatch {
+  Reason reason = Reason::None;
+  DWORD error = 0;
+  unsigned inspections = 0;
+};
+class ControlReader {
+ public:
+  ~ControlReader() { Stop(); }
+  void Start() {
+    state_ = new State;
+    state_->input = Duplicate(GetStdHandle(STD_INPUT_HANDLE), false);
+    state_->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!state_->event) Fail("CreateEventW");
+    const uintptr_t thread = _beginthreadex(nullptr, 0, Read, state_, 0, nullptr);
+    if (!thread) Fail("_beginthreadex", ERROR_NOT_ENOUGH_MEMORY);
+    thread_.Reset(reinterpret_cast<HANDLE>(thread));
+  }
+  HANDLE Event() const { return state_->event; }
+  ControlBatch Take() {
+    AcquireSRWLockExclusive(&state_->lock);
+    const ControlBatch batch = state_->batch;
+    state_->batch = {};
+    ResetEvent(state_->event);
+    ReleaseSRWLockExclusive(&state_->lock);
+    return batch;
+  }
+  bool Stop() {
+    if (!state_) return true;
+    bool joined = true;
+    InterlockedExchange(&state_->stopping, 1);
+    if (thread_) {
+      joined = false;
+      for (unsigned i = 0; i < 50; ++i) {
+        CancelSynchronousIo(thread_.Get());
+        if (WaitForSingleObject(thread_.Get(), 10) == WAIT_OBJECT_0) {
+          joined = true;
+          break;
+        }
+      }
+    }
+    if (joined) {
+      if (state_->input) CloseHandle(state_->input);
+      if (state_->event) CloseHandle(state_->event);
+      delete state_;
+    }
+    // On an exceptional uninterruptible read, retain its state until process
+    // exit instead of freeing memory still used by the reader thread.
+    state_ = nullptr;
+    thread_.Reset();
+    return joined;
+  }
+ private:
+  struct State {
+    HANDLE input = nullptr;
+    HANDLE event = nullptr;
+    SRWLOCK lock = SRWLOCK_INIT;
+    volatile LONG stopping = 0;
+    ControlBatch batch;
+  };
+  static bool Post(State* state, Reason reason, DWORD error, bool inspect) {
+    AcquireSRWLockExclusive(&state->lock);
+    if (reason != Reason::None && state->batch.reason == Reason::None)
+      state->batch.reason = reason;
+    if (error) state->batch.error = error;
+    if (inspect) {
+      if (state->batch.inspections < 1024) ++state->batch.inspections;
+      else state->batch.error = ERROR_NOT_ENOUGH_QUOTA;
+    }
+    const bool keepReading = state->batch.reason == Reason::None && !state->batch.error;
+    SetEvent(state->event);
+    ReleaseSRWLockExclusive(&state->lock);
+    return keepReading;
+  }
+  static unsigned __stdcall Read(void* argument) {
+    State* state = static_cast<State*>(argument);
+    char line[128]{};
+    size_t length = 0;
+    while (!InterlockedCompareExchange(&state->stopping, 0, 0)) {
+      char buffer[256];
+      DWORD count = 0;
+      const BOOL ok = ReadFile(state->input, buffer, sizeof(buffer), &count, nullptr);
+      const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+      if (InterlockedCompareExchange(&state->stopping, 0, 0)) return 0;
+      if (!ok || !count) {
+        const bool disconnected = ok || error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ||
+                                  error == ERROR_NO_DATA;
+        Post(state, disconnected ? Reason::Disconnect : Reason::None,
+             disconnected ? 0 : error, false);
+        return 0;
+      }
+      for (DWORD i = 0; i < count; ++i) {
+        const unsigned char c = static_cast<unsigned char>(buffer[i]);
+        if (c == '\n') {
+          if (length && line[length - 1] == '\r') --length;
+          line[length] = 0;
+          if (!length) continue;
+          Reason reason = Reason::None;
+          bool inspect = false;
+          if (std::strcmp(line, "cancel") == 0) reason = Reason::Cancel;
+          else if (std::strcmp(line, "timeout") == 0) reason = Reason::Timeout;
+          else if (std::strcmp(line, "cleanup") == 0) reason = Reason::Cleanup;
+          else if (std::strcmp(line, "inspect") == 0) inspect = true;
+          else {
+            Post(state, Reason::None, ERROR_INVALID_DATA, false);
+            return 0;
+          }
+          length = 0;
+          if (!Post(state, reason, 0, inspect)) return 0;
+        } else {
+          if (length == sizeof(line) - 1 || (c < 0x20 && c != '\r') || c > 0x7e) {
+            Post(state, Reason::None, ERROR_INVALID_DATA, false);
+            return 0;
+          }
+          line[length++] = static_cast<char>(c);
+        }
+      }
+    }
+    return 0;
+  }
+  State* state_ = nullptr;
+  Handle thread_;
+};
+
+struct Observation {
+  DWORD active = 0;
+  std::vector<DWORD> pids;
+};
+Observation Observe(HANDLE job) {
+  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+  if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
+                                 &accounting, sizeof(accounting), nullptr))
+    Fail("QueryInformationJobObject(accounting)");
+  size_t capacity = (std::max)(size_t{16}, static_cast<size_t>(accounting.ActiveProcesses));
+  for (unsigned attempt = 0; attempt < 16; ++attempt) {
+    const size_t bytes = offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) +
+                         capacity * sizeof(ULONG_PTR);
+    if (bytes > MAXDWORD || capacity > 1024 * 1024)
+      Fail("QueryInformationJobObject(pids)", ERROR_NOT_ENOUGH_MEMORY);
+    std::vector<ULONG_PTR> storage((bytes + sizeof(ULONG_PTR) - 1) / sizeof(ULONG_PTR));
+    auto* list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(storage.data());
+    if (QueryInformationJobObject(job, JobObjectBasicProcessIdList, list,
+                                  static_cast<DWORD>(bytes), nullptr)) {
+      Observation observation;
+      observation.active = accounting.ActiveProcesses;
+      for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
+        if (list->ProcessIdList[i] > MAXDWORD) Fail("QueryInformationJobObject(pids)", ERROR_INVALID_DATA);
+        observation.pids.push_back(static_cast<DWORD>(list->ProcessIdList[i]));
+      }
+      return observation;
+    }
+    const DWORD error = GetLastError();
+    if (error != ERROR_MORE_DATA) Fail("QueryInformationJobObject(pids)", error);
+    capacity = (std::max)(capacity * 2, static_cast<size_t>(list->NumberOfAssignedProcesses));
+  }
+  Fail("QueryInformationJobObject(pids)", ERROR_MORE_DATA);
+}
+
+class Session {
+ public:
+  Session(const Options& options, const Status& status) : options_(options), status_(status) {}
+  DWORD Run() {
+    owner_.Reset(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, options_.owner));
+    if (!owner_) Fail("OpenProcess(owner)");
+    ancestor_.Reset(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, options_.ancestor));
+    if (!ancestor_) Fail("OpenProcess(ancestor)");
+    if (ParentPid(GetCurrentProcess()) != options_.owner || ParentPid(owner_.Get()) != options_.ancestor ||
+        !(CreationTime(ancestor_.Get()) < CreationTime(owner_.Get()) &&
+          CreationTime(owner_.Get()) < CreationTime(GetCurrentProcess())))
+      Fail("ValidateParentIdentity", ERROR_INVALID_PARAMETER);
+    RequireAlive(owner_.Get(), "ValidateOwner");
+    RequireAlive(ancestor_.Get(), "ValidateAncestor");
+    const bool ownerInJob = InJob(owner_.Get());
+    const bool ancestorInJob = InJob(ancestor_.Get());
+
+    job_.Reset(CreateJobObjectW(nullptr, nullptr));
+    if (!job_) Fail("CreateJobObjectW");
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = kLimitFlags;
+    // Intentionally do not permit BREAKAWAY_OK or SILENT_BREAKAWAY_OK.
+    if (!SetInformationJobObject(job_.Get(), JobObjectExtendedLimitInformation,
+                                 &limits, sizeof(limits))) Fail("SetInformationJobObject");
+
+    SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    Handle nullInput(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!nullInput) Fail("CreateFileW(NUL)");
+    Handle output(Duplicate(GetStdHandle(STD_OUTPUT_HANDLE), true));
+    Handle error(Duplicate(GetStdHandle(STD_ERROR_HANDLE), true));
+    HANDLE handles[] = {nullInput.Get(), output.Get(), error.Get()};
+    HANDLE jobs[] = {job_.Get()};
+    Attributes attributes;
+    attributes.Initialize();
+    attributes.Set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles));
+    attributes.Set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs));
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.StartupInfo.wShowWindow = SW_HIDE;
+    startup.StartupInfo.hStdInput = nullInput.Get();
+    startup.StartupInfo.hStdOutput = output.Get();
+    startup.StartupInfo.hStdError = error.Get();
+    startup.lpAttributeList = attributes.Get();
+    control_.Start();
+    RequireAlive(owner_.Get(), "ValidateOwner");
+    RequireAlive(ancestor_.Get(), "ValidateAncestor");
+    std::wstring commandLine = options_.commandLine;
+    PROCESS_INFORMATION process{};
+    // JOB_LIST performs AssignProcessToJobObject semantics inside process
+    // creation, before any thread can run. A separate post-Create assignment
+    // would leave an orphanable suspended process if this helper crashed.
+    // No CREATE_BREAKAWAY_FROM_JOB: an external job stays in the nested chain.
+    if (!CreateProcessW(options_.file.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                        nullptr, nullptr, &startup.StartupInfo, &process)) Fail("CreateProcessW");
+    root_.Reset(process.hProcess);
+    thread_.Reset(process.hThread);
+    rootPid_ = process.dwProcessId;
+    // An explicit same-job membership check confirms the atomic assignment;
+    // do not attempt a second assignment (which has nested-job constraints).
+    if (!InJob(root_.Get(), job_.Get())) Fail("IsProcessInJob", ERROR_INVALID_DATA);
+#ifdef EPO_JOB_TEST
+    if (options_.failAssignment) {
+      Handle queryOnly(Duplicate(job_.Get(), false, JOB_OBJECT_QUERY, 0));
+      // Real negative WinAPI probe on the still-suspended real target. The
+      // restricted handle lacks JOB_OBJECT_ASSIGN_PROCESS, so this must fail.
+      if (AssignProcessToJobObject(queryOnly.Get(), root_.Get()))
+        Fail("AssignProcessToJobObject(unexpected-success)", ERROR_INVALID_DATA);
+      Fail("AssignProcessToJobObject", GetLastError());
+    }
+#endif
+    if (!status_.Emit("{\"event\":\"ready\",\"helperPid\":" + Number(GetCurrentProcessId()) +
+                      ",\"ownerPid\":" + Number(options_.owner) +
+                      ",\"ancestorPid\":" + Number(options_.ancestor) +
+                      ",\"pid\":" + Number(rootPid_) + ",\"jobAssigned\":true,\"ownerInJob\":" +
+                      (ownerInJob ? "true" : "false") + ",\"ancestorInJob\":" +
+                      (ancestorInJob ? "true" : "false") + ",\"limitFlags\":" + Number(kLimitFlags) + '}'))
+      Fail("WriteFile(status)");
+
+    Reason reason = CheckBeforeResume();
+    if (reason == Reason::None) {
+      const DWORD suspended = ResumeThread(thread_.Get());
+      if (suspended == MAXDWORD) Fail("ResumeThread");
+      if (suspended != 1) Fail("ResumeThread", ERROR_INVALID_STATE);
+      thread_.Reset();
+      reason = Wait();
+    }
+    DWORD exitCode = reason == Reason::Timeout ? kTimedOut : kCancelled;
+    if (reason == Reason::Exited && !GetExitCodeProcess(root_.Get(), &exitCode))
+      Fail("GetExitCodeProcess");
+    // The root exiting does not release ownership of detached descendants.
+    // Terminate the entire job even on a successful root exit, then observe it.
+    if (!Drain(exitCode)) return kFailure;
+    if (!control_.Stop()) Fail("ControlReaderShutdown", ERROR_TIMEOUT);
+    if (!status_.Emit(std::string("{\"event\":\"complete\",\"reason\":\"") + ReasonName(reason) +
+                      "\",\"exitCode\":" + Number(exitCode) +
+                      ",\"activeProcesses\":0,\"pids\":[]}")) Fail("WriteFile(status)");
+    return exitCode;
+  }
+  DWORD Error(const char* operation, DWORD error) {
+    status_.Error(operation, error);
+    Drain(kFailure);
+    if (!control_.Stop()) status_.Error("ControlReaderShutdown", ERROR_TIMEOUT);
+    return kFailure;
+  }
+ private:
+  void Inspections(unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+      const Observation observation = Observe(job_.Get());
+      if (!status_.Emit("{\"event\":\"inspect\",\"pids\":" + PidsJson(observation.pids) + '}'))
+        Fail("WriteFile(status)");
+    }
+  }
+  Reason CheckBeforeResume() {
+    if (WaitForSingleObject(owner_.Get(), 0) == WAIT_OBJECT_0) return Reason::OwnerExit;
+    if (WaitForSingleObject(ancestor_.Get(), 0) == WAIT_OBJECT_0) return Reason::AncestorExit;
+    const ControlBatch batch = control_.Take();
+    if (batch.error) Fail("ReadFile(control)", batch.error);
+    Inspections(batch.inspections);
+    return batch.reason;
+  }
+  Reason Wait() {
+    HANDLE events[] = {owner_.Get(), ancestor_.Get(), control_.Event(), root_.Get()};
+    for (;;) {
+      const DWORD wait = WaitForMultipleObjects(4, events, FALSE, INFINITE);
+      if (wait == WAIT_OBJECT_0) return Reason::OwnerExit;
+      if (wait == WAIT_OBJECT_0 + 1) return Reason::AncestorExit;
+      if (wait == WAIT_OBJECT_0 + 2) {
+        const ControlBatch batch = control_.Take();
+        if (batch.error) Fail("ReadFile(control)", batch.error);
+        Inspections(batch.inspections);
+        if (batch.reason != Reason::None) return batch.reason;
+      } else if (wait == WAIT_OBJECT_0 + 3) return Reason::Exited;
+      else Fail("WaitForMultipleObjects", wait == WAIT_FAILED ? GetLastError() : ERROR_INVALID_DATA);
+    }
+  }
+  bool Drain(DWORD exitCode) {
+    if (!job_) return true;
+    bool terminated = true;
+    if (!TerminateJobObject(job_.Get(), exitCode)) {
+      status_.Error("TerminateJobObject", GetLastError());
+      terminated = false;
+    }
+    const ULONGLONG deadline = GetTickCount64() + kDrainTimeoutMs;
+    do {
+      try {
+        const Observation observation = Observe(job_.Get());
+        if (observation.active == 0 && observation.pids.empty()) return terminated;
+      } catch (const Failure& failure) {
+        status_.Error(failure.operation, failure.error);
+        return false;
+      }
+      Sleep(10);
+    } while (GetTickCount64() < deadline);
+    status_.Error("WaitForJobEmpty", ERROR_TIMEOUT);
+    return false;
+  }
+  const Options& options_;
+  const Status& status_;
+  Handle owner_;
+  Handle ancestor_;
+  Handle job_;
+  Handle root_;
+  Handle thread_;
+  ControlReader control_;
+  DWORD rootPid_ = 0;
+};
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  DWORD exitCode = kFailure;
+  const Status status(FindToken(argc, argv));
+  try {
+    const Options options = ParseOptions(argc, argv);
+    Session session(options, status);
+    try {
+      exitCode = session.Run();
+    } catch (const Failure& failure) {
+      exitCode = session.Error(failure.operation, failure.error);
+    } catch (const std::bad_alloc&) {
+      exitCode = session.Error("MemoryAllocation", ERROR_NOT_ENOUGH_MEMORY);
+    } catch (const std::exception&) {
+      exitCode = session.Error("UnhandledException", ERROR_GEN_FAILURE);
+    }
+  } catch (const Failure& failure) {
+    status.Error(failure.operation, failure.error);
+  } catch (...) {
+    status.Error("UnhandledException", ERROR_GEN_FAILURE);
+  }
+  // Returning int through the CRT would obscure the uint32 exit-code contract.
+  ExitProcess(exitCode);
+}

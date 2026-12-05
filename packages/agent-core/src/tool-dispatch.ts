@@ -18,7 +18,7 @@ export async function dispatchAgentTool(
     }
     case "read_file": {
       const args = parseAgentToolInput(name, raw);
-      return { path: args.path, content: await executor.readFile(args.path, signal) };
+      return executor.readFileSnapshot(args.path, signal);
     }
     case "grep_files": {
       const args = parseAgentToolInput(name, raw);

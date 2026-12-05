@@ -282,10 +282,11 @@ export class NativeAgentLoop implements AgentAdapter {
       };
       const descriptions: Record<AgentToolName, string> = {
         list_files: "List unprotected files inside this project.",
-        read_file: "Read a bounded UTF-8 project file.",
+        read_file:
+          "Read a bounded UTF-8 project file and return its exact revision. Use that revision when replacing this existing file.",
         grep_files: "Search literal text in unprotected project files.",
         write_file:
-          "Create or replace a project file; exact path and content require one-time user approval.",
+          "Create a new file with expectedRevision omitted or empty; before replacing an existing file, call read_file and pass its exact revision as expectedRevision. The exact path, content and revision are bound to one-time user approval.",
         delete_file: "Delete one project file with one-time user approval.",
         git_status: "Inspect safe Git status.",
         git_diff: "Inspect Git diff without external helpers.",

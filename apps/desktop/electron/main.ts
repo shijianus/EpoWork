@@ -252,11 +252,13 @@ app
       for (const runId of activeRuns) {
         clearApprovals(runId);
         workTextFilters.delete(runId);
-        await runRepo.updateStatus(runId, { status: "interrupted", errorMessage: message });
-        const event = await runRepo.appendEventForRun(runId, {
-          type: "run.failed",
-          payload: { error: message, interrupted: true },
-        });
+        const run = await runRepo.findById(runId);
+        if (run && ["completed", "failed", "cancelled", "interrupted"].includes(run.status)) continue;
+        const event = await runRepo.transitionWithEvent(
+          runId,
+          { status: "interrupted", errorMessage: message },
+          { type: "run.failed", payload: { error: message, interrupted: true } },
+        );
         send("work:event", event);
       }
       activeRuns.clear();
@@ -303,34 +305,50 @@ app
           )
         )
           workTextFilters.delete(original.runId);
-        const record = await runRepo.appendEvent(event);
+        let updates: Parameters<DesktopRunRepository["updateStatus"]>[1] | undefined;
+        if (event.type === "run.started") updates = { status: "running" };
+        else if (event.type === "run.cancelling") updates = { status: "cancelling" };
+        else if (event.type === "run.completed")
+          updates = {
+            status: "completed",
+            inputTokens: typeof event.payload.inputTokens === "number" ? event.payload.inputTokens : undefined,
+            outputTokens: typeof event.payload.outputTokens === "number" ? event.payload.outputTokens : undefined,
+          };
+        else if (event.type === "run.cancelled") updates = { status: "cancelled" };
+        else if (event.type === "run.failed")
+          updates = {
+            status: event.payload.interrupted === true ? "interrupted" : "failed",
+            errorMessage: typeof event.payload.error === "string" ? event.payload.error : null,
+          };
+        else if (event.type === "approval.required" || event.type === "approval.resolved") {
+          const run = await runRepo.findById(event.runId);
+          if (event.type === "approval.required" && run && run.status !== "cancelling")
+            updates = { status: "waiting_approval" };
+          else if (event.type === "approval.resolved" && run?.status === "waiting_approval")
+            updates = { status: "running" };
+        }
+        const record = updates
+          ? await runRepo.appendEventWithStatus(event, updates)
+          : await runRepo.appendEvent(event);
         if (!record.inserted) return;
         if (event.type === "approval.required") {
           const run = await runRepo.findById(event.runId);
-          if (run && run.status !== "cancelling" && typeof event.payload.approvalId === "string") {
+          if (run?.status === "waiting_approval" && typeof event.payload.approvalId === "string")
             approvals.set(event.payload.approvalId, {
               runId: event.runId,
               projectId: run.project_id ?? "",
               toolCallId:
                 typeof event.payload.toolCallId === "string" ? event.payload.toolCallId : undefined,
             });
-            await runRepo.updateStatus(event.runId, { status: "waiting_approval" });
-          }
-        } else if (event.type === "approval.resolved") {
-          if (typeof event.payload.approvalId === "string")
-            approvals.delete(event.payload.approvalId);
-          const run = await runRepo.findById(event.runId);
-          if (run?.status === "waiting_approval")
-            await runRepo.updateStatus(event.runId, { status: "running" });
-        } else if (event.type === "run.started") {
-          await runRepo.updateStatus(event.runId, { status: "running" });
-        }
+        } else if (event.type === "approval.resolved" && typeof event.payload.approvalId === "string")
+          approvals.delete(event.payload.approvalId);
         send("work:event", event);
       } else if (msg.type === "done") {
         if (!activeRuns.has(msg.result.runId)) return;
-        await runRepo.updateStatus(msg.result.runId, {
-          status: msg.result.status,
-          errorMessage: msg.result.errorMessage ? safeText(msg.result.errorMessage) : null,
+        const run = await runRepo.findById(msg.result.runId);
+        if (run?.status !== msg.result.status)
+          throw new Error("Executor completion has no matching persisted terminal event.");
+        await runRepo.recordFinalUsage(msg.result.runId, {
           inputTokens: msg.result.inputTokens,
           outputTokens: msg.result.outputTokens,
         });
@@ -338,14 +356,11 @@ app
         activeRuns.delete(msg.result.runId);
       } else if (msg.type === "error") {
         if (!activeRuns.has(msg.runId)) return;
-        await runRepo.updateStatus(msg.runId, {
-          status: "failed",
-          errorMessage: safeText(msg.message),
-        });
-        const event = await runRepo.appendEventForRun(msg.runId, {
-          type: "run.failed",
-          payload: { error: safeText(msg.message) },
-        });
+        const event = await runRepo.transitionWithEvent(
+          msg.runId,
+          { status: "failed", errorMessage: safeText(msg.message) },
+          { type: "run.failed", payload: { error: safeText(msg.message) } },
+        );
         send("work:event", event);
         clearApprovals(msg.runId);
         activeRuns.delete(msg.runId);
@@ -410,7 +425,13 @@ app
       root: string,
       operation: ProjectOperation,
       input: Record<string, unknown>,
-      options: { requestId?: string; trusted?: boolean; build?: boolean } = {},
+      options: {
+        requestId?: string;
+        trusted?: boolean;
+        build?: boolean;
+        deferStart?: boolean;
+        onStart?: () => void;
+      } = {},
     ) {
       const requestId = options.requestId ?? createId("rpc");
       return new Promise<unknown>((resolve, reject) => {
@@ -437,26 +458,35 @@ app
           cancelling: false,
           timer,
         });
-        try {
-          sendChild({
-            type: "project",
-            requestId,
-            projectId,
-            projectRoot: root,
-            operation,
-            input,
-            userInitiated: true,
-            executionMode: options.trusted ? "trusted_project" : "controlled",
-            ...(options.trusted
-              ? { trustedExecution: { runId: requestId, projectId, confirmedByUser: true } }
-              : {}),
-            timeoutMs: operation === "run_command" ? 90_000 : 25_000,
-          });
-        } catch (error) {
-          clearTimeout(timer);
-          pendingProjects.delete(requestId);
-          reject(error);
-        }
+        const start = () => {
+          try {
+            const pending = pendingProjects.get(requestId);
+            if (!pending) return;
+            if (pending.cancelling || quitting)
+              throw new DOMException("Cancelled before execution", "AbortError");
+            options.onStart?.();
+            sendChild({
+              type: "project",
+              requestId,
+              projectId,
+              projectRoot: root,
+              operation,
+              input,
+              userInitiated: true,
+              executionMode: options.trusted ? "trusted_project" : "controlled",
+              ...(options.trusted
+                ? { trustedExecution: { runId: requestId, projectId, confirmedByUser: true } }
+                : {}),
+              timeoutMs: operation === "run_command" ? 90_000 : 25_000,
+            });
+          } catch (error) {
+            clearTimeout(timer);
+            pendingProjects.delete(requestId);
+            reject(error);
+          }
+        };
+        if (options.deferStart) setImmediate(start);
+        else start();
       });
     }
 
@@ -1052,53 +1082,57 @@ app
       if (!(await confirmExecution(project.root_path, command)))
         throw new Error("Project execution was not authorized.");
       const buildId = createId("build");
-      setImmediate(() => {
-        send("projects:build", { buildId, projectId, type: "started" });
-        void projectRequest(
-          projectId,
-          project.root_path,
-          "run_command",
-          { command },
-          { requestId: buildId, trusted: true, build: true },
-        )
-          .then((value) => {
-            const result = value as {
-              stdout: string;
-              stderr: string;
-              exitCode: number;
-              cancelled?: boolean;
-            };
-            if (result.stdout)
-              send("projects:build", {
-                buildId,
-                projectId,
-                type: "stdout",
-                text: safeText(result.stdout),
-              });
-            if (result.stderr)
-              send("projects:build", {
-                buildId,
-                projectId,
-                type: "stderr",
-                text: safeText(result.stderr),
-              });
+      // Register before returning the ID so even an immediate cancel owns a pending request.
+      void projectRequest(
+        projectId,
+        project.root_path,
+        "run_command",
+        { command },
+        {
+          requestId: buildId,
+          trusted: true,
+          build: true,
+          deferStart: true,
+          onStart: () => send("projects:build", { buildId, projectId, type: "started" }),
+        },
+      )
+        .then((value) => {
+          const result = value as {
+            stdout: string;
+            stderr: string;
+            exitCode: number;
+            cancelled?: boolean;
+          };
+          if (result.stdout)
             send("projects:build", {
               buildId,
               projectId,
-              type: result.cancelled ? "cancelled" : "completed",
-              exitCode: result.exitCode,
+              type: "stdout",
+              text: safeText(result.stdout),
             });
-          })
-          .catch((error: unknown) => {
-            const message = publicError(error);
+          if (result.stderr)
             send("projects:build", {
               buildId,
               projectId,
-              type: error instanceof Error && error.name === "AbortError" ? "cancelled" : "error",
-              message,
+              type: "stderr",
+              text: safeText(result.stderr),
             });
+          send("projects:build", {
+            buildId,
+            projectId,
+            type: result.cancelled ? "cancelled" : "completed",
+            exitCode: result.exitCode,
           });
-      });
+        })
+        .catch((error: unknown) => {
+          const message = publicError(error);
+          send("projects:build", {
+            buildId,
+            projectId,
+            type: error instanceof Error && error.name === "AbortError" ? "cancelled" : "error",
+            message,
+          });
+        });
       return { buildId };
     });
     handle("projects:cancelBuild", (_event, raw) => {
@@ -1196,7 +1230,11 @@ app
         });
       } catch (error) {
         activeRuns.delete(run.id);
-        await runRepo.updateStatus(run.id, { status: "failed", errorMessage: publicError(error) });
+        await runRepo.transitionWithEvent(
+          run.id,
+          { status: "failed", errorMessage: publicError(error) },
+          { type: "run.failed", payload: { error: publicError(error) } },
+        );
         throw error;
       }
       return { runId: run.id };

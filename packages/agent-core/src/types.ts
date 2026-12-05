@@ -19,6 +19,11 @@ export interface FileWriteOptions {
   signal?: AbortSignal;
   expectedRevision?: string | null;
 }
+export interface FileReadSnapshot {
+  path: string;
+  content: string;
+  revision: string;
+}
 export type ToolRiskLevel = "read" | "write" | "exec" | "git_write" | "external";
 export interface AgentCapabilities {
   executionMode: AgentExecutionMode;
@@ -35,6 +40,7 @@ export interface AgentToolExecutor {
   readonly rootPath: string;
   listFiles(dir?: string, signal?: AbortSignal): Promise<string[]>;
   readFile(path: string, signal?: AbortSignal): Promise<string>;
+  readFileSnapshot(path: string, signal?: AbortSignal): Promise<FileReadSnapshot>;
   writeFile(
     path: string,
     content: string,

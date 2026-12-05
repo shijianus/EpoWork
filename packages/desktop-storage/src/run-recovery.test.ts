@@ -16,9 +16,18 @@ afterEach(() => {
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "epocanvas-recovery-"));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
-  const database = openDesktopSqlite(path.join(root, "data.sqlite"), migrations);
-  cleanups.push(database.close);
-  return { root, ...database, runs: new DesktopRunRepository(database.db) };
+  let database = openDesktopSqlite(path.join(root, "data.sqlite"), migrations);
+  cleanups.push(() => database.close());
+  return {
+    root,
+    ...database,
+    runs: new DesktopRunRepository(database.db),
+    restart() {
+      database.close();
+      database = openDesktopSqlite(path.join(root, "data.sqlite"), migrations);
+      return { ...database, runs: new DesktopRunRepository(database.db) };
+    },
+  };
 }
 const runInput = {
   projectId: "project-test",
@@ -72,6 +81,97 @@ describe("desktop run integrity and recovery", () => {
     expect(events.map((item) => item.seq)).toEqual(
       Array.from({ length: 101 }, (_, index) => index + 1),
     );
+  });
+
+  it("atomically writes a terminal status with the original event identity and sequence", async () => {
+    const { runs } = fixture();
+    const run = await runs.create(runInput);
+    await runs.updateStatus(run.id, { status: "running" });
+    const started: AgentEvent = {
+      id: "evt-terminal-start",
+      runId: run.id,
+      seq: 1,
+      timestamp: new Date().toISOString(),
+      type: "run.started",
+      payload: {},
+    };
+    expect(await runs.appendEvent(started)).toEqual({ inserted: true, seq: 1 });
+    const completed: AgentEvent = {
+      id: "evt-terminal-complete",
+      runId: run.id,
+      seq: 2,
+      timestamp: new Date().toISOString(),
+      type: "run.completed",
+      payload: { inputTokens: 11, outputTokens: 7 },
+    };
+
+    expect(
+      await runs.appendEventWithStatus(completed, {
+        status: "completed",
+        inputTokens: 11,
+        outputTokens: 7,
+      }),
+    ).toEqual({ inserted: true, seq: 2 });
+    expect(await runs.appendEventWithStatus(completed, { status: "completed" })).toEqual({
+      inserted: false,
+      seq: 2,
+    });
+    const persisted = (await runs.listEvents(run.id)).at(-1);
+    expect(persisted).toEqual(completed);
+    const completedRun = (await runs.findById(run.id))!;
+    expect(completedRun.status).toBe("completed");
+    expect(completedRun.ended_at).not.toBeNull();
+    expect(completedRun.input_tokens).toBe(11);
+    expect(completedRun.output_tokens).toBe(7);
+
+    await runs.recordFinalUsage(run.id, { inputTokens: 13, outputTokens: 9 });
+    const withFinalUsage = (await runs.findById(run.id))!;
+    expect(withFinalUsage).toMatchObject({
+      status: "completed",
+      input_tokens: 13,
+      output_tokens: 9,
+      ended_at: completedRun.ended_at,
+      error_message: completedRun.error_message,
+    });
+    expect((await runs.listEvents(run.id)).map((item) => item.seq)).toEqual([1, 2]);
+  });
+
+  it("rolls back a failed second transition write and recovers exactly once after reopening SQLite", async () => {
+    const { raw, runs, restart } = fixture();
+    const run = await runs.create(runInput);
+    await runs.updateStatus(run.id, { status: "running" });
+    raw.exec(
+      `CREATE TRIGGER fail_terminal_event BEFORE INSERT ON run_events
+       WHEN NEW.run_id = '${run.id}' AND NEW.type = 'run.failed'
+       BEGIN SELECT RAISE(ABORT, 'injected terminal event insert failure'); END;`,
+    );
+
+    await expect(
+      runs.transitionWithEvent(
+        run.id,
+        { status: "interrupted", errorMessage: "interrupted by recovery" },
+        { type: "run.failed", payload: { interrupted: true } },
+      ),
+    ).rejects.toThrow("injected terminal event insert failure");
+    expect((await runs.findById(run.id))?.status).toBe("running");
+    expect(await runs.listEvents(run.id)).toEqual([]);
+
+    raw.exec("DROP TRIGGER fail_terminal_event;");
+    const restarted = restart();
+    expect(await restarted.runs.recoverInterruptedRuns()).toEqual([
+      { runId: run.id, status: "interrupted" },
+    ]);
+    expect((await restarted.runs.findById(run.id))?.status).toBe("interrupted");
+    const recoveredEvents = await restarted.runs.listEvents(run.id);
+    expect(recoveredEvents).toHaveLength(1);
+    expect(recoveredEvents[0]).toMatchObject({
+      type: "run.failed",
+      seq: 1,
+      payload: { interrupted: true, recoveredAfterRestart: true },
+    });
+
+    expect(await restarted.runs.recoverInterruptedRuns()).toEqual([]);
+    expect(await restarted.runs.listEvents(run.id)).toHaveLength(1);
   });
 
   it("recovers unfinished runs once without replaying side effects or changing terminal history", async () => {

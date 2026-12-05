@@ -242,3 +242,45 @@ setInterval(() => {}, 1000);
     .toBe(false);
   expect(fs.existsSync(path.join(desktop.projectDir, "MUST_NOT_EXIST.txt"))).toBe(false);
 });
+
+test("G4/G7: an immediate and repeated build cancellation is never dropped", async ({ desktop }) => {
+  await seedProject(desktop.projectDir);
+  fs.writeFileSync(
+    path.join(desktop.projectDir, "immediate.mjs"),
+    `import fs from 'node:fs';
+fs.writeFileSync('immediate-pid.txt', String(process.pid));
+setTimeout(() => fs.writeFileSync('LATE_SIDE_EFFECT.txt', 'must not execute'), 15000);
+setInterval(() => {}, 1000);
+`,
+  );
+  await desktop.start();
+  const { project } = await desktop.page.evaluate(
+    async (rootPath) => window.epocanvas.projects.open({ rootPath }),
+    desktop.projectDir,
+  );
+  await desktop.setNativeBuildDecision(0);
+  const buildId = await desktop.page.evaluate(async (id) => {
+    const events: Array<{ buildId: string; type: string }> = [];
+    (window as unknown as { immediateBuildEvents: typeof events }).immediateBuildEvents = events;
+    window.epocanvas.projects.onBuildEvent((event) => events.push(event));
+    const { buildId } = await window.epocanvas.projects.startBuild(id, "node immediate.mjs");
+    await window.epocanvas.projects.cancelBuild(buildId);
+    await window.epocanvas.projects.cancelBuild(buildId);
+    return buildId;
+  }, project.id);
+  await expect
+    .poll(() => desktop.page.evaluate((id) =>
+      (window as unknown as { immediateBuildEvents: Array<{ buildId: string; type: string }> })
+        .immediateBuildEvents.filter((event) => event.buildId === id && event.type === "cancelled").length,
+      buildId,
+    ))
+    .toBe(1);
+  const pidFile = path.join(desktop.projectDir, "immediate-pid.txt");
+  if (fs.existsSync(pidFile)) {
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    await expect.poll(() => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    }).toBe(false);
+  }
+  expect(fs.existsSync(path.join(desktop.projectDir, "LATE_SIDE_EFFECT.txt"))).toBe(false);
+});

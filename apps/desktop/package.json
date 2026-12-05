@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build:renderer": "vite build",
-    "build:electron": "tsup --config tsup.config.ts",
+    "build:electron": "tsup --config tsup.config.ts && node ../../scripts/build-windows-job.mjs",
     "build": "pnpm run build:renderer && pnpm run build:electron",
     "package:win": "pnpm run build && electron-builder --config electron-builder.yml --win nsis --publish never",
     "package:win:zip": "pnpm run build && electron-builder --config electron-builder.yml --win zip --publish never",

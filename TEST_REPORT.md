@@ -2,6 +2,13 @@
 
 Last updated: 2026-12-06 (Asia/Taipei)
 
+## CLOSE-R0 recovery checkpoint (WIP; no new tests claimed)
+
+- Initial HEAD: `18a4e6c3cdc36d6a52574d2201fd8188ba0f0dc1`; branch: `desktop/stage1-readiness`; staged changes: none.
+- `git diff --check` exited 0. Initial tracked changes: 21 files, 1,423 insertions and 298 deletions; 11 untracked source/test files. Recovery snapshot at `../EpoWork-recovery-20261206-030923` includes tracked patches, status/ref metadata, untracked files, and a SHA256 manifest; every listed hash verified successfully.
+- Existing ignored release output (`apps/desktop/release/win-unpacked`) and generated test evidence were observed but not included in the backup. Process inventory showed no EpoWork build/Electron/NSIS/MSVC process; unrelated Node host services were not stopped.
+- DPR-04/05/07/08 definitions were read; all remain `IN_PROGRESS`. Historical verification tables above are not evidence for this resumed source state.
+
 ## Desktop Stage 1 source acceptance (2026-12-06)
 
 Overall **IN_PROGRESS; RC release BLOCKED**. No live model requests were made. Installed-product acceptance is separate from these source results.

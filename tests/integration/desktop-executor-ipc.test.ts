@@ -289,7 +289,14 @@ beforeAll(async () => {
     build: (options: Record<string, unknown>) => Promise<unknown>;
   };
   const output = temp();
-  workerPath = path.join(output, "process-host.cjs");
+  workerPath = path.join(output, "electron/process-host.cjs");
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.join(output, "native"), { recursive: true });
+    fs.copyFileSync(
+      path.join(repo, "apps/desktop/dist/native/epowork-job.exe"),
+      path.join(output, "native/epowork-job.exe"),
+    );
+  }
   await esbuild.build({
     entryPoints: [path.join(repo, "apps/desktop/electron/executor-host.ts")],
     outfile: workerPath,

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { redactString } from "@ai-workspace/shared";
+import { startWindowsJob, type WindowsJobOptions } from "./windows-job.js";
 
 const ENV_ALLOWLIST = new Map([
   ["path", "PATH"],
@@ -43,46 +44,18 @@ const MAX_OUTPUT_BYTES = 256 * 1024;
 
 async function killProcessTree(child: ChildProcess): Promise<void> {
   if (!child.pid) return;
-  if (process.platform === "win32") {
-    const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
-    await new Promise<void>((resolve, reject) => {
-      const killer = spawn(
-        path.join(systemRoot, "System32", "taskkill.exe"),
-        ["/PID", String(child.pid), "/T", "/F"],
-        {
-          env: buildSafeChildEnv(),
-          windowsHide: true,
-          stdio: "ignore",
-        },
-      );
-      const timer = setTimeout(() => {
-        killer.kill();
-        reject(new Error("Process-tree cleanup timed out"));
-      }, 10_000);
-      killer.once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      killer.once("exit", (code) => {
-        clearTimeout(timer);
-        // 128 is "not found", valid only after the owned process has already exited.
-        if (code === 0 || (code === 128 && child.exitCode !== null)) resolve();
-        else reject(new Error(`Process-tree cleanup failed (${code})`));
-      });
-    });
-  } else {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
 }
 
-/** Owns command lifetimes. Abort/timeout completion waits for taskkill and pipe closure. */
+/** Owns command lifetimes. Windows completion requires native Job assignment and empty-job proof. */
 export class ProcessSupervisor {
   private readonly owned = new Set<OwnedProcess>();
   private cleanupFailure: unknown;
+  constructor(private readonly windowsJob: WindowsJobOptions = {}) {}
   async cleanup(): Promise<void> {
     const active = [...this.owned];
     const stopped = await Promise.allSettled(active.map((entry) => entry.stop()));
@@ -103,12 +76,31 @@ export class ProcessSupervisor {
     } = {},
   ): Promise<ProcessResult> {
     options.signal?.throwIfAborted();
+    if (process.platform === "win32") {
+      const native = startWindowsJob(
+        file,
+        args,
+        cwd,
+        { ...options, env: options.env ?? buildSafeChildEnv() },
+        this.windowsJob,
+      );
+      const owned: OwnedProcess = {
+        stop: () =>
+          native.stop().catch((error: unknown) => {
+            this.cleanupFailure = error;
+            throw error;
+          }),
+        done: native.done,
+      };
+      this.owned.add(owned);
+      return native.done.finally(() => this.owned.delete(owned));
+    }
     const child = spawn(file, args, {
       cwd,
       env: options.env ?? buildSafeChildEnv(),
       windowsHide: true,
       windowsVerbatimArguments: options.windowsVerbatimArguments,
-      detached: process.platform !== "win32",
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stopPromise: Promise<void> | undefined;
