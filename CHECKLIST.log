@@ -4,14 +4,14 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-05 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: DESK-11 (NSIS 安装包编译需 Windows/Wine) & DESK-12 (真实 LLM 端到端需 API Key), P1-15 (Cloudflare 远端部署 BLOCKED)
+当前进行中的任务: DESK-11 (NSIS 已在 CI 打包，待安装与启动验收), DESK-12 (真实 LLM 端到端需 API Key), P1-15 (Cloudflare 远端部署 BLOCKED)
 项目总体进度: P0 (14/14 VERIFIED), AUDIT (5/5 VERIFIED), P1 (14/15 VERIFIED, P1-15 BLOCKED), P2 (12 VERIFIED, 4 UI DONE, 3 实网 API BLOCKED), DESKTOP-P1 (10/12 VERIFIED, 2/12 BLOCKED)
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
-待开发任务: DESK-11 (Windows 实机 NSIS 编译与安装启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
+待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
 - P1-15 (Cloudflare 远端开发环境部署): 保持 BLOCKED，未获用户明确批准不执行远端部署
 - P2-02 / P2-03 / P2-04 / P2-19 真实外部模型 API 验收: 缺少 OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY
-- DESK-11 (Windows NSIS 安装包生成与 Windows 实机安装启动验收): Linux 宿主机无 `wine` (`spawn wine ENOENT`) 且无 Windows 实机；已生成 `win-unpacked/EpoCanvas AI Workspace.exe` + `-win.zip`，并配置 GitHub Actions `windows-latest` NSIS 打包 Job
+- DESK-11: GitHub Actions `windows-latest` 已通过 NSIS 打包与源码构建后的 Electron 测试，待验收安装向导及安装后的首次启动。
 - DESK-12 (Desktop 真实模型对话 + Agent 修改真实文件端到端): 缺少真实模型 API Key 与 Windows 实机环境
 技术债务: 无
 已验证功能:
@@ -19,9 +19,9 @@
 - `packages/agent-core`、`packages/local-executor`、`packages/desktop-storage`、`apps/desktop`
 - Electron 沙盒隔离（contextIsolation / no Node in Renderer）、DPAPI/AES 凭证库、SQLite 持久化、本地项目创建/编辑/构建
 - Playwright Electron E2E (`1 passed`) 与 Windows `.exe` + `.zip` 产物构建
-尚未验证的功能: Windows NSIS 安装向导编译与 Windows 实机安装启动、Windows 原生 DPAPI 实测、真实外部 LLM 模型驱动 Desktop Agent 端到端
-部署状态: 本地构建、Electron E2E、Windows portable `.exe`/`.zip` 打包已验证；NSIS `.exe` 待 Windows CI/实机；Cloudflare 远端未部署
-下一步行动: 在 Windows 机器或 GitHub Actions `windows-latest` 运行 `pnpm package:win` 获取 NSIS Setup `.exe` 并执行 `DESK-11` / `DESK-12` 实机验收（配置真实 API Key 后验证 Chat 与 Work Agent 改文件+构建）。
+尚未验证的功能: Windows 实机安装向导与安装后启动、真实外部 LLM 模型驱动 Desktop Agent 端到端
+部署状态: 本地构建、Windows CI Electron E2E 和 NSIS `.exe` 打包已验证，Cloudflare 远端未部署。
+下一步行动: 下载 GitHub Actions 的 `epocanvas-windows-installer`，验收安装向导与启动流程，再配合有效服务商密钥验证 Chat 和 Work。
 
 ---
 
@@ -807,8 +807,8 @@
 依赖：DESK-10
 验收标准：Windows NSIS Setup `.exe` 打包成功并在真实 Windows 10/11 安装启动无报错
 测试方式：Windows 环境或 GitHub Actions `windows-latest` 执行 `pnpm package:win` 后实机安装启动
-测试结果：失败/阻塞 (Linux 宿主机运行 `package:win` 因缺少 `wine` 报 `spawn wine ENOENT`；无 Windows 实机)
-备注：已在 `.github/workflows/ci.yml` 增加 `package-windows` (`runs-on: windows-latest`) Job
+测试结果：GitHub Actions 47531851515 的 `windows-latest` 上 `pnpm package:win` 和 `pnpm test:e2e` 均通过。
+备注：已上传 `epocanvas-windows-installer`，安装向导和安装后首次启动待验收。
 
 [ ] DESK-12 — Stage 1 真实模型端到端验收 (安装 EXE → 真实对话 → Agent 改文件 → 构建)
 阶段：DESKTOP-P1

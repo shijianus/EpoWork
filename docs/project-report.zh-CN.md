@@ -75,7 +75,7 @@ pnpm --filter @ai-workspace/desktop exec electron .
 
 ### 工程验证
 
-GitHub Actions 在 Ubuntu 执行类型检查、ESLint、Prettier、默认测试及构建。Windows 任务运行测试、生成 NSIS 安装包并执行 Electron 端到端测试。Windows 本地默认测试通过 34 项，3 项真实模型检查按默认配置跳过。项目构建与本地 D1 迁移已通过。最新运行结果以 Actions 和测试报告为准。
+GitHub Actions 的 Ubuntu 与 Windows 任务均已通过。Ubuntu 完成类型检查、ESLint、Prettier、测试和构建。Windows 通过测试与 Electron 端到端检查，并上传了 NSIS 安装包。本地 D1 迁移成功。默认测试通过 34 项，按配置跳过 3 项真实模型检查。 [通过的运行记录](https://github.com/shijianus/EpoWork/actions/runs/47531851515) · [Windows 安装包产物](https://github.com/shijianus/EpoWork/actions/runs/47531851515/artifacts/15938146638)
 
 ### 当前交付边界
 

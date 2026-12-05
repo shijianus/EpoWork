@@ -1,10 +1,14 @@
 # Test & Verification Report
 
+Last updated: 2026-12-05 (Asia/Taipei)
+
 ## Repository Delivery Verification (2026-12-05, Asia/Taipei)
 
 The prior [GitHub Actions run](https://github.com/shijianus/EpoWork/actions/runs/47493928353) stopped at pnpm setup with `Multiple versions of pnpm specified`. The workflow now defers to the root package manager pin. See the [CI workflow runs](https://github.com/shijianus/EpoWork/actions/workflows/ci.yml) for the corresponding Ubuntu and Windows results.
 
 [The first rerun](https://github.com/shijianus/EpoWork/actions/runs/47529260228) passed pnpm setup but stopped during installation with `Expected "2026-11-17" but got "workerd 2026-11-16"`. The updated Cloudflare packages resolve to a shared December 1 runtime. A frozen lockfile install passed on Windows after the change.
+
+[GitHub Actions run 47531851515](https://github.com/shijianus/EpoWork/actions/runs/47531851515) passed on commit `7afcbe8`. Ubuntu completed the frozen install, typecheck, lint, format check, default tests and build. On `windows-latest`, `pnpm test`, `pnpm package:win` and `pnpm test:e2e` all passed. The [NSIS installer artifact](https://github.com/shijianus/EpoWork/actions/runs/47531851515/artifacts/15938146638) was uploaded. Local Electron end-to-end testing timed out during the binary download. The Windows runner completed the same check.
 
 | Check                                                | Result on Windows                                                           |
 | ---------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -15,7 +19,7 @@ The prior [GitHub Actions run](https://github.com/shijianus/EpoWork/actions/runs
 | `pnpm db:migrate:local`                              | Applied all three local migrations successfully.                            |
 | GitHub repository API `GET /repos/shijianus/EpoWork` | Verified the live description and seven topics.                             |
 
-Last Updated: 2026-11-17T23:26:00-08:00
+Historical results recorded on 2026-11-17.
 
 ## Full Monorepo & Desktop Verification Results
 
