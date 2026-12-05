@@ -1,27 +1,27 @@
 # AI Workspace Platform — Authoritative Task Checklist & Progress Source
 
-项目名称: AI Workspace Platform
+项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-05 (Asia/Taipei)
+最后更新时间: 2026-12-06 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: DESK-11 (NSIS 已在 CI 打包，待安装与启动验收), DESK-12 (真实 LLM 端到端需 API Key), P1-15 (Cloudflare 远端部署 BLOCKED)
-项目总体进度: P0 (14/14 VERIFIED), AUDIT (5/5 VERIFIED), P1 (14/15 VERIFIED, P1-15 BLOCKED), P2 (12 VERIFIED, 4 UI DONE, 3 实网 API BLOCKED), DESKTOP-P1 (10/12 VERIFIED, 2/12 BLOCKED)
+当前进行中的任务: DESKTOP-P1 Stage 1 Product Readiness (DPR-01 ~ DPR-08，新增关联修复，保留历史验证记录)；DESK-11 / DESK-12 未完成；P1-15 保持 BLOCKED
+项目总体进度: 原P0/AUDIT/P1/P2/DESK历史记录保留；本轮DPR关联修复与验收如下。Stage 1总体IN_PROGRESS，RC放行BLOCKED；最终默认205 PASS/3 live SKIPPED，源码Electron18 PASS，实际安装和live未完成
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
 - P1-15 (Cloudflare 远端开发环境部署): 保持 BLOCKED，未获用户明确批准不执行远端部署
 - P2-02 / P2-03 / P2-04 / P2-19 真实外部模型 API 验收: 缺少 OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY
 - DESK-11: GitHub Actions `windows-latest` 已通过 NSIS 打包与源码构建后的 Electron 测试，待验收安装向导及安装后的首次启动。
-- DESK-12 (Desktop 真实模型对话 + Agent 修改真实文件端到端): 缺少真实模型 API Key 与 Windows 实机环境
-技术债务: 无
+- DESK-12 (Desktop真实模型对话+Agent改文件端到端): 三家live均未获付费调用授权；当前Windows源码窗口离线链路通过，但不等于安装产物/真实模型验收
+技术债务: Stage 1 接管确认凭证 fallback、IPC 来源验证、Projects 执行进程、审批和取消收口存在缺陷；旧 VERIFIED 记录仅代表当时测试覆盖，新增 DPR 关联修复，不作为本轮放行依据
 已验证功能:
 - Cloudflare Web P0/AUDIT/P1/P2 完整代码与测试全部保留且无回归
 - `packages/agent-core`、`packages/local-executor`、`packages/desktop-storage`、`apps/desktop`
-- Electron 沙盒隔离（contextIsolation / no Node in Renderer）、DPAPI/AES 凭证库、SQLite 持久化、本地项目创建/编辑/构建
-- Playwright Electron E2E (`1 passed`) 与 Windows `.exe` + `.zip` 产物构建
+- 本轮异步系统safeStorage、失败关闭/session-only、历史AES重新授权、SQLite迁移及事务/恢复；受控文件/审批/项目RPC，不宣称OS沙箱
+- 源码真实Electron E2E 18 PASS（Chromium sandbox启用、零重试）；历史1项E2E及旧安装包证据仅作历史参考
 尚未验证的功能: Windows 实机安装向导与安装后启动、真实外部 LLM 模型驱动 Desktop Agent 端到端
 部署状态: 本地构建、Windows CI Electron E2E 和 NSIS `.exe` 打包已验证，Cloudflare 远端未部署。
-下一步行动: 下载 GitHub Actions 的 `epocanvas-windows-installer`，验收安装向导与启动流程，再配合有效服务商密钥验证 Chat 和 Work。
+下一步行动: 对本轮准确源码SHA的内部未签名NSIS候选包完成干净Win10/Win11实际安装与升级卸载；分别取得三家live预算授权；解决Windows detached后代containment。不得用旧CI产物替代本轮验收。
 
 ---
 
@@ -2197,3 +2197,72 @@
 相关文件：.gitattributes, .github/workflows/ci.yml, README.md, docs/project-report.zh-CN.md, package.json, packages/local-executor/src/*
 验收标准：依赖锁定安装、类型检查、代码检查、全仓格式检查、默认测试、构建、本地迁移及线上 About 核对通过
 测试结果：本地验收通过，34 项测试通过、3 项真实模型测试跳过。线上 About 简介及 7 个主题标签已读回验证。安装包与端到端检查以对应提交的 Actions 运行记录为准。
+
+## DPR — Desktop Stage 1 Product Readiness（DESKTOP-P1 关联修复）
+
+历史 DESK-01 ~ DESK-10 VERIFIED 记录予以保留。以下修复与新增验收在本轮最终测试前不得标 VERIFIED；DESK-11、DESK-12、P2-02/03/04/19 的真实验收保持独立门槛。
+
+[x] DPR-01 — 重新核验工程基线与 CI
+阶段：DESKTOP-P1
+优先级：P0
+状态：VERIFIED
+关联：DESK-08, DESK-09, DESK-11
+结果：初始本地及 origin/main 为 02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1，工作区干净；独立分支 desktop/stage1-readiness；Windows x64、Node v24.14.0、pnpm 10.34.5。公开 Actions API 确认 47533591403 success 且对应此 SHA。install/typecheck/lint/format/test/build/build:desktop/db:migrate:local 均退出0；默认34 PASS /3 live SKIPPED。首次E2E在并发构建期间bridge检查FAIL，待串行产物复核，不将此竞态直接归因于产品。
+
+[x] DPR-02 — 凭证失败关闭、异步系统保护及 Alpha 数据兼容
+阶段：DESKTOP-P1
+优先级：P0
+状态：VERIFIED
+测试结果：最终全仓typecheck及默认205项通过；vault7项、storage/恢复9项、backup1项通过；真实Windows Electron验证DPAPI持久化、替换/删除、session-only及重启。禁止以此推定实际安装后的所有系统/账号条件。
+关联：DESK-03, DESK-04
+缺陷：可预测 AES fallback 不满足凭证保护要求；历史格式、原子写及损坏/不可用状态覆盖不足。
+验收：禁用生产 AES fallback；系统安全存储异步API；显式 session-only；历史弱格式保留与重新授权；损坏、写失败及重启测试。
+
+[x] DPR-03 — IPC 来源与 Renderer 安全边界
+阶段：DESKTOP-P1
+优先级：P0
+状态：VERIFIED
+测试结果：IPC/跨分片脱敏4项及真实Electron恶意窗口、子frame、参数、CSP、导航/popup负向全部通过；生产拒绝no-sandbox/disable-web-security。
+关联：DESK-04, DESK-09
+缺陷：IPC只校验数据而未绑定window/frame/origin；导航前缀和所有file URL放行过宽。
+验收：所有handler绑定唯一可信顶层frame和精确document URL；生产忽略dev/test provider URL；收紧CSP、权限与导航；增加负向测试和真实Electron交互。
+
+[ ] DPR-04 — Executor、审批与真实取消
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+关联：DESK-01, DESK-02, DESK-06, DESK-07
+测试结果：策略27项、文件/Git/进程12项、实际产品入口IPC15项及相关Electron场景通过；修复双入口导致一次构建重复执行。Windows真实探测证实父进程先exit的detached后代可能存活（探测后已清理），强containment保持BLOCKED，故本项不标VERIFIED。
+缺陷：Projects在main直接执行；写入非默认审批；unknown tools策略、审批复用、进程树取消覆盖不足；cancel提前写终态。
+验收：Projects/Work受控子进程契约；默认禁止自主Shell；trusted项目执行明确授权且不冒充OS沙箱；逐次绑定审批；path/Junction/UNC/敏感文件防护；cancel清理后终态。
+
+[ ] DPR-05 — 生命周期、持久化与产品交互闭环
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+关联：DESK-03, DESK-05, DESK-06, DESK-07, P2-09 ~ P2-16
+测试结果：18项源码Electron全部通过；Chat/Projects/Work/Settings真实闭环、事务编辑、历史及interrupted恢复通过。Node模板改为真实语法检查和断言测试；备份恢复CLI有实际SQLite验证。高级编辑器语法能力、完整长压测及in-app备份仍未完成，本项保持IN_PROGRESS。
+验收：状态守卫/有序事件/崩溃interrupted无自动副作用重放；Chat编辑再生成/停止/错误/历史；Projects创建与打开分离/冲突/授权构建；Work审批/历史/结果交接；Settings真实状态与偏好。
+
+[ ] DPR-06 — 原生Provider协议与能力回归
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+关联：P2-02, P2-03, P2-04, P2-19, DESK-12
+测试结果：三家原生loopback协议/授权预算101项通过；三家live分别BLOCKED（未获付费授权，零真实请求），不能将本项或原P2/DESK-12改为VERIFIED。
+验收：三家官方模型能力核对、受控HTTP协议/错误/abort/tool/usage测试；live分别独立授权、预算和结果。未授权live不执行、不以离线测试替代。
+
+[ ] DPR-07 — 扩展 Electron / Windows 安装候选验收
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+关联：DESK-09, DESK-10, DESK-11, DESK-12
+测试结果：源码Electron18 PASS，单worker/零重试/真实sandbox；NSIS脚本语法与编码验证通过。实际安装、旧安装升级/卸载、Win10和Win11分别验收未执行；产物构建及SHA另记最终证据，不降低安装门槛。
+验收：G1-G13逐项证据；真实窗口截图；产物NSIS+SHA256+源码SHA；安装/首次启动/升级/卸载/Win10及Win11覆盖分别记录。未执行项保持BLOCKED。
+
+[ ] DPR-08 — Web回归、账本同步与阶段交付
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+关联：DESK-08, P1-15, 原P3–P10
+验收：最终修改后完整回归；原计划保留；安全限制、测试命令/退出码/覆盖一致；本地阶段提交，不推送不发布。全部放行门槛未通过不得建议RC放行。

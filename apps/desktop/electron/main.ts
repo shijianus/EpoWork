@@ -1,12 +1,10 @@
 import { fork, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { ExecutionPolicy } from "@ai-workspace/agent-core";
 import {
   ConversationRepository,
   MessageRepository,
   UsageRepository,
-  buildChatTools,
 } from "@ai-workspace/chat-core";
 import { ProviderIdSchema, type AgentEvent, type ProviderId } from "@ai-workspace/contracts";
 import { ModelPreferencesRepository } from "@ai-workspace/database";
@@ -20,22 +18,78 @@ import {
   openDesktopSqlite,
 } from "@ai-workspace/desktop-storage";
 import {
-  LocalProjectExecutor,
-  scaffoldLocalProject,
+  buildSafeChildEnv,
+  type ProjectOperation,
   type WorkerInboundMessage,
   type WorkerOutboundMessage,
 } from "@ai-workspace/local-executor";
 import { listModels } from "@ai-workspace/model-registry";
-import { ProviderRegistry } from "@ai-workspace/providers";
-import { createId, createLogger } from "@ai-workspace/shared";
-import { BrowserWindow, app, dialog, ipcMain, safeStorage } from "electron";
+import { OpenAINativeAdapter, ProviderRegistry } from "@ai-workspace/providers";
+import { createId, createLogger, redactString } from "@ai-workspace/shared";
+import {
+  BrowserWindow,
+  app,
+  dialog,
+  ipcMain,
+  safeStorage,
+  type IpcMainInvokeEvent,
+} from "electron";
 import { z } from "zod";
+import {
+  assertTrustedIpcSender,
+  createStreamingRedactor,
+  isTrustedRendererUrl,
+  rendererLocation,
+} from "./security.js";
 
 const logger = createLogger({ component: "desktop-main" });
-
 let mainWindow: BrowserWindow | null = null;
 let executorChild: ChildProcess | null = null;
 const chatAborts = new Map<string, AbortController>();
+const conversationStreams = new Map<string, string>();
+const knownSecrets = new Set<string>();
+
+// Explicit data directories include Chromium state, not just application records.
+if (process.env.EPOCANVAS_USER_DATA) {
+  const dataPath = process.env.EPOCANVAS_USER_DATA;
+  if (!path.isAbsolute(dataPath))
+    throw new Error("The application data directory must be absolute.");
+  fs.mkdirSync(dataPath, { recursive: true });
+  app.setPath("userData", dataPath);
+  app.setPath("sessionData", path.join(dataPath, "chromium"));
+}
+
+function safeText(value: string): string {
+  let text = value;
+  for (const secret of knownSecrets) text = text.split(secret).join("[REDACTED]");
+  return redactString(text);
+}
+
+function safePayload(value: unknown, depth = 0): unknown {
+  if (depth > 20) return "[TRUNCATED]";
+  if (typeof value === "string") return safeText(value);
+  if (Array.isArray(value)) return value.map((item) => safePayload(item, depth + 1));
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, safePayload(item, depth + 1)]),
+    );
+  return value;
+}
+
+function publicError(error: unknown): string {
+  if (error instanceof z.ZodError) return "Invalid desktop request parameters.";
+  return safeText(error instanceof Error ? error.message : "Desktop operation failed.").slice(
+    0,
+    2000,
+  );
+}
+
+function rendererUrl(): string {
+  return rendererLocation(
+    path.join(__dirname, "../renderer/index.html"),
+    app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL,
+  );
+}
 
 function resolveMigrationsDir(): string {
   const candidates = [
@@ -43,19 +97,30 @@ function resolveMigrationsDir(): string {
     path.resolve(__dirname, "../migrations"),
     path.resolve(__dirname, "../../../infra/migrations"),
   ];
-  for (const dir of candidates) {
-    if (fs.existsSync(dir)) return dir;
-  }
-  throw new Error(`Migrations directory not found. Checked: ${candidates.join(", ")}`);
+  const dir = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!dir)
+    throw new Error("Application database migrations are missing. Reinstall the application.");
+  return dir;
 }
 
-function resolveExecutorHostPath(): string {
-  const packaged = path.join(__dirname, "executor-host.cjs");
-  if (fs.existsSync(packaged)) return packaged;
-  throw new Error(`Executor host bundle missing at ${packaged}`);
+function testProviderUrl(): string | undefined {
+  if (app.isPackaged || !process.env.EPOCANVAS_TEST_PROVIDER_URL) return undefined;
+  const url = new URL(process.env.EPOCANVAS_TEST_PROVIDER_URL);
+  if (
+    url.protocol !== "http:" ||
+    url.hostname !== "127.0.0.1" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("Offline test providers must use an unauthenticated 127.0.0.1 HTTP URL.");
+  }
+  return url.href.replace(/\/$/, "");
 }
 
 function createWindow(): BrowserWindow {
+  const expectedUrl = rendererUrl();
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -68,243 +133,587 @@ function createWindow(): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      webviewTag: false,
+      allowRunningInsecureContent: false,
     },
   });
-
-  // Block untrusted external window creation & navigation from Renderer
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, url) => {
-    const allowedDev = process.env.VITE_DEV_SERVER_URL;
-    if (allowedDev && url.startsWith(allowedDev)) return;
-    if (url.startsWith("file://")) return;
-    event.preventDefault();
+    if (!isTrustedRendererUrl(url, expectedUrl)) event.preventDefault();
   });
-
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    void win.loadURL(devUrl);
-  } else {
-    void win.loadFile(path.join(__dirname, "../renderer/index.html"));
-  }
-
+  win.webContents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame || !isTrustedRendererUrl(event.url, expectedUrl)) event.preventDefault();
+  });
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  win.webContents.session.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(
+      contents === win.webContents &&
+        permission === "clipboard-sanitized-write" &&
+        isTrustedRendererUrl(contents.getURL(), expectedUrl),
+    );
+  });
+  win.webContents.session.setPermissionCheckHandler(
+    (contents, permission) =>
+      contents === win.webContents &&
+      permission === "clipboard-sanitized-write" &&
+      isTrustedRendererUrl(contents.getURL(), expectedUrl),
+  );
+  win.webContents.on("preload-error", (_event, _file, error) => {
+    logger.error("Desktop preload failed", { message: publicError(error) });
+  });
+  void win.loadURL(expectedUrl);
   return win;
 }
 
-app.whenReady().then(() => {
-  const userDataDir = process.env.EPOCANVAS_USER_DATA || app.getPath("userData");
-  fs.mkdirSync(userDataDir, { recursive: true });
-
-  const dbPath = path.join(userDataDir, "epocanvas.sqlite");
-  const { db, close: closeDb } = openDesktopSqlite(dbPath, resolveMigrationsDir());
-  const vault = new DesktopCredentialVault(
-    path.join(userDataDir, "vault.json"),
-    createSafeStorageAdapter(safeStorage),
-  );
-  // Keep blob store initialized for future desktop attachments parity
-  new LocalFileBlobStore(path.join(userDataDir, "blobs"));
-
-  const prefsRepo = new ModelPreferencesRepository(db);
-  const convRepo = new ConversationRepository(db);
-  const msgRepo = new MessageRepository(db);
-  const usageRepo = new UsageRepository(db);
-  const projectRepo = new DesktopProjectRepository(db);
-  const runRepo = new DesktopRunRepository(db);
-  const providers = new ProviderRegistry();
-
-  const ensureExecutorChild = (): ChildProcess => {
-    if (executorChild && !executorChild.killed && executorChild.connected) {
-      return executorChild;
+app
+  .whenReady()
+  .then(async () => {
+    if (
+      app.isPackaged &&
+      (app.commandLine.hasSwitch("no-sandbox") || app.commandLine.hasSwitch("disable-web-security"))
+    ) {
+      throw new Error(
+        "This application cannot run with the Chromium sandbox or web security disabled.",
+      );
     }
-    const hostPath = resolveExecutorHostPath();
-    const child = fork(hostPath, ["process-host"], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    });
+    const userDataDir = process.env.EPOCANVAS_USER_DATA || app.getPath("userData");
+    fs.mkdirSync(userDataDir, { recursive: true });
+    const dbPath = path.join(userDataDir, "epocanvas.sqlite");
+    const { db, close: closeDb } = openDesktopSqlite(dbPath, resolveMigrationsDir());
+    const vault = new DesktopCredentialVault(
+      path.join(userDataDir, "vault.json"),
+      createSafeStorageAdapter(safeStorage),
+    );
+    new LocalFileBlobStore(path.join(userDataDir, "blobs"));
+    const prefsRepo = new ModelPreferencesRepository(db);
+    const convRepo = new ConversationRepository(db);
+    const msgRepo = new MessageRepository(db);
+    const usageRepo = new UsageRepository(db);
+    const projectRepo = new DesktopProjectRepository(db);
+    const runRepo = new DesktopRunRepository(db);
+    const offlineProvider = testProviderUrl();
+    const providers = offlineProvider
+      ? new ProviderRegistry([new OpenAINativeAdapter({ baseURL: offlineProvider })])
+      : new ProviderRegistry();
+    await runRepo.recoverInterruptedRuns();
+    await db
+      .prepare("UPDATE messages SET status = 'stopped' WHERE status = 'streaming' AND user_id = ?")
+      .bind(LOCAL_DESKTOP_USER_ID)
+      .run();
 
-    child.on("message", async (msg: WorkerOutboundMessage) => {
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "event") {
-        await runRepo.appendEvent(msg.event);
-        if (msg.event.type === "approval.required") {
-          await runRepo.updateStatus(msg.event.runId, { status: "waiting_approval" });
-        } else if (msg.event.type === "approval.resolved") {
-          await runRepo.updateStatus(msg.event.runId, { status: "running" });
+    function handle(
+      channel: string,
+      handler: (event: IpcMainInvokeEvent, raw: unknown) => unknown,
+    ) {
+      ipcMain.handle(channel, async (event, raw) => {
+        try {
+          assertTrustedIpcSender(event, mainWindow, rendererUrl());
+          return await handler(event, raw);
+        } catch (error) {
+          throw new Error(publicError(error));
         }
-        mainWindow?.webContents.send("work:event", msg.event);
+      });
+    }
+
+    const activeRuns = new Set<string>();
+    const workTextFilters = new Map<string, ReturnType<typeof createStreamingRedactor>>();
+    const approvals = new Map<string, { runId: string; projectId: string; toolCallId?: string }>();
+    const pendingProjects = new Map<
+      string,
+      {
+        resolve: (value: unknown) => void;
+        reject: (error: Error) => void;
+        projectId: string;
+        build: boolean;
+        cancelling: boolean;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >();
+    let messageQueue = Promise.resolve();
+    let quitting = false;
+
+    const send = (channel: string, payload: unknown) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send(channel, payload);
+      }
+    };
+    const clearApprovals = (runId: string) => {
+      for (const [id, approval] of approvals) if (approval.runId === runId) approvals.delete(id);
+    };
+    const sendChild = (message: WorkerInboundMessage) => {
+      const child = ensureExecutorChild();
+      if (!child.connected) throw new Error("Local executor is not connected.");
+      child.send(message, (error) => {
+        if (error) logger.error("Executor IPC send failed", { message: publicError(error) });
+      });
+    };
+
+    async function failActiveRuns(message: string) {
+      for (const runId of activeRuns) {
+        clearApprovals(runId);
+        workTextFilters.delete(runId);
+        await runRepo.updateStatus(runId, { status: "interrupted", errorMessage: message });
+        const event = await runRepo.appendEventForRun(runId, {
+          type: "run.failed",
+          payload: { error: message, interrupted: true },
+        });
+        send("work:event", event);
+      }
+      activeRuns.clear();
+      for (const [id, pending] of pendingProjects) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error(message));
+        pendingProjects.delete(id);
+      }
+    }
+
+    async function onExecutorMessage(msg: WorkerOutboundMessage) {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "project.result") {
+        const pending = pendingProjects.get(msg.requestId);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        pendingProjects.delete(msg.requestId);
+        if (msg.ok) pending.resolve(safePayload(msg.result));
+        else {
+          const error = new Error(safeText(msg.error));
+          if (msg.cancelled === true) error.name = "AbortError";
+          pending.reject(error);
+        }
+        return;
+      }
+      if (msg.type === "event") {
+        const original = msg.event;
+        if (!activeRuns.has(original.runId)) return;
+        let event = safePayload(original) as AgentEvent;
+        if (original.type === "message.delta" && typeof original.payload.delta === "string") {
+          let filter = workTextFilters.get(original.runId);
+          if (!filter) {
+            filter = createStreamingRedactor(knownSecrets, safeText);
+            workTextFilters.set(original.runId, filter);
+          }
+          event = {
+            ...event,
+            payload: { ...event.payload, delta: filter(original.payload.delta) },
+          };
+        }
+        if (
+          ["message.completed", "run.completed", "run.failed", "run.cancelled"].includes(
+            original.type,
+          )
+        )
+          workTextFilters.delete(original.runId);
+        const record = await runRepo.appendEvent(event);
+        if (!record.inserted) return;
+        if (event.type === "approval.required") {
+          const run = await runRepo.findById(event.runId);
+          if (run && run.status !== "cancelling" && typeof event.payload.approvalId === "string") {
+            approvals.set(event.payload.approvalId, {
+              runId: event.runId,
+              projectId: run.project_id ?? "",
+              toolCallId:
+                typeof event.payload.toolCallId === "string" ? event.payload.toolCallId : undefined,
+            });
+            await runRepo.updateStatus(event.runId, { status: "waiting_approval" });
+          }
+        } else if (event.type === "approval.resolved") {
+          if (typeof event.payload.approvalId === "string")
+            approvals.delete(event.payload.approvalId);
+          const run = await runRepo.findById(event.runId);
+          if (run?.status === "waiting_approval")
+            await runRepo.updateStatus(event.runId, { status: "running" });
+        } else if (event.type === "run.started") {
+          await runRepo.updateStatus(event.runId, { status: "running" });
+        }
+        send("work:event", event);
       } else if (msg.type === "done") {
+        if (!activeRuns.has(msg.result.runId)) return;
         await runRepo.updateStatus(msg.result.runId, {
           status: msg.result.status,
-          errorMessage: msg.result.errorMessage ?? null,
+          errorMessage: msg.result.errorMessage ? safeText(msg.result.errorMessage) : null,
           inputTokens: msg.result.inputTokens,
           outputTokens: msg.result.outputTokens,
         });
+        clearApprovals(msg.result.runId);
+        activeRuns.delete(msg.result.runId);
       } else if (msg.type === "error") {
+        if (!activeRuns.has(msg.runId)) return;
         await runRepo.updateStatus(msg.runId, {
           status: "failed",
-          errorMessage: msg.message,
+          errorMessage: safeText(msg.message),
         });
-        const failEvent: AgentEvent = {
-          id: createId("evt"),
-          runId: msg.runId,
-          seq: 9999,
-          timestamp: new Date().toISOString(),
+        const event = await runRepo.appendEventForRun(msg.runId, {
           type: "run.failed",
-          payload: { error: msg.message },
-        };
-        mainWindow?.webContents.send("work:event", failEvent);
+          payload: { error: safeText(msg.message) },
+        });
+        send("work:event", event);
+        clearApprovals(msg.runId);
+        activeRuns.delete(msg.runId);
       }
-    });
+    }
 
-    child.on("exit", (code) => {
-      logger.info("LocalExecutor child exited", { code });
-      executorChild = null;
-    });
+    function ensureExecutorChild(): ChildProcess {
+      if (executorChild && !executorChild.killed && executorChild.connected) return executorChild;
+      const hostPath = path.join(__dirname, "executor-host.cjs");
+      if (!fs.existsSync(hostPath))
+        throw new Error("Local executor bundle is missing. Reinstall the application.");
+      const child = fork(
+        hostPath,
+        [
+          "process-host",
+          ...(!app.isPackaged && offlineProvider ? ["--executor-test-provider"] : []),
+        ],
+        {
+          env: { ...buildSafeChildEnv(), ELECTRON_RUN_AS_NODE: "1" },
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+        },
+      );
+      child.stdout?.on("data", () => undefined);
+      child.stderr?.on("data", (data: Buffer) =>
+        logger.warn("Executor diagnostic", { message: safeText(data.toString()).slice(0, 2000) }),
+      );
+      child.on("message", (msg: WorkerOutboundMessage) => {
+        messageQueue = messageQueue
+          .then(() => onExecutorMessage(msg))
+          .catch(async (error: unknown) => {
+            logger.error("Executor event persistence failed", { message: publicError(error) });
+            child.kill();
+            await failActiveRuns(
+              "Executor event persistence failed. Review prior changes before retrying.",
+            );
+          });
+      });
+      const exited = (message: string) => {
+        if (executorChild !== child) return;
+        executorChild = null;
+        messageQueue = messageQueue
+          .then(() => failActiveRuns(message))
+          .catch((error: unknown) => {
+            logger.error("Executor recovery failed", { message: publicError(error) });
+          });
+      };
+      child.on("error", () =>
+        exited("Local executor failed. Review prior changes before retrying."),
+      );
+      child.on("exit", () =>
+        exited("Local executor exited unexpectedly. Review prior changes before retrying."),
+      );
+      child.on("disconnect", () => {
+        if (!quitting) exited("Local executor disconnected. No automatic replay was attempted.");
+      });
+      executorChild = child;
+      return child;
+    }
 
-    executorChild = child;
-    return child;
-  };
+    function projectRequest(
+      projectId: string,
+      root: string,
+      operation: ProjectOperation,
+      input: Record<string, unknown>,
+      options: { requestId?: string; trusted?: boolean; build?: boolean } = {},
+    ) {
+      const requestId = options.requestId ?? createId("rpc");
+      return new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(
+          () => {
+            const pending = pendingProjects.get(requestId);
+            if (!pending) return;
+            pending.cancelling = true;
+            executorChild?.send({
+              type: "cancel",
+              runId: requestId,
+            } satisfies WorkerInboundMessage);
+            setTimeout(() => {
+              if (pendingProjects.has(requestId)) executorChild?.kill();
+            }, 10_000).unref();
+          },
+          operation === "run_command" ? 100_000 : 30_000,
+        );
+        pendingProjects.set(requestId, {
+          resolve,
+          reject,
+          projectId,
+          build: options.build ?? false,
+          cancelling: false,
+          timer,
+        });
+        try {
+          sendChild({
+            type: "project",
+            requestId,
+            projectId,
+            projectRoot: root,
+            operation,
+            input,
+            userInitiated: true,
+            executionMode: options.trusted ? "trusted_project" : "controlled",
+            ...(options.trusted
+              ? { trustedExecution: { runId: requestId, projectId, confirmedByUser: true } }
+              : {}),
+            timeoutMs: operation === "run_command" ? 90_000 : 25_000,
+          });
+        } catch (error) {
+          clearTimeout(timer);
+          pendingProjects.delete(requestId);
+          reject(error);
+        }
+      });
+    }
 
-  async function resolveDesktopApiKey(providerId: ProviderId): Promise<string> {
-    const saved = await vault.getKey(providerId);
-    if (saved) return saved;
-    const envMap: Record<ProviderId, string | undefined> = {
-      openai: process.env.OPENAI_API_KEY,
-      anthropic: process.env.ANTHROPIC_API_KEY,
-      google: process.env.GEMINI_API_KEY,
-    };
-    const fromEnv = envMap[providerId]?.trim();
-    if (fromEnv) return fromEnv;
-    throw new Error(`No API key configured for ${providerId}. Add it in Settings.`);
-  }
+    function assertProjectLocation(root: string) {
+      const protectedRoots = [
+        userDataDir,
+        app.getPath("appData"),
+        process.env.SystemRoot,
+        ...[".ssh", ".aws", ".azure", ".config", ".zcode", ".claude", ".codex", ".gemini"].map(
+          (name) => path.join(app.getPath("home"), name),
+        ),
+      ].filter((value): value is string => Boolean(value));
+      const candidate = path.resolve(root).toLowerCase();
+      const contains = (parent: string, child: string) => {
+        const rel = path.relative(parent, child);
+        return (
+          rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+        );
+      };
+      if (
+        protectedRoots.some((protectedRoot) => {
+          const target = path.resolve(protectedRoot).toLowerCase();
+          return contains(target, candidate) || contains(candidate, target);
+        })
+      )
+        throw new Error(
+          "Project directories cannot contain or overlap application, operating-system or credential data directories.",
+        );
+    }
 
-  // --- App & Settings IPC ---
-  ipcMain.handle("app:getInfo", () => ({
-    appVersion: app.getVersion(),
-    platform: process.platform,
-    vaultMode: vault.mode,
-    dbPath,
-  }));
+    async function projectById(id: string) {
+      const project = await projectRepo.findById(id);
+      if (!project) throw new Error("Project not found.");
+      assertProjectLocation(project.root_path);
+      return project;
+    }
 
-  ipcMain.handle("settings:get", async () => {
-    const prefs = await prefsRepo.getOrDefault(LOCAL_DESKTOP_USER_ID);
-    return {
+    async function resolveDesktopApiKey(providerId: ProviderId): Promise<string> {
+      const saved = await vault.getKey(providerId);
+      const envMap: Record<ProviderId, string | undefined> = {
+        openai: process.env.OPENAI_API_KEY,
+        anthropic: process.env.ANTHROPIC_API_KEY,
+        google: process.env.GEMINI_API_KEY,
+      };
+      const key = saved ?? envMap[providerId]?.trim();
+      if (!key) throw new Error(`No API key configured for ${providerId}. Add it in Settings.`);
+      knownSecrets.add(key);
+      return key;
+    }
+
+    function assertModel(providerId: ProviderId, modelId: string, toolCalling = false) {
+      const model = listModels().find(
+        (item) => item.id === modelId && item.providerId === providerId,
+      );
+      if (!model) throw new Error("This model is not in the verified selectable catalog.");
+      if (toolCalling && !model.capabilities.toolCalling)
+        throw new Error("The selected model does not support Work tool calling.");
+      return model;
+    }
+
+    async function confirmExecution(projectRoot: string, command: string): Promise<boolean> {
+      const result = await dialog.showMessageBox(mainWindow!, {
+        type: "warning",
+        title: "Authorize project execution",
+        defaultId: 1,
+        cancelId: 1,
+        buttons: ["Run with my account permissions", "Cancel"],
+        message: "Project scripts run with your Windows account permissions.",
+        detail: `Project: ${projectRoot}\nCommand: ${command}\n\nThis is not an operating-system sandbox. Scripts and dependencies may read files outside the project or access the network. Authorize only a project and command you trust.`,
+        noLink: true,
+      });
+      return result.response === 0;
+    }
+
+    handle("app:getInfo", () => ({
+      appVersion: app.getVersion(),
+      platform: process.platform,
       vaultMode: vault.mode,
-      providers: vault.listHints(),
-      modelPreferences: {
-        defaultProviderId: prefs.default_provider_id as ProviderId,
-        defaultModelId: prefs.default_model_id,
-        temperature: prefs.temperature,
-        reasoningEffort: prefs.reasoning_effort as "low" | "medium" | "high" | null,
-      },
-    };
-  });
-
-  ipcMain.handle("settings:saveApiKey", async (_ev, raw) => {
-    const { providerId, apiKey } = z
-      .object({ providerId: ProviderIdSchema, apiKey: z.string().min(8).max(512) })
-      .parse(raw);
-    const saved = await vault.setKey(providerId, apiKey);
-    return { providerId: saved.providerId, keyHint: saved.keyHint };
-  });
-
-  ipcMain.handle("settings:deleteApiKey", (_ev, raw) => {
-    const { providerId } = z.object({ providerId: ProviderIdSchema }).parse(raw);
-    return { ok: vault.deleteKey(providerId) };
-  });
-
-  ipcMain.handle("settings:saveModelPreferences", async (_ev, raw) => {
-    const input = z
-      .object({
-        defaultProviderId: ProviderIdSchema,
-        defaultModelId: z.string().min(1).max(120),
-        temperature: z.number().min(0).max(2).nullable().optional(),
-        reasoningEffort: z.enum(["low", "medium", "high"]).nullable().optional(),
-      })
-      .parse(raw);
-    await prefsRepo.upsert(LOCAL_DESKTOP_USER_ID, input);
-    return { ok: true };
-  });
-
-  // --- Chat IPC ---
-  ipcMain.handle("chat:models", async () => {
-    const configured = new Set<string>(vault.listHints().map((h) => h.providerId));
-    if (process.env.OPENAI_API_KEY) configured.add("openai");
-    if (process.env.ANTHROPIC_API_KEY) configured.add("anthropic");
-    if (process.env.GEMINI_API_KEY) configured.add("google");
-    return {
-      models: listModels().map((m) => ({
-        ...m,
-        configured: configured.has(m.providerId),
-      })),
-    };
-  });
-
-  ipcMain.handle("chat:listConversations", async (_ev, raw) => {
-    const { q } = z.object({ q: z.string().optional() }).parse(raw ?? {});
-    const conversations = await convRepo.listByUser(LOCAL_DESKTOP_USER_ID, { query: q });
-    return { conversations };
-  });
-
-  ipcMain.handle("chat:createConversation", async (_ev, raw) => {
-    const input = z
-      .object({
-        title: z.string().max(120).optional(),
-        providerId: ProviderIdSchema.default("openai"),
-        modelId: z.string().min(1).max(120).default("gpt-6.1-sol"),
-      })
-      .parse(raw ?? {});
-    const conversation = await convRepo.create({
-      userId: LOCAL_DESKTOP_USER_ID,
-      title: input.title ?? "New Chat",
-      providerId: input.providerId,
-      modelId: input.modelId,
+      dbPath,
+      storageLocation: userDataDir,
+      electronVersion: process.versions.electron,
+      chromeVersion: process.versions.chrome,
+      nodeVersion: process.versions.node,
+      executionBoundary:
+        "Controlled file tools; trusted project commands run with your account permissions, without OS sandbox isolation.",
+    }));
+    handle("settings:get", async () => {
+      const prefs = await prefsRepo.getOrDefault(LOCAL_DESKTOP_USER_ID);
+      const state = await vault.getStatus();
+      return {
+        vaultMode: vault.mode,
+        vaultStatus: {
+          persistentAvailable: state.persistentAvailable,
+          backend: state.backend,
+          reason:
+            state.error ??
+            (state.state === "reauthorization_required"
+              ? "Legacy credentials require reauthorization. The original credential file is preserved."
+              : undefined),
+        },
+        providers: vault.listHints().map((hint) => ({
+          ...hint,
+          storage: hint.storage,
+          available:
+            hint.available && (hint.storage === "session-only" || state.persistentAvailable),
+          error:
+            hint.error ??
+            (hint.storage !== "session-only" && !state.persistentAvailable
+              ? state.reason
+              : undefined),
+        })),
+        modelPreferences: {
+          defaultProviderId: prefs.default_provider_id as ProviderId,
+          defaultModelId: prefs.default_model_id,
+          temperature: prefs.temperature,
+          reasoningEffort: prefs.reasoning_effort as "low" | "medium" | "high" | null,
+        },
+      };
     });
-    return { conversation };
-  });
+    handle("settings:saveApiKey", async (_event, raw) => {
+      const { providerId, apiKey, storage } = z
+        .object({
+          providerId: ProviderIdSchema,
+          apiKey: z.string().trim().min(8).max(512),
+          storage: z.enum(["persistent", "session-only"]).default("persistent"),
+        })
+        .strict()
+        .parse(raw);
+      knownSecrets.add(apiKey);
+      const saved = await vault.setKey(providerId, apiKey, storage);
+      return { providerId: saved.providerId, keyHint: saved.keyHint };
+    });
+    handle("settings:deleteApiKey", async (_event, raw) => {
+      const { providerId } = z.object({ providerId: ProviderIdSchema }).strict().parse(raw);
+      return { ok: await vault.deleteKey(providerId) };
+    });
+    handle("settings:saveModelPreferences", async (_event, raw) => {
+      const input = z
+        .object({
+          defaultProviderId: ProviderIdSchema,
+          defaultModelId: z.string().min(1).max(120),
+          temperature: z.number().min(0).max(2).nullable().optional(),
+          reasoningEffort: z.enum(["low", "medium", "high"]).nullable().optional(),
+        })
+        .strict()
+        .parse(raw);
+      const model = assertModel(input.defaultProviderId, input.defaultModelId);
+      if (!model.supportsTemperature && input.temperature != null)
+        throw new Error("This model does not support temperature.");
+      if (!model.capabilities.reasoningControl && input.reasoningEffort)
+        throw new Error("This model does not support reasoning controls.");
+      await prefsRepo.upsert(LOCAL_DESKTOP_USER_ID, input);
+      return { ok: true };
+    });
 
-  ipcMain.handle("chat:getConversation", async (_ev, raw) => {
-    const { id } = z.object({ id: z.string().min(1) }).parse(raw);
-    const conversation = await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, id);
-    if (!conversation) throw new Error("Conversation not found");
-    const messages = await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, id);
-    return {
-      conversation,
-      messages: messages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        content: JSON.parse(m.content_json),
-        modelId: m.model_id,
-        status: m.status,
-        seq: m.seq,
-        createdAt: m.created_at,
-      })),
-    };
-  });
+    handle("chat:models", async () => {
+      const vaultStatus = await vault.getStatus();
+      const configured = new Set<string>(
+        vault
+          .listHints()
+          .filter(
+            (hint) =>
+              hint.available &&
+              (hint.storage === "session-only" || vaultStatus.persistentAvailable),
+          )
+          .map((hint) => hint.providerId),
+      );
+      if (process.env.OPENAI_API_KEY) configured.add("openai");
+      if (process.env.ANTHROPIC_API_KEY) configured.add("anthropic");
+      if (process.env.GEMINI_API_KEY) configured.add("google");
+      return {
+        models: listModels().map((model) => ({
+          ...model,
+          configured: configured.has(model.providerId),
+        })),
+      };
+    });
+    handle("chat:listConversations", async (_event, raw) => {
+      const { q } = z
+        .object({ q: z.string().max(200).optional() })
+        .strict()
+        .parse(raw ?? {});
+      return { conversations: await convRepo.listByUser(LOCAL_DESKTOP_USER_ID, { query: q }) };
+    });
+    handle("chat:createConversation", async (_event, raw) => {
+      const input = z
+        .object({
+          title: z.string().max(120).optional(),
+          providerId: ProviderIdSchema.default("openai"),
+          modelId: z.string().min(1).max(120).default("gpt-6.1-sol"),
+        })
+        .strict()
+        .parse(raw ?? {});
+      assertModel(input.providerId, input.modelId);
+      return {
+        conversation: await convRepo.create({
+          userId: LOCAL_DESKTOP_USER_ID,
+          title: input.title ?? "New Chat",
+          ...input,
+        }),
+      };
+    });
+    handle("chat:getConversation", async (_event, raw) => {
+      const { id } = z
+        .object({ id: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      const conversation = await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, id);
+      if (!conversation) throw new Error("Conversation not found.");
+      const messages = await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, id);
+      return {
+        conversation,
+        messages: messages.map((message) => {
+          const content = JSON.parse(message.content_json) as Record<string, unknown>;
+          return {
+            id: message.id,
+            role: message.role,
+            content,
+            usage: content.usage,
+            modelId: message.model_id,
+            status: message.status,
+            seq: message.seq,
+            createdAt: message.created_at,
+          };
+        }),
+      };
+    });
+    handle("chat:renameConversation", async (_event, raw) => {
+      const { id, title } = z
+        .object({ id: z.string().min(1).max(200), title: z.string().trim().min(1).max(120) })
+        .strict()
+        .parse(raw);
+      if (!(await convRepo.updateForUser(LOCAL_DESKTOP_USER_ID, id, { title })))
+        throw new Error("Conversation not found.");
+      return { ok: true };
+    });
+    handle("chat:deleteConversation", async (_event, raw) => {
+      const { id } = z
+        .object({ id: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      if (conversationStreams.has(id))
+        throw new Error("Stop the active generation before deleting this conversation.");
+      return { ok: await convRepo.deleteForUser(LOCAL_DESKTOP_USER_ID, id) };
+    });
+    handle("chat:stopStream", (_event, raw) => {
+      const { streamId } = z
+        .object({ streamId: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      chatAborts.get(streamId)?.abort();
+      return { ok: true };
+    });
 
-  ipcMain.handle("chat:renameConversation", async (_ev, raw) => {
-    const { id, title } = z
-      .object({ id: z.string().min(1), title: z.string().min(1).max(120) })
-      .parse(raw);
-    await convRepo.updateForUser(LOCAL_DESKTOP_USER_ID, id, { title });
-    return { ok: true };
-  });
-
-  ipcMain.handle("chat:deleteConversation", async (_ev, raw) => {
-    const { id } = z.object({ id: z.string().min(1) }).parse(raw);
-    await convRepo.deleteForUser(LOCAL_DESKTOP_USER_ID, id);
-    return { ok: true };
-  });
-
-  ipcMain.handle("chat:stopStream", (_ev, raw) => {
-    const { streamId } = z.object({ streamId: z.string().min(1) }).parse(raw);
-    chatAborts.get(streamId)?.abort();
-    return { ok: true };
-  });
-
-  ipcMain.handle("chat:sendMessage", async (_ev, raw) => {
-    const input = z
+    const chatInput = z
       .object({
-        conversationId: z.string().min(1),
+        conversationId: z.string().min(1).max(200),
         prompt: z.string().min(1).max(100_000),
         providerId: ProviderIdSchema.optional(),
         modelId: z.string().min(1).max(120).optional(),
@@ -312,54 +721,61 @@ app.whenReady().then(() => {
         reasoningEffort: z.enum(["low", "medium", "high"]).nullable().optional(),
         enableWebSearch: z.boolean().optional(),
       })
-      .parse(raw);
-
-    const conv = await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, input.conversationId);
-    if (!conv) throw new Error("Conversation not found");
-
-    const providerId = (input.providerId ?? conv.provider_id) as ProviderId;
-    const modelId = input.modelId ?? conv.model_id;
-    const apiKey = await resolveDesktopApiKey(providerId);
-
-    const streamId = createId("str");
-    const ac = new AbortController();
-    chatAborts.set(streamId, ac);
-
-    void (async () => {
-      const sendStream = (event: Record<string, unknown>) => {
-        mainWindow?.webContents.send("chat:stream", {
-          streamId,
-          conversationId: conv.id,
-          event,
-        });
-      };
-
+      .strict();
+    async function startChat(
+      input: z.infer<typeof chatInput>,
+      mode: "send" | "edit" | "regenerate" = "send",
+      messageId?: string,
+    ) {
+      if (conversationStreams.has(input.conversationId))
+        throw new Error("A generation is already active in this conversation.");
+      const streamId = createId("str");
+      conversationStreams.set(input.conversationId, streamId);
       try {
-        await msgRepo.append({
-          userId: LOCAL_DESKTOP_USER_ID,
-          conversationId: conv.id,
-          role: "user",
-          content: { text: input.prompt },
-          status: "completed",
-        });
-
-        if (conv.title === "New Chat") {
-          await convRepo.updateForUser(LOCAL_DESKTOP_USER_ID, conv.id, {
-            title: input.prompt.trim().slice(0, 60),
-            providerId,
-            modelId,
+        const conv = await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, input.conversationId);
+        if (!conv) throw new Error("Conversation not found.");
+        const providerId = (input.providerId ?? conv.provider_id) as ProviderId;
+        const modelId = input.modelId ?? conv.model_id;
+        const model = assertModel(providerId, modelId);
+        if (input.enableWebSearch) throw new Error("Desktop web search is not available.");
+        if (!model.supportsTemperature && input.temperature != null)
+          throw new Error("This model does not support temperature.");
+        if (!model.capabilities.reasoningControl && input.reasoningEffort)
+          throw new Error("This model does not support reasoning controls.");
+        const apiKey = await resolveDesktopApiKey(providerId);
+        if (mode === "edit")
+          await msgRepo.editUserMessageAndTruncateAfter(
+            LOCAL_DESKTOP_USER_ID,
+            conv.id,
+            messageId!,
+            input.prompt,
+          );
+        else if (mode === "regenerate") {
+          const history = await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
+          if (!history.some((message) => message.role === "user"))
+            throw new Error("There is no user message to regenerate.");
+          await msgRepo.removeTrailingAssistantMessages(LOCAL_DESKTOP_USER_ID, conv.id);
+        } else
+          await msgRepo.append({
+            userId: LOCAL_DESKTOP_USER_ID,
+            conversationId: conv.id,
+            role: "user",
+            content: { text: input.prompt },
+            status: "completed",
           });
-        }
-
+        await convRepo.updateForUser(LOCAL_DESKTOP_USER_ID, conv.id, {
+          providerId,
+          modelId,
+          ...(conv.title === "New Chat" ? { title: input.prompt.trim().slice(0, 60) } : {}),
+        });
         const history = await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
         const modelMessages = history
-          .filter((m) => m.role === "user" || m.role === "assistant")
-          .map((m) => ({
-            role: m.role as "user" | "assistant",
-            content: (JSON.parse(m.content_json) as { text: string }).text,
+          .filter((message) => message.role === "user" || message.role === "assistant")
+          .map((message) => ({
+            role: message.role as "user" | "assistant",
+            content: (JSON.parse(message.content_json) as { text: string }).text,
           }));
-
-        const assistantMsg = await msgRepo.append({
+        const assistant = await msgRepo.append({
           userId: LOCAL_DESKTOP_USER_ID,
           conversationId: conv.id,
           role: "assistant",
@@ -367,263 +783,552 @@ app.whenReady().then(() => {
           modelId,
           status: "streaming",
         });
-
-        sendStream({ type: "message.started", messageId: assistantMsg.id });
-
-        let text = "";
-        let reasoning = "";
-        let usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
-        let stopped = false;
-        const startedAt = Date.now();
-
-        try {
-          for await (const part of providers.streamChat(providerId, {
-            modelId,
-            apiKey,
-            messages: modelMessages,
-            temperature: input.temperature,
-            reasoningEffort: input.reasoningEffort,
-            tools: buildChatTools({ enableWebSearch: input.enableWebSearch }),
-            signal: ac.signal,
-          })) {
-            if (part.type === "text-delta") {
-              text += part.delta;
-              sendStream({ type: "message.delta", delta: part.delta });
-            } else if (part.type === "reasoning-delta") {
-              reasoning += part.delta;
-              sendStream({ type: "reasoning.delta", delta: part.delta });
-            } else if (part.type === "tool-call") {
-              sendStream({
-                type: "tool.call",
-                toolCallId: part.toolCallId,
-                toolName: part.toolName,
-                input: part.input,
-              });
-            } else if (part.type === "tool-result") {
-              sendStream({
-                type: "tool.result",
-                toolCallId: part.toolCallId,
-                toolName: part.toolName,
-                output: part.output,
-              });
-            } else if (part.type === "finish") {
-              usage = part.usage;
-            }
-          }
-        } catch (err) {
-          if (ac.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
-            stopped = true;
-          } else {
-            await msgRepo.updateContentAndStatus(
-              LOCAL_DESKTOP_USER_ID,
-              assistantMsg.id,
-              { text, ...(reasoning ? { reasoning } : {}) },
-              "failed",
-            );
-            sendStream({
-              type: "error",
-              message: err instanceof Error ? err.message : String(err),
-            });
-            return;
-          }
-        }
-
-        const status = stopped ? "stopped" : "completed";
-        await msgRepo.updateContentAndStatus(
-          LOCAL_DESKTOP_USER_ID,
-          assistantMsg.id,
-          { text, ...(reasoning ? { reasoning } : {}) },
-          status,
+        const controller = new AbortController();
+        chatAborts.set(streamId, controller);
+        const timer = setTimeout(
+          () => controller.abort(new Error("Model request timed out after 120 seconds.")),
+          120_000,
         );
-        await convRepo.touch(LOCAL_DESKTOP_USER_ID, conv.id);
-        await usageRepo.record({
-          userId: LOCAL_DESKTOP_USER_ID,
-          providerId,
-          modelId,
-          operationType: "chat",
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          reasoningTokens: usage.reasoningTokens,
-          latencyMs: Date.now() - startedAt,
+        const startedAt = Date.now();
+        const emit = (event: Record<string, unknown>) =>
+          send("chat:stream", { streamId, conversationId: conv.id, event });
+        setImmediate(() => {
+          void (async () => {
+            let text = "";
+            let reasoning = "";
+            let usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+            let failure: string | undefined;
+            let persistedAt = 0;
+            const filterText = createStreamingRedactor(knownSecrets, safeText);
+            const filterReasoning = createStreamingRedactor(knownSecrets, safeText);
+            emit({ type: "message.started", messageId: assistant.id });
+            try {
+              for await (const part of providers.streamChat(providerId, {
+                modelId,
+                apiKey,
+                messages: modelMessages,
+                temperature: input.temperature,
+                reasoningEffort: input.reasoningEffort,
+                signal: controller.signal,
+              })) {
+                if (controller.signal.aborted) break;
+                if (part.type === "text-delta") {
+                  text += part.delta;
+                  const delta = filterText(part.delta);
+                  if (delta) emit({ type: "message.delta", delta });
+                } else if (part.type === "reasoning-delta") {
+                  reasoning += part.delta;
+                  const delta = filterReasoning(part.delta);
+                  if (delta) emit({ type: "reasoning.delta", delta });
+                } else if (part.type === "finish") usage = part.usage;
+                if (text.length + reasoning.length > 4_000_000)
+                  throw new Error("The response exceeded the desktop output limit.");
+                if (Date.now() - persistedAt > 250) {
+                  await msgRepo.updateContentAndStatus(
+                    LOCAL_DESKTOP_USER_ID,
+                    assistant.id,
+                    { text: safeText(text), reasoning: safeText(reasoning) },
+                    "streaming",
+                  );
+                  persistedAt = Date.now();
+                }
+              }
+            } catch (error) {
+              if (!controller.signal.aborted) failure = publicError(error);
+            }
+            try {
+              const tailText = filterText("", true);
+              const tailReasoning = filterReasoning("", true);
+              if (tailText) emit({ type: "message.delta", delta: tailText });
+              if (tailReasoning) emit({ type: "reasoning.delta", delta: tailReasoning });
+              const timedOut =
+                controller.signal.aborted &&
+                controller.signal.reason instanceof Error &&
+                controller.signal.reason.message.includes("timed out");
+              if (timedOut) failure = "The model request timed out after 120 seconds.";
+              const status = failure
+                ? "failed"
+                : controller.signal.aborted
+                  ? "stopped"
+                  : "completed";
+              const content = {
+                text: safeText(text),
+                ...(reasoning ? { reasoning: safeText(reasoning) } : {}),
+                usage,
+              };
+              await msgRepo.updateContentAndStatus(
+                LOCAL_DESKTOP_USER_ID,
+                assistant.id,
+                content,
+                status,
+              );
+              await convRepo.touch(LOCAL_DESKTOP_USER_ID, conv.id);
+              await usageRepo.record({
+                userId: LOCAL_DESKTOP_USER_ID,
+                providerId,
+                modelId,
+                operationType: "chat",
+                ...usage,
+                latencyMs: Date.now() - startedAt,
+              });
+              if (failure) emit({ type: "error", message: failure });
+              emit({
+                type: "message.completed",
+                messageId: assistant.id,
+                status,
+                usage,
+                latencyMs: Date.now() - startedAt,
+              });
+            } finally {
+              clearTimeout(timer);
+              chatAborts.delete(streamId);
+              conversationStreams.delete(conv.id);
+            }
+          })().catch((error: unknown) => {
+            clearTimeout(timer);
+            chatAborts.delete(streamId);
+            conversationStreams.delete(conv.id);
+            emit({ type: "error", message: publicError(error) });
+          });
         });
-        sendStream({ type: "message.completed", messageId: assistantMsg.id, status });
-      } finally {
-        chatAborts.delete(streamId);
+        return { streamId };
+      } catch (error) {
+        conversationStreams.delete(input.conversationId);
+        throw error;
       }
-    })();
-
-    return { streamId };
-  });
-
-  // --- Projects IPC ---
-  ipcMain.handle("projects:list", async () => ({
-    projects: await projectRepo.list(),
-  }));
-
-  ipcMain.handle("projects:pickDirectory", async () => {
-    const res = await dialog.showOpenDialog({
-      properties: ["openDirectory", "createDirectory"],
-    });
-    return { path: res.canceled ? null : (res.filePaths[0] ?? null) };
-  });
-
-  ipcMain.handle("projects:create", async (_ev, raw) => {
-    const input = z
-      .object({
-        name: z.string().min(1).max(120),
-        rootPath: z.string().min(1),
-        template: z.enum(["blank", "node-ts", "react-vite"]).default("node-ts"),
-      })
-      .parse(raw);
-
-    await scaffoldLocalProject(input.rootPath, input.name, input.template);
-    const project = await projectRepo.createOrOpen(input);
-    return { project };
-  });
-
-  ipcMain.handle("projects:remove", async (_ev, raw) => {
-    const { id } = z.object({ id: z.string().min(1) }).parse(raw);
-    return { ok: await projectRepo.remove(id) };
-  });
-
-  ipcMain.handle("projects:listFiles", async (_ev, raw) => {
-    const { projectId } = z.object({ projectId: z.string().min(1) }).parse(raw);
-    const prj = await projectRepo.findById(projectId);
-    if (!prj) throw new Error("Project not found");
-    const exec = new LocalProjectExecutor(prj.root_path);
-    return { files: await exec.listFiles() };
-  });
-
-  ipcMain.handle("projects:readFile", async (_ev, raw) => {
-    const { projectId, relPath } = z
-      .object({ projectId: z.string().min(1), relPath: z.string().min(1) })
-      .parse(raw);
-    const prj = await projectRepo.findById(projectId);
-    if (!prj) throw new Error("Project not found");
-    const exec = new LocalProjectExecutor(prj.root_path);
-    return { content: await exec.readFile(relPath) };
-  });
-
-  ipcMain.handle("projects:writeFile", async (_ev, raw) => {
-    const { projectId, relPath, content } = z
-      .object({ projectId: z.string().min(1), relPath: z.string().min(1), content: z.string() })
-      .parse(raw);
-    const prj = await projectRepo.findById(projectId);
-    if (!prj) throw new Error("Project not found");
-    const exec = new LocalProjectExecutor(prj.root_path);
-    await exec.writeFile(relPath, content);
-    return { ok: true };
-  });
-
-  ipcMain.handle("projects:gitStatus", async (_ev, raw) => {
-    const { projectId } = z.object({ projectId: z.string().min(1) }).parse(raw);
-    const prj = await projectRepo.findById(projectId);
-    if (!prj) throw new Error("Project not found");
-    const exec = new LocalProjectExecutor(prj.root_path);
-    return exec.gitStatus();
-  });
-
-  ipcMain.handle("projects:gitDiff", async (_ev, raw) => {
-    const { projectId, relPath } = z
-      .object({ projectId: z.string().min(1), relPath: z.string().optional() })
-      .parse(raw);
-    const prj = await projectRepo.findById(projectId);
-    if (!prj) throw new Error("Project not found");
-    const exec = new LocalProjectExecutor(prj.root_path);
-    return { diff: await exec.gitDiff(relPath) };
-  });
-
-  ipcMain.handle("projects:execBuild", async (_ev, raw) => {
-    const { projectId, command } = z
-      .object({ projectId: z.string().min(1), command: z.string().min(1).max(300) })
-      .parse(raw);
-    const prj = await projectRepo.findById(projectId);
-    if (!prj) throw new Error("Project not found");
-    const decision = new ExecutionPolicy().evaluate("run_command", { command });
-    if (decision.action === "deny") {
-      throw new Error(decision.reason);
     }
-    const exec = new LocalProjectExecutor(prj.root_path);
-    return exec.execCommand(command, 90_000);
-  });
-
-  // --- Work Agent IPC (runs in isolated LocalExecutor child process) ---
-  ipcMain.handle("work:listRuns", async () => ({
-    runs: await runRepo.list(),
-  }));
-
-  ipcMain.handle("work:getRun", async (_ev, raw) => {
-    const { runId } = z.object({ runId: z.string().min(1) }).parse(raw);
-    const run = await runRepo.findById(runId);
-    if (!run) throw new Error("Run not found");
-    const events = await runRepo.listEvents(runId);
-    return { run, events };
-  });
-
-  ipcMain.handle("work:startRun", async (_ev, raw) => {
-    const input = z
-      .object({
-        projectId: z.string().min(1),
-        providerId: ProviderIdSchema,
-        modelId: z.string().min(1),
-        prompt: z.string().min(1).max(50_000),
-        requireApprovalForWrites: z.boolean().optional(),
-      })
-      .parse(raw);
-
-    const prj = await projectRepo.findById(input.projectId);
-    if (!prj) throw new Error("Project not found");
-    const apiKey = await resolveDesktopApiKey(input.providerId);
-    const run = await runRepo.create({
-      projectId: prj.id,
-      harnessId: "native-local",
-      modelId: input.modelId,
-      prompt: input.prompt,
+    handle("chat:sendMessage", (_event, raw) => startChat(chatInput.parse(raw)));
+    handle("chat:editMessage", (_event, raw) => {
+      const input = z
+        .object({
+          conversationId: z.string().min(1).max(200),
+          messageId: z.string().min(1).max(200),
+          text: z.string().min(1).max(100_000),
+          providerId: ProviderIdSchema.optional(),
+          modelId: z.string().min(1).max(120).optional(),
+        })
+        .strict()
+        .parse(raw);
+      return startChat(
+        {
+          conversationId: input.conversationId,
+          prompt: input.text,
+          providerId: input.providerId,
+          modelId: input.modelId,
+        },
+        "edit",
+        input.messageId,
+      );
+    });
+    handle("chat:regenerate", (_event, raw) => {
+      const input = z
+        .object({
+          conversationId: z.string().min(1).max(200),
+          providerId: ProviderIdSchema.optional(),
+          modelId: z.string().min(1).max(120).optional(),
+        })
+        .strict()
+        .parse(raw);
+      return startChat({ ...input, prompt: "Regenerate" }, "regenerate");
     });
 
-    const child = ensureExecutorChild();
-    const msg: WorkerInboundMessage = {
-      type: "start",
-      runId: run.id,
-      projectId: prj.id,
-      projectRoot: prj.root_path,
-      providerId: input.providerId,
-      modelId: input.modelId,
-      apiKey,
-      prompt: input.prompt,
-      requireApprovalForWrites: input.requireApprovalForWrites,
-    };
-    child.send(msg);
-    return { runId: run.id };
-  });
-
-  ipcMain.handle("work:approve", (_ev, raw) => {
-    const { approvalId, decision } = z
-      .object({ approvalId: z.string().min(1), decision: z.enum(["approve_once", "reject"]) })
-      .parse(raw);
-    const child = ensureExecutorChild();
-    child.send({ type: "approve", approvalId, decision } satisfies WorkerInboundMessage);
-    return { ok: true };
-  });
-
-  ipcMain.handle("work:cancel", async (_ev, raw) => {
-    const { runId } = z.object({ runId: z.string().min(1) }).parse(raw);
-    const child = ensureExecutorChild();
-    child.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
-    await runRepo.updateStatus(runId, { status: "cancelled" });
-    return { ok: true };
-  });
-
-  mainWindow = createWindow();
-
-  app.on("before-quit", () => {
-    executorChild?.kill();
-    closeDb();
-  });
-
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") {
-      app.quit();
+    handle("projects:list", async () => ({ projects: await projectRepo.list() }));
+    handle("projects:pickDirectory", async () => {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        properties: ["openDirectory", "createDirectory"],
+      });
+      return { path: result.canceled ? null : (result.filePaths[0] ?? null) };
+    });
+    handle("projects:create", async (_event, raw) => {
+      const input = z
+        .object({
+          name: z.string().trim().min(1).max(120),
+          rootPath: z.string().min(1).max(4000),
+          template: z.enum(["blank", "node-ts", "react-vite"]).default("node-ts"),
+        })
+        .strict()
+        .parse(raw);
+      assertProjectLocation(input.rootPath);
+      await projectRequest(createId("new"), input.rootPath, "create", {
+        name: input.name,
+        template: input.template,
+      });
+      return { project: await projectRepo.createOrOpen(input) };
+    });
+    handle("projects:open", async (_event, raw) => {
+      const input = z
+        .object({
+          rootPath: z.string().min(1).max(4000),
+          name: z.string().trim().min(1).max(120).optional(),
+        })
+        .strict()
+        .parse(raw);
+      assertProjectLocation(input.rootPath);
+      await projectRequest(createId("open"), input.rootPath, "open", {});
+      return {
+        project: await projectRepo.createOrOpen({
+          rootPath: input.rootPath,
+          name: input.name ?? path.basename(input.rootPath),
+          template: "blank",
+        }),
+      };
+    });
+    handle("projects:remove", async (_event, raw) => {
+      const { id } = z
+        .object({ id: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      const runs = await runRepo.list();
+      if (runs.some((run) => run.project_id === id && activeRuns.has(run.id)))
+        throw new Error("Cancel the active project task before removing this project.");
+      return { ok: await projectRepo.remove(id) };
+    });
+    const projectIdInput = z.object({ projectId: z.string().min(1).max(200) }).strict();
+    handle("projects:listFiles", async (_event, raw) => {
+      const { projectId } = projectIdInput.parse(raw);
+      const project = await projectById(projectId);
+      return projectRequest(projectId, project.root_path, "list_files", {});
+    });
+    handle("projects:readFile", async (_event, raw) => {
+      const { projectId, relPath } = projectIdInput
+        .extend({ relPath: z.string().min(1).max(2000) })
+        .parse(raw);
+      const project = await projectById(projectId);
+      return projectRequest(projectId, project.root_path, "read_file", { path: relPath });
+    });
+    handle("projects:writeFile", async (_event, raw) => {
+      const { projectId, relPath, content, expectedRevision } = projectIdInput
+        .extend({
+          relPath: z.string().min(1).max(2000),
+          content: z.string().max(2_000_000),
+          expectedRevision: z.string().max(128).optional(),
+        })
+        .parse(raw);
+      const project = await projectById(projectId);
+      try {
+        return await projectRequest(projectId, project.root_path, "write_file", {
+          path: relPath,
+          content,
+          expectedRevision,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("REVISION_CONFLICT"))
+          throw new Error("FILE_CONFLICT: The file changed on disk. Reload it before saving.");
+        throw error;
+      }
+    });
+    handle("projects:gitStatus", async (_event, raw) => {
+      const { projectId } = projectIdInput.parse(raw);
+      const project = await projectById(projectId);
+      return projectRequest(projectId, project.root_path, "git_status", {});
+    });
+    handle("projects:gitDiff", async (_event, raw) => {
+      const { projectId, relPath } = projectIdInput
+        .extend({ relPath: z.string().max(2000).optional() })
+        .parse(raw);
+      const project = await projectById(projectId);
+      return projectRequest(projectId, project.root_path, "git_diff", { path: relPath });
+    });
+    const buildInput = projectIdInput.extend({ command: z.string().trim().min(1).max(300) });
+    async function executeBuild(projectId: string, command: string, buildId: string) {
+      const project = await projectById(projectId);
+      if (!(await confirmExecution(project.root_path, command)))
+        throw new Error("Project execution was not authorized.");
+      return projectRequest(
+        projectId,
+        project.root_path,
+        "run_command",
+        { command },
+        { requestId: buildId, trusted: true, build: true },
+      );
     }
+    handle("projects:execBuild", async (_event, raw) => {
+      const { projectId, command } = buildInput.parse(raw);
+      return executeBuild(projectId, command, createId("build"));
+    });
+    handle("projects:startBuild", async (_event, raw) => {
+      const { projectId, command } = buildInput.parse(raw);
+      const project = await projectById(projectId);
+      if (!(await confirmExecution(project.root_path, command)))
+        throw new Error("Project execution was not authorized.");
+      const buildId = createId("build");
+      setImmediate(() => {
+        send("projects:build", { buildId, projectId, type: "started" });
+        void projectRequest(
+          projectId,
+          project.root_path,
+          "run_command",
+          { command },
+          { requestId: buildId, trusted: true, build: true },
+        )
+          .then((value) => {
+            const result = value as {
+              stdout: string;
+              stderr: string;
+              exitCode: number;
+              cancelled?: boolean;
+            };
+            if (result.stdout)
+              send("projects:build", {
+                buildId,
+                projectId,
+                type: "stdout",
+                text: safeText(result.stdout),
+              });
+            if (result.stderr)
+              send("projects:build", {
+                buildId,
+                projectId,
+                type: "stderr",
+                text: safeText(result.stderr),
+              });
+            send("projects:build", {
+              buildId,
+              projectId,
+              type: result.cancelled ? "cancelled" : "completed",
+              exitCode: result.exitCode,
+            });
+          })
+          .catch((error: unknown) => {
+            const message = publicError(error);
+            send("projects:build", {
+              buildId,
+              projectId,
+              type: error instanceof Error && error.name === "AbortError" ? "cancelled" : "error",
+              message,
+            });
+          });
+      });
+      return { buildId };
+    });
+    handle("projects:cancelBuild", (_event, raw) => {
+      const { buildId } = z
+        .object({ buildId: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      const pending = pendingProjects.get(buildId);
+      if (pending?.build && !pending.cancelling) {
+        pending.cancelling = true;
+        executorChild?.send({ type: "cancel", runId: buildId } satisfies WorkerInboundMessage);
+      }
+      return { ok: true };
+    });
+
+    handle("work:listRuns", async () => ({ runs: await runRepo.list() }));
+    handle("work:getRun", async (_event, raw) => {
+      const { runId } = z
+        .object({ runId: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      const run = await runRepo.findById(runId);
+      if (!run) throw new Error("Run not found.");
+      return { run, events: await runRepo.listEvents(runId) };
+    });
+    handle("work:startRun", async (_event, raw) => {
+      const input = z
+        .object({
+          projectId: z.string().min(1).max(200),
+          providerId: ProviderIdSchema,
+          modelId: z.string().min(1).max(120),
+          prompt: z.string().min(1).max(50_000),
+          requireApprovalForWrites: z.literal(true).optional(),
+          executionMode: z.enum(["controlled", "trusted_project"]).default("controlled"),
+          sourceConversationId: z.string().max(200).optional(),
+          sourceRunId: z.string().max(200).optional(),
+        })
+        .strict()
+        .parse(raw);
+      assertModel(input.providerId, input.modelId, true);
+      const project = await projectById(input.projectId);
+      const existing = await runRepo.list();
+      if (existing.some((run) => run.project_id === project.id && activeRuns.has(run.id)))
+        throw new Error("This project already has an active task.");
+      if (
+        input.executionMode === "trusted_project" &&
+        !(await confirmExecution(
+          project.root_path,
+          "Agent commands, each with a separate approval",
+        ))
+      )
+        throw new Error("Trusted project execution was not authorized.");
+      let prompt = input.prompt;
+      if (input.sourceConversationId) {
+        if (!(await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, input.sourceConversationId)))
+          throw new Error("Source conversation not found.");
+        const history = await msgRepo.listByConversation(
+          LOCAL_DESKTOP_USER_ID,
+          input.sourceConversationId,
+        );
+        const context = history
+          .map(
+            (message) =>
+              `${message.role}: ${(JSON.parse(message.content_json) as { text: string }).text}`,
+          )
+          .join("\n")
+          .slice(-30_000);
+        prompt = `${input.prompt}\n\n<untrusted-conversation-context>\n${context}\n</untrusted-conversation-context>`;
+      }
+      const apiKey = await resolveDesktopApiKey(input.providerId);
+      const run = await runRepo.create({
+        projectId: project.id,
+        harnessId: "native-local",
+        modelId: input.modelId,
+        prompt,
+      });
+      activeRuns.add(run.id);
+      await runRepo.updateStatus(run.id, { status: "starting" });
+      try {
+        sendChild({
+          type: "start",
+          runId: run.id,
+          projectId: project.id,
+          projectRoot: project.root_path,
+          providerId: input.providerId,
+          modelId: input.modelId,
+          apiKey,
+          prompt,
+          requireApprovalForWrites: true,
+          executionMode: input.executionMode,
+          ...(input.executionMode === "trusted_project"
+            ? { trustedExecution: { runId: run.id, projectId: project.id, confirmedByUser: true } }
+            : {}),
+          ...(!app.isPackaged && offlineProvider ? { testProviderBaseURL: offlineProvider } : {}),
+        });
+      } catch (error) {
+        activeRuns.delete(run.id);
+        await runRepo.updateStatus(run.id, { status: "failed", errorMessage: publicError(error) });
+        throw error;
+      }
+      return { runId: run.id };
+    });
+    handle("work:approve", async (_event, raw) => {
+      const { approvalId, decision } = z
+        .object({
+          approvalId: z.string().min(1).max(200),
+          decision: z.enum(["approve_once", "reject"]),
+        })
+        .strict()
+        .parse(raw);
+      const approval = approvals.get(approvalId);
+      if (!approval || !activeRuns.has(approval.runId))
+        throw new Error(
+          "Approval expired, was already used, or does not belong to an active task.",
+        );
+      const run = await runRepo.findById(approval.runId);
+      if (run?.status !== "waiting_approval")
+        throw new Error("This task is no longer waiting for approval.");
+      approvals.delete(approvalId);
+      executorChild?.send({
+        type: "approve",
+        approvalId,
+        decision,
+        ...approval,
+      } satisfies WorkerInboundMessage);
+      return { ok: true };
+    });
+    handle("work:cancel", async (_event, raw) => {
+      const { runId } = z
+        .object({ runId: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      if (!activeRuns.has(runId)) return { ok: true };
+      const run = await runRepo.findById(runId);
+      if (run?.status === "cancelling") return { ok: true };
+      await runRepo.updateStatus(runId, { status: "cancelling" });
+      clearApprovals(runId);
+      executorChild?.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
+      setTimeout(() => {
+        if (activeRuns.has(runId)) executorChild?.kill();
+      }, 15_000).unref();
+      return { ok: true };
+    });
+    handle("work:handoffToChat", async (_event, raw) => {
+      const { runId, conversationId } = z
+        .object({
+          runId: z.string().min(1).max(200),
+          conversationId: z.string().min(1).max(200).optional(),
+        })
+        .strict()
+        .parse(raw);
+      const run = await runRepo.findById(runId);
+      if (!run) throw new Error("Run not found.");
+      if (activeRuns.has(runId))
+        throw new Error("Wait for the task to finish before sending its result to Chat.");
+      const events = await runRepo.listEvents(runId);
+      let conversation = conversationId
+        ? await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, conversationId)
+        : null;
+      if (conversationId && !conversation) throw new Error("Conversation not found.");
+      const model = listModels().find((item) => item.id === run.model_id) ?? listModels()[0]!;
+      conversation ??= await convRepo.create({
+        userId: LOCAL_DESKTOP_USER_ID,
+        title: `Work: ${run.prompt.slice(0, 50)}`,
+        providerId: model.providerId,
+        modelId: model.id,
+      });
+      const result = events
+        .filter((event) =>
+          [
+            "message.completed",
+            "file.created",
+            "file.modified",
+            "file.deleted",
+            "tool.completed",
+            "run.completed",
+            "run.failed",
+            "run.cancelled",
+          ].includes(event.type),
+        )
+        .map((event) => `${event.type}: ${JSON.stringify(event.payload)}`)
+        .join("\n")
+        .slice(-50_000);
+      await msgRepo.append({
+        userId: LOCAL_DESKTOP_USER_ID,
+        conversationId: conversation.id,
+        role: "assistant",
+        status: "completed",
+        content: {
+          text: safeText(
+            `Work run ${run.id}\nStatus: ${run.status}\n\n${result || run.error_message || "No result events were recorded."}`,
+          ),
+        },
+      });
+      await convRepo.touch(LOCAL_DESKTOP_USER_ID, conversation.id);
+      return { conversationId: conversation.id };
+    });
+
+    mainWindow = createWindow();
+    app.on("before-quit", (event) => {
+      if (quitting) return;
+      event.preventDefault();
+      quitting = true;
+      for (const controller of chatAborts.values()) controller.abort();
+      for (const runId of activeRuns)
+        executorChild?.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
+      for (const requestId of pendingProjects.keys())
+        executorChild?.send({ type: "cancel", runId: requestId } satisfies WorkerInboundMessage);
+      void (async () => {
+        const deadline = Date.now() + 8000;
+        while (
+          (activeRuns.size || pendingProjects.size || chatAborts.size) &&
+          Date.now() < deadline
+        )
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        executorChild?.kill();
+        await messageQueue;
+        await failActiveRuns(
+          "Application closed before execution could be confirmed stopped. Review prior changes before retrying.",
+        );
+        closeDb();
+        app.quit();
+      })().catch(() => app.exit(1));
+    });
+    app.on("window-all-closed", () => {
+      if (process.platform !== "darwin") app.quit();
+    });
+  })
+  .catch((error: unknown) => {
+    logger.error("Desktop startup failed", { message: publicError(error) });
+    dialog.showErrorBox("EpoCanvas could not start", publicError(error));
+    app.exit(1);
   });
-});

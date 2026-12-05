@@ -35,23 +35,44 @@ function createSqliteD1(): D1DatabaseLike {
     ),
   );
 
-  const makeStmt = (sql: string, params: unknown[] = []): D1PreparedStatementLike => ({
-    bind: (...values: unknown[]) => makeStmt(sql, values),
-    first: async <T>(colName?: string): Promise<T | null> => {
-      const row = sqlite.prepare(sql).get(...(params as never[])) as
-        Record<string, unknown> | undefined;
-      if (!row) return null;
-      if (colName) return (row[colName] as T) ?? null;
-      return row as T;
-    },
-    all: async <T>() => ({ results: sqlite.prepare(sql).all(...(params as never[])) as T[] }),
-    run: async () => {
-      const info = sqlite.prepare(sql).run(...(params as never[]));
-      return { success: true, meta: { changes: Number(info.changes) } };
-    },
-  });
+  const inputs = new WeakMap<D1PreparedStatementLike, { sql: string; params: unknown[] }>();
+  const makeStmt = (sql: string, params: unknown[] = []): D1PreparedStatementLike => {
+    const statement: D1PreparedStatementLike = {
+      bind: (...values: unknown[]) => makeStmt(sql, values),
+      first: async <T>(colName?: string): Promise<T | null> => {
+        const row = sqlite.prepare(sql).get(...(params as never[])) as
+          Record<string, unknown> | undefined;
+        if (!row) return null;
+        if (colName) return (row[colName] as T) ?? null;
+        return row as T;
+      },
+      all: async <T>() => ({ results: sqlite.prepare(sql).all(...(params as never[])) as T[] }),
+      run: async () => {
+        const info = sqlite.prepare(sql).run(...(params as never[]));
+        return { success: true, meta: { changes: Number(info.changes) } };
+      },
+    };
+    inputs.set(statement, { sql, params });
+    return statement;
+  };
 
-  return { prepare: (q: string) => makeStmt(q) };
+  return {
+    prepare: (q: string) => makeStmt(q),
+    batch: async (statements) => {
+      sqlite.exec("BEGIN;");
+      try {
+        const result = statements.map((statement) => {
+          const { sql, params } = inputs.get(statement)!;
+          return sqlite.prepare(sql).run(...(params as never[]));
+        });
+        sqlite.exec("COMMIT;");
+        return result;
+      } catch (error) {
+        sqlite.exec("ROLLBACK;");
+        throw error;
+      }
+    },
+  };
 }
 
 function createMemoryR2(): R2BucketLike {

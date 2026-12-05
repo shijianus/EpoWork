@@ -1,9 +1,25 @@
 import type { AgentEvent, ProviderId, RunStatus } from "@ai-workspace/contracts";
 
 export type AgentExecutionMode = "local_desktop" | "work_lite" | "sandbox_work";
-
+/** A separate process is not an OS sandbox. Trusted execution has the user's OS permissions. */
+export type ExecutionPolicyMode = "controlled" | "trusted_project";
+export interface TrustedExecutionAuthorization {
+  runId: string;
+  projectId: string;
+  confirmedByUser: true;
+}
+export interface ToolExecutionContext {
+  runId: string;
+  projectId: string;
+  toolCallId: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+export interface FileWriteOptions {
+  signal?: AbortSignal;
+  expectedRevision?: string | null;
+}
 export type ToolRiskLevel = "read" | "write" | "exec" | "git_write" | "external";
-
 export interface AgentCapabilities {
   executionMode: AgentExecutionMode;
   streaming: boolean;
@@ -15,39 +31,48 @@ export interface AgentCapabilities {
   cancel: boolean;
   resume: boolean;
 }
-
 export interface AgentToolExecutor {
   readonly rootPath: string;
-  listFiles(dir?: string): Promise<string[]>;
-  readFile(path: string): Promise<string>;
-  writeFile(path: string, content: string): Promise<{ created: boolean; bytes: number }>;
-  deleteFile(path: string): Promise<{ deleted: boolean }>;
+  listFiles(dir?: string, signal?: AbortSignal): Promise<string[]>;
+  readFile(path: string, signal?: AbortSignal): Promise<string>;
+  writeFile(
+    path: string,
+    content: string,
+    options?: FileWriteOptions,
+  ): Promise<{ created: boolean; bytes: number; revision?: string }>;
+  deleteFile(path: string, signal?: AbortSignal): Promise<{ deleted: boolean }>;
   grepFiles(
     pattern: string,
     dir?: string,
+    signal?: AbortSignal,
   ): Promise<Array<{ path: string; line: number; text: string }>>;
-  gitStatus(): Promise<{ stdout: string; clean: boolean }>;
-  gitDiff(path?: string): Promise<string>;
-  gitCommit(message: string): Promise<{ stdout: string; exitCode: number }>;
+  gitStatus(signal?: AbortSignal): Promise<{ stdout: string; clean: boolean }>;
+  gitDiff(path?: string, signal?: AbortSignal): Promise<string>;
+  gitCommit(message: string, signal?: AbortSignal): Promise<{ stdout: string; exitCode: number }>;
   execCommand(
     command: string,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  /** Resolves only after all owned command process trees have been terminated. */
+  cleanup?(reason?: string): Promise<void>;
 }
-
-export interface ApprovalRequest {
-  id: string;
+export interface ApprovalBinding {
   runId: string;
+  projectId: string;
+  toolCallId: string;
   toolName: string;
+  payload: Record<string, unknown>;
+}
+export interface ApprovalRequest extends ApprovalBinding {
+  id: string;
   riskLevel: ToolRiskLevel;
   summary: string;
-  payload: Record<string, unknown>;
   idempotencyKey: string;
   createdAt: string;
+  expiresAt: string;
 }
-
 export type ApprovalDecision = "approve_once" | "reject";
-
 export interface StartAgentRunInput {
   runId: string;
   projectId: string;
@@ -57,10 +82,15 @@ export interface StartAgentRunInput {
   prompt: string;
   maxSteps?: number;
   tokenBudget?: number;
+  maxDurationMs?: number;
+  toolTimeoutMs?: number;
+  approvalTimeoutMs?: number;
+  maxRepeatedToolCalls?: number;
+  executionMode?: ExecutionPolicyMode;
+  trustedExecution?: TrustedExecutionAuthorization;
   signal?: AbortSignal;
   onEvent: (event: AgentEvent) => Promise<void> | void;
 }
-
 export interface AgentRunResult {
   runId: string;
   status: RunStatus;
@@ -69,7 +99,6 @@ export interface AgentRunResult {
   outputTokens: number;
   errorMessage?: string;
 }
-
 export interface AgentAdapter {
   readonly id: string;
   capabilities(): AgentCapabilities;

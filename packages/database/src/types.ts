@@ -11,6 +11,8 @@ export interface D1PreparedStatementLike {
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  /** Executes all statements atomically; available in native D1 and the desktop adapter. */
+  batch?(statements: D1PreparedStatementLike[]): Promise<unknown[]>;
 }
 
 export interface R2ObjectBodyLike {

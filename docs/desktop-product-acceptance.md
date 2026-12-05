@@ -1,0 +1,82 @@
+# Desktop Stage 1 Product Readiness — 验收与交付记录
+
+日期：2026-12-06（Asia/Taipei）。产品：EpoCanvas AI Workspace；版本沿用 0.1.0 Alpha，未新增正式版本号。
+
+## 总体结论
+
+**IN_PROGRESS / RC 放行 BLOCKED。** 本轮已实际开发安全、执行、持久化和四个产品页面，并进行真实 Windows Electron 与本地 HTTP 协议测试。未完成的安装、外部模型及强隔离验收仍分别保留门槛；不得将以下结果描述为生产级、公测通过或正式发布。
+
+初始 HEAD：`02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`；接管时工作区干净，远端 main 与本地一致。开发分支：`desktop/stage1-readiness`。实际环境：Windows x64，OS build 10.0.26300，Node v24.14.0，pnpm 10.34.5（锁文件版本未改变）。本机结果不外推为 Windows 10 和 Windows 11 全版本覆盖。
+
+最新已读取的公开 CI 是 `47533591403`，在初始 SHA 上成功。本轮只在本地开发和提交，没有推送、合并 main、触发新的远端 CI、创建 Release 或部署 Cloudflare。
+
+## 原任务映射与实际修复
+
+`CHECKLIST.log` 仍是唯一任务账本。原 DESK-01～10 的历史验证记录没有删除；本轮用 DPR-01～08 关联新增缺陷与验收。
+
+| 原任务                  | 本轮实际推进                                                                                                              | 仍需满足的门槛                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| DESK-01/02/04/07        | 所有 Work 写入逐次审批；绑定参数的单次授权；默认禁 Shell；统一 Projects/Work 子进程 RPC；IPC sender/frame/document 校验   | Windows 强进程 containment 仍未实现                                 |
+| DESK-03                 | 移除可预测 AES 生产 fallback；异步 safeStorage；显式 session-only；损坏与历史弱格式保留；原子写与重授权；SQLite 事务/恢复 | 更广泛磁盘/系统账号异常演练                                         |
+| DESK-05/06              | 四页真实 IPC 交互；Chat 编辑/再生成/停止/usage/上下文交接；项目打开与创建分离、保存冲突、授权构建；任务历史与结果交接     | 编辑器仍是 textarea 加 tabs/行号状态；完整 IDE 与高级编辑体验未完成 |
+| DESK-08                 | 保留 Web Auth/Chat/Settings/Storage、本地 D1/R2 与共享包方向                                                              | 远端部署 P1-15 继续 BLOCKED                                         |
+| DESK-09                 | 从单一 E2E 扩展为安全、凭证、迁移、Chat、Projects、Work、拒绝、取消、崩溃场景                                             | 最终结果见 TEST_REPORT.md；离线不替代 live                          |
+| DESK-10/11              | per-user NSIS、asInvoker、卸载保留数据配置；源码/安装包/ASAR 哈希溯源；实际安装验收脚本                                   | 干净 Windows 的安装/首次启动/卸载和 Win10/11 分别验收               |
+| P2-02/03/04/19、DESK-12 | 三家原生协议、工具回传、错误/超时/取消/usage 测试；独立付费授权与预算 gate                                                | 三家分别授权后的 live 调用和完整真实 AI 工作流                      |
+
+重要回归修复包括：Windows Git 空配置路径不兼容、Projects 返回值重复包装，以及库和 Electron 入口重复注册执行器导致一次批准执行两次。测试保留副作用计数为一次的断言。模型调用不存在的工具现在必须记录 tool.failed 并以失败收口，不能展示空结果完成。
+
+## 测试证据和判定方式
+
+所有项目、数据库和凭证测试使用独立临时目录；Electron fixture 同时隔离 Chromium profile。Playwright 单 worker、零重试，并显式启用 Chromium sandbox。截图来自实际 Electron 窗口。
+
+- 最终默认离线回归 **205 PASS / 3 live SKIPPED**；源码真实 Electron **18/18 PASS**（零重试）。具体命令及中途失败修复见 TEST_REPORT.md。
+- Provider 本地协议 101 PASS：93 项真实 loopback HTTP 原生协议及 8 项 live 授权/预算检查，不是真实账号验收。
+- 真实产品入口的 RPC / 审批 / 取消专项 15 PASS；Agent 策略 27 PASS；文件/Git/进程/真实模板专项 12 PASS。中途旧入口通过记录不用于最终放行。
+- 凭证、SQLite/恢复、受控数据库备份还原测试 17 PASS。备份覆盖 SQLite，不包含本机项目源文件或系统绑定凭证。
+- 首轮 E2E 9 PASS / 9 FAIL，发现重复执行及测试契约问题；次轮 17 PASS / 1 FAIL，发现未注册工具缺少失败收口。所有失败保留原因，不删除断言、不提高重试。
+- 全仓 TypeScript、Lint、Format、本地 D1 迁移、Web/Desktop 构建均实际执行通过；安装产物与 live 结果保持独立，不能由源码测试推定。
+
+报告与截图：`test-results/desktop/results.json`、`test-results/desktop/html/`、`test-results/desktop/artifacts/`。构建输出与测试产物均不提交 Git。
+
+## Provider 独立验收矩阵
+
+| Provider      | 原生本地 HTTP / 错误 / 工具 / usage | 真实账号调用                  | 真实桌面 Agent 闭环 |
+| ------------- | ----------------------------------- | ----------------------------- | ------------------- |
+| OpenAI        | 自动化通过，Responses API           | BLOCKED：未经付费授权，未执行 | BLOCKED             |
+| Anthropic     | 自动化通过，原生 Messages 协议      | BLOCKED：未经付费授权，未执行 | BLOCKED             |
+| Google Gemini | 自动化通过，原生协议                | BLOCKED：未经付费授权，未执行 | BLOCKED             |
+
+`RUN_LIVE_PROVIDER_TESTS=1` 和存在 key 都不足以授权请求。还须对目标服务商设置 `RUN_LIVE_OPENAI_TESTS` / `RUN_LIVE_ANTHROPIC_TESTS` / `RUN_LIVE_GEMINI_TESTS=I_AUTHORIZE_BILLABLE_REQUESTS`，并明确对应 `LIVE_*_MAX_REQUESTS`、`LIVE_*_MAX_OUTPUT_TOKENS`、`LIVE_*_MAX_TOTAL_TOKENS`。当前 live 套件每家仅单个有限文本请求，禁透明重试、跳转及额外工具回合；这一步通过后仍需另验真实多轮、工具/多模态和安装产物工作流。Token/请求预算不等同于已核验的美元价格硬上限。
+
+模型能力目录记录官方来源及核验日期。已 deprecated 的 Argon 不在默认可选目录；当前 SDK 无法可靠映射 Terra/Luna reasoning 控制，故不向 UI 宣称该参数可用。不将 key-ready 标签视为模型连接成功。
+
+## Windows 安装与运行矩阵
+
+| 项目                                     | 当前证据                                       | 结论                     |
+| ---------------------------------------- | ---------------------------------------------- | ------------------------ |
+| Windows 本机源码构建后的真实 Electron    | sandbox、凭证、项目、任务及重启自动化          | 见最终 E2E 结果          |
+| 中文和空格的数据/项目目录                | fixture 使用真实中文及空格路径                 | 已自动化覆盖源码运行路径 |
+| Windows x64 NSIS                         | 本轮候选产物及哈希在独立 artifact manifest     | 构建结果单独记录         |
+| 实际安装后 EXE、非管理员启动、DPAPI 重启 | 验收脚本具备实际产物路径及 app.isPackaged 断言 | 尚未运行，BLOCKED        |
+| 全新安装、旧版安装升级、异常安装、卸载   | 需要干净系统及旧安装基线；不能据打包结果推定   | BLOCKED                  |
+| Windows 10 与 Windows 11 分别安装        | 当前仅一台宿主的源码窗口自动化                 | BLOCKED                  |
+| 安装包签名                               | 未配置正式签名或公开发布                       | 仅内部未签名候选产物     |
+
+`desktop-acceptance.ps1` 默认仅记录阻塞，必须显式指定安装与干净隔离宿主开关；卸载还需独立开关。它拒绝现有 EpoCanvas 注册项、快捷方式与进程，使用临时中文/空格安装目录，比较安装后的 EXE/ASAR 哈希，并在卸载前后核对测试实际 SQLite/vault 文件哈希。脚本语法验证不等于实际安装通过。
+
+## 安全边界与尚未放行项
+
+- 独立 Executor、路径规范化、最小环境和审批不是 OS 命令沙箱。默认受控模式不开放自主 Shell；用户授权的项目脚本仍可用本机账户权限访问项目外数据和网络。
+- 已实际验证活跃多级进程树的取消和超时清理；也实际证明父进程先退出的 detached 后代可能继续存活。探测进程已另行清理。Job Object/AppContainer 或等效强约束未实现，不能宣称全部后代均可回收。
+- 文件检查拒绝路径穿越、UNC/ADS/特殊路径、junction/symlink、硬链接及受保护文件；仍不证明能够防御同账户恶意进程在校验与操作间替换目录的所有竞态。
+- Windows DPAPI 不防御同一用户权限下所有恶意进程。系统存储不可用时拒绝持久化；不会启用可预测软件密钥 fallback。
+- 任务中断后仅恢复历史和 interrupted 状态，不自动重放副作用。数据维护恢复到新目录，原数据保留。
+- Desktop 附件、图片输入、联网搜索、完整编辑器语法能力、长时间压力和更广故障矩阵没有被本轮基础回归自动视为完成；未显示为可用功能的保留原计划。
+- P1-15、云端 P3–P10、独立 Codex/Claude/Gemini CLI Harness、正式签名、许可证、正式版本号及公开发布均未擅自推进。
+
+## 最少后续操作
+
+1. 在可弃用的干净 Windows 环境，对本轮准确源码 SHA/安装包 manifest 执行实际安装产物验收；另补 Windows 10、升级、异常退出/安装与卸载覆盖。脚本与命令见 DEPLOYMENT.md。
+2. 分别批准三家 Provider 的凭证、请求/Token/费用预算，再执行 live 小额协议验收及完整安装产物 AI 编程工作流。不要把真实 key 写入日志、Git 或聊天内容。
+3. 先解决 Windows detached 后代 containment 和剩余验收门槛，再评估 Stage 1 RC；原始 P3–P10 后续路线继续保留。

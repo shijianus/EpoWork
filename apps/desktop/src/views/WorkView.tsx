@@ -1,327 +1,804 @@
-import type { AgentEvent, ProviderId } from "@ai-workspace/contracts";
-import { Badge, Button, Card, useToast } from "@ai-workspace/ui";
-import { Check, Play, ShieldAlert, Square, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { errorText } from "../errors.js";
+import type { AgentEvent } from "@ai-workspace/contracts";
+import { Badge, Button, Card } from "@ai-workspace/ui";
+import { ArrowRight, Check, Play, RefreshCw, ShieldAlert, Square, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ErrorNotice,
+  Modal,
+  type ChatMessage,
+  type DesktopModel,
+  type Project,
+  type Run,
+  type WorkHandoff,
+} from "../components/DesktopUI.js";
 import { MarkdownView } from "../components/MarkdownView.js";
 
-interface ProjectItem {
-  id: string;
-  name: string;
-  root_path: string;
+type RunSummary = Awaited<ReturnType<Window["epocanvas"]["work"]["listRuns"]>>["runs"][number];
+const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const LIVE = new Set(["queued", "starting", "running", "waiting_approval", "paused", "cancelling"]);
+function mergeEvents(first: AgentEvent[], second: AgentEvent[]) {
+  return Array.from(new Map([...first, ...second].map((event) => [event.id, event])).values()).sort(
+    (a, b) => a.seq - b.seq,
+  );
+}
+function statusFromEvent(event: AgentEvent) {
+  if (event.type === "run.started" || event.type === "approval.resolved") return "running";
+  if (event.type === "approval.required") return "waiting_approval";
+  if (event.type === "run.cancelling") return "cancelling";
+  if (event.type === "run.completed") return "completed";
+  if (event.type === "run.failed") return "failed";
+  if (event.type === "run.cancelled") return "cancelled";
+  return null;
+}
+function tone(status: string): "success" | "danger" | "warning" | "neutral" | "accent" {
+  return status === "completed"
+    ? "success"
+    : status === "failed"
+      ? "danger"
+      : ["waiting_approval", "cancelling", "interrupted"].includes(status)
+        ? "warning"
+        : status === "cancelled"
+          ? "neutral"
+          : "accent";
 }
 
-interface RunSummary {
-  id: string;
-  project_id: string | null;
-  model_id: string;
-  status: string;
-  prompt: string;
-  error_message: string | null;
-}
-
-export function WorkView({ initialProjectId }: { initialProjectId?: string | null }) {
-  const { notify } = useToast();
-  const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [projectId, setProjectId] = useState<string>(initialProjectId || "");
-  const [models, setModels] = useState<
-    Array<{ id: string; providerId: ProviderId; displayName: string; configured: boolean }>
-  >([]);
-  const [providerId, setProviderId] = useState<ProviderId>("openai");
-  const [modelId, setModelId] = useState("gpt-6.1-sol");
+export function WorkView({
+  handoff,
+  onOpenChat,
+  active,
+  refreshTick,
+}: {
+  handoff: WorkHandoff | null;
+  onOpenChat: (conversationId: string) => void;
+  active: boolean;
+  refreshTick: number;
+}) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectId, setProjectId] = useState("");
+  const [models, setModels] = useState<DesktopModel[]>([]);
+  const [modelId, setModelId] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [requireWriteApproval, setRequireWriteApproval] = useState(false);
-
+  const [executionMode, setExecutionMode] = useState<"controlled" | "trusted_project">(
+    "controlled",
+  );
+  const [trustedConfirm, setTrustedConfirm] = useState(false);
+  const [sourceConversationId, setSourceConversationId] = useState<string>();
+  const [sourceRunId, setSourceRunId] = useState<string>();
+  const [context, setContext] = useState<ChatMessage[]>([]);
+  const [appliedHandoff, setAppliedHandoff] = useState<WorkHandoff | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const activeRef = useRef(activeId);
+  useEffect(() => {
+    activeRef.current = activeId;
+  }, [activeId]);
+  const [runDetail, setRunDetail] = useState<Run | null>(null);
   const [events, setEvents] = useState<AgentEvent[]>([]);
+  const cache = useRef(new Map<string, AgentEvent[]>());
+  const [busy, setBusy] = useState<string | null>(null);
+  const starting = useRef(false);
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
+  const [submittedApprovals, setSubmittedApprovals] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [diff, setDiff] = useState<{ projectId: string; value: string } | null>(null);
+  const [tab, setTab] = useState<"timeline" | "results" | "diff">("timeline");
+  const selectedModel = models.find((model) => model.id === modelId);
+  const activeRun = activeId
+    ? runDetail?.id === activeId
+      ? runDetail
+      : runs.find((run) => run.id === activeId)
+    : null;
+  const hasLiveRun = runs.some((run) => LIVE.has(run.status));
 
-  const loadInitial = useCallback(async () => {
-    const [pRes, mRes, rRes] = await Promise.all([
-      window.epocanvas.projects.list(),
-      window.epocanvas.chat.models(),
-      window.epocanvas.work.listRuns(),
-    ]);
-    setProjects(pRes.projects);
-    setProjectId((prev) => prev || initialProjectId || pRes.projects[0]?.id || "");
-    setModels(mRes.models);
-    setRuns(rRes.runs);
-    setActiveRunId((prev) => prev ?? rRes.runs[0]?.id ?? null);
-  }, [initialProjectId]);
-
+  const refreshRuns = useCallback(async () => {
+    const result = await window.epocanvas.work.listRuns();
+    setRuns(result.runs);
+  }, []);
+  const loadRun = useCallback(
+    (id: string) =>
+      window.epocanvas.work.getRun(id).then((result) => {
+        const merged = mergeEvents(result.events, cache.current.get(id) ?? []);
+        cache.current.set(id, merged);
+        if (activeRef.current === id) {
+          setRunDetail(result.run);
+          setEvents(merged);
+        }
+        setRuns((previous) =>
+          previous.map((run) => (run.id === id ? { ...run, ...result.run } : run)),
+        );
+        if (TERMINAL.has(result.run.status))
+          setCancellingIds((previous) => {
+            const next = new Set(previous);
+            next.delete(id);
+            return next;
+          });
+      }),
+    [],
+  );
+  const initialize = useCallback(
+    () =>
+      Promise.all([
+        window.epocanvas.projects.list(),
+        window.epocanvas.chat.models(),
+        window.epocanvas.work.listRuns(),
+        window.epocanvas.settings.get(),
+      ])
+        .then(([projectResult, modelResult, runResult, settings]) => {
+          setProjects(projectResult.projects);
+          setModels(modelResult.models);
+          setRuns(runResult.runs);
+          setProjectId((previous) => previous || projectResult.projects[0]?.id || "");
+          setModelId((previous) => previous || settings.modelPreferences.defaultModelId);
+          setActiveId((previous) => previous ?? runResult.runs[0]?.id ?? null);
+        })
+        .catch((reason: unknown) => setError(errorText(reason)))
+        .finally(() => setLoading(false)),
+    [],
+  );
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      window.epocanvas.projects.list(),
-      window.epocanvas.chat.models(),
-      window.epocanvas.work.listRuns(),
-    ])
-      .then(([pRes, mRes, rRes]) => {
-        if (!active) return;
-        setProjects(pRes.projects);
-        setProjectId((prev) => prev || initialProjectId || pRes.projects[0]?.id || "");
-        setModels(mRes.models);
-        setRuns(rRes.runs);
-        setActiveRunId((prev) => prev ?? rRes.runs[0]?.id ?? null);
+    if (active) void initialize();
+  }, [active, initialize, refreshTick]);
+  if (handoff !== appliedHandoff) {
+    setAppliedHandoff(handoff);
+    if (handoff) {
+      if (handoff.projectId) setProjectId(handoff.projectId);
+      setSourceConversationId(handoff.conversationId);
+      setSourceRunId(handoff.sourceRunId);
+      setContext([]);
+      setPrompt(handoff.prompt ?? "");
+      setExecutionMode("controlled");
+    }
+  }
+  useEffect(() => {
+    if (!sourceConversationId) return;
+    let cancelled = false;
+    window.epocanvas.chat
+      .getConversation(sourceConversationId)
+      .then((result) => {
+        if (!cancelled) setContext(result.messages);
       })
-      .catch(() => undefined);
+      .catch((reason: unknown) => {
+        if (!cancelled) setError("Cannot load source conversation: " + errorText(reason));
+      });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [initialProjectId]);
-
+  }, [sourceConversationId]);
   useEffect(() => {
-    let active = true;
-    if (!activeRunId) return;
-    window.epocanvas.work
-      .getRun(activeRunId)
-      .then((res) => {
-        if (active) setEvents(res.events);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [activeRunId]);
-
+    if (!activeId) return;
+    void loadRun(activeId)
+      .catch((reason: unknown) => setError(errorText(reason)))
+      .finally(() => setLoading(false));
+  }, [activeId, loadRun]);
+  useEffect(
+    () =>
+      window.epocanvas.work.onWorkEvent((event) => {
+        const merged = mergeEvents(cache.current.get(event.runId) ?? [], [event]);
+        cache.current.set(event.runId, merged);
+        if (event.runId === activeRef.current) setEvents(merged);
+        const status = statusFromEvent(event);
+        if (status) {
+          setRuns((previous) =>
+            previous.map((run) => (run.id === event.runId ? { ...run, status } : run)),
+          );
+          setRunDetail((previous) =>
+            previous?.id === event.runId ? { ...previous, status } : previous,
+          );
+        }
+        if (
+          [
+            "run.started",
+            "run.completed",
+            "run.failed",
+            "run.cancelled",
+            "approval.required",
+            "approval.resolved",
+          ].includes(event.type)
+        ) {
+          void refreshRuns().catch((reason: unknown) => setError(errorText(reason)));
+        }
+        if (TERMINAL.has(status ?? "")) {
+          setCancellingIds((previous) => {
+            const next = new Set(previous);
+            next.delete(event.runId);
+            return next;
+          });
+          if (event.runId === activeRef.current)
+            void loadRun(event.runId).catch((reason: unknown) => setError(errorText(reason)));
+        }
+      }),
+    [loadRun, refreshRuns],
+  );
   useEffect(() => {
-    const off = window.epocanvas.work.onWorkEvent((ev) => {
-      if (ev.runId === activeRunId) {
-        setEvents((prev) => (prev.some((p) => p.id === ev.id) ? prev : [...prev, ev]));
-      }
-      if (
-        ev.type === "run.completed" ||
-        ev.type === "run.failed" ||
-        ev.type === "run.cancelled" ||
-        ev.type === "approval.required" ||
-        ev.type === "approval.resolved"
-      ) {
-        void loadInitial();
-      }
-    });
-    return off;
-  }, [activeRunId, loadInitial]);
+    if (!active || !activeId || !activeRun || !LIVE.has(activeRun.status)) return;
+    const timer = window.setInterval(() => {
+      void loadRun(activeId).catch((reason: unknown) =>
+        setError(`Run refresh failed: ${errorText(reason)}`),
+      );
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [active, activeId, activeRun, loadRun]);
 
-  const handleStart = async () => {
-    if (!projectId || !prompt.trim()) return;
+  const startRun = async () => {
+    if (
+      !projectId ||
+      !prompt.trim() ||
+      !selectedModel?.configured ||
+      !selectedModel.capabilities.toolCalling ||
+      starting.current ||
+      hasLiveRun
+    )
+      return;
+    starting.current = true;
+    setBusy("start");
+    setError(null);
     try {
-      const { runId } = await window.epocanvas.work.startRun({
+      const result = await window.epocanvas.work.startRun({
         projectId,
-        providerId,
+        providerId: selectedModel.providerId,
         modelId,
         prompt: prompt.trim(),
-        requireApprovalForWrites: requireWriteApproval,
+        requireApprovalForWrites: true,
+        executionMode,
+        ...(sourceConversationId ? { sourceConversationId } : {}),
+        ...(sourceRunId ? { sourceRunId } : {}),
       });
       setPrompt("");
-      await loadInitial();
-      setActiveRunId(runId);
-      setEvents([]);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "Failed to start Work run", "error");
+      setActiveId(result.runId);
+      activeRef.current = result.runId;
+      setEvents(cache.current.get(result.runId) ?? []);
+      await refreshRuns();
+      await loadRun(result.runId);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      starting.current = false;
+      setBusy(null);
     }
   };
-
-  const activeRun = runs.find((r) => r.id === activeRunId);
-  const resolvedApprovals = new Set(
-    events.filter((e) => e.type === "approval.resolved").map((e) => String(e.payload.approvalId)),
+  const cancelRun = async () => {
+    if (!activeRun || cancellingIds.has(activeRun.id)) return;
+    const id = activeRun.id;
+    setCancellingIds((previous) => new Set(previous).add(id));
+    setError(null);
+    try {
+      await window.epocanvas.work.cancel(id);
+      await loadRun(id);
+      await refreshRuns();
+    } catch (reason) {
+      setError(errorText(reason));
+      setCancellingIds((previous) => {
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+  const approve = async (id: string, decision: "approve_once" | "reject") => {
+    setSubmittedApprovals((previous) => new Set(previous).add(id));
+    setError(null);
+    try {
+      await window.epocanvas.work.approve(id, decision);
+      if (activeId) await loadRun(activeId);
+      await refreshRuns();
+    } catch (reason) {
+      setError(errorText(reason));
+      setSubmittedApprovals((previous) => {
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+  const handoffToChat = async () => {
+    if (!activeRun) return;
+    setBusy("handoff");
+    setError(null);
+    try {
+      const result = await window.epocanvas.work.handoffToChat(activeRun.id);
+      onOpenChat(result.conversationId);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const resolved = new Set(
+    events
+      .filter((event) => event.type === "approval.resolved")
+      .map((event) => String(event.payload.approvalId)),
   );
-  const pendingApprovals = events.filter(
-    (e) => e.type === "approval.required" && !resolvedApprovals.has(String(e.payload.approvalId)),
+  const pending = events.filter(
+    (event) =>
+      event.type === "approval.required" && !resolved.has(String(event.payload.approvalId)),
   );
-  const assistantOutput = events
-    .filter((e) => e.type === "message.delta")
-    .map((e) => String(e.payload.delta ?? ""))
-    .join("");
+  const latestMessage = events.filter((event) => event.type === "message.completed").at(-1);
+  const assistantOutput =
+    typeof latestMessage?.payload.text === "string"
+      ? latestMessage.payload.text
+      : events
+          .filter((event) => event.type === "message.delta")
+          .map((event) => String(event.payload.delta ?? ""))
+          .join("");
+  const plans = events.filter((event) => event.type === "plan.updated");
+  const fileEvents = events.filter((event) => event.type.startsWith("file."));
+  const artifacts = events.filter((event) => event.type === "artifact.created");
+  const nonTextEvents = events.filter((event) => event.type !== "message.delta");
+  const cancelRequested =
+    !!activeRun && (cancellingIds.has(activeRun.id) || activeRun.status === "cancelling");
 
   return (
     <div className="flex h-full min-h-0">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] p-3">
-        <p className="mb-2 text-xs font-semibold uppercase text-[var(--fg-muted)]">
-          Work Runs ({runs.length})
-        </p>
-        <div className="flex-1 space-y-1.5 overflow-y-auto">
-          {runs.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setActiveRunId(r.id)}
-              className={`block w-full rounded-lg border p-2 text-left text-xs cursor-pointer ${
-                r.id === activeRunId
-                  ? "border-[var(--accent)] bg-[var(--accent)]/10"
-                  : "border-[var(--border)] hover:bg-[var(--surface-hover)]"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <Badge
-                  tone={
-                    r.status === "completed"
-                      ? "success"
-                      : r.status === "failed"
-                        ? "danger"
-                        : r.status === "waiting_approval"
-                          ? "warning"
-                          : "accent"
-                  }
-                >
-                  {r.status}
-                </Badge>
-                <span className="truncate text-[10px] text-[var(--fg-subtle)]">{r.model_id}</span>
-              </div>
-              <p className="mt-1 truncate font-medium text-[var(--fg)]">{r.prompt}</p>
-            </button>
-          ))}
+      <aside className="view-sidebar w-60">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold">Work history ({runs.length})</h2>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Reload Work history"
+            onClick={() => {
+              setError(null);
+              void refreshRuns().catch((reason: unknown) => setError(errorText(reason)));
+            }}
+          >
+            <RefreshCw size={14} />
+          </Button>
+        </div>
+        <input
+          aria-label="Search Work history"
+          placeholder="Search tasks or status…"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+          {runs
+            .filter((run) =>
+              `${run.prompt} ${run.status} ${run.model_id}`
+                .toLowerCase()
+                .includes(query.toLowerCase()),
+            )
+            .map((run) => (
+              <button
+                key={run.id}
+                type="button"
+                onClick={() => {
+                  setActiveId(run.id);
+                  setRunDetail(null);
+                  setEvents(cache.current.get(run.id) ?? []);
+                  setDiff(null);
+                  setLoading(true);
+                }}
+                className={`history-item block w-full text-left ${run.id === activeId ? "is-active" : ""}`}
+                aria-current={run.id === activeId ? "true" : undefined}
+              >
+                <div className="mb-1 flex items-center justify-between">
+                  <Badge tone={tone(run.status)}>{run.status}</Badge>
+                  <time className="text-[10px] text-[var(--fg-subtle)]">
+                    {new Date(run.created_at).toLocaleDateString()}
+                  </time>
+                </div>
+                <p className="truncate text-xs font-medium">{run.prompt}</p>
+                <p className="mt-1 truncate text-[10px] text-[var(--fg-subtle)]">{run.model_id}</p>
+              </button>
+            ))}
+          {!runs.length && (
+            <p className="empty-note">
+              {loading
+                ? "Loading history…"
+                : "No tasks yet. Start a controlled run in a local project."}
+            </p>
+          )}
         </div>
       </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="space-y-2 border-b border-[var(--border)] bg-[var(--surface)] p-3">
+      <section className="flex min-w-0 flex-1 flex-col" aria-label="Work tasks">
+        <header className="space-y-3 border-b border-[var(--border)] bg-[var(--surface)] p-3">
           <div className="flex flex-wrap items-center gap-2">
             <select
               aria-label="Target project"
               value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
-              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs font-medium"
+              disabled={busy === "start"}
+              onChange={(event) => {
+                setProjectId(event.target.value);
+                setExecutionMode("controlled");
+              }}
             >
-              <option value="">Select project...</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.root_path})
+              <option value="">Select project…</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name} ({project.root_path})
                 </option>
               ))}
             </select>
-
             <select
               aria-label="Agent model"
               value={modelId}
-              onChange={(e) => {
-                const picked = models.find((m) => m.id === e.target.value);
-                if (picked) {
-                  setProviderId(picked.providerId);
-                  setModelId(picked.id);
-                }
-              }}
-              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs font-medium"
+              disabled={busy === "start"}
+              onChange={(event) => setModelId(event.target.value)}
             >
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName} {m.configured ? "" : "(No Key)"}
+              <option value="" disabled>
+                Select model…
+              </option>
+              {models.map((model) => (
+                <option key={model.id} value={model.id} disabled={!model.capabilities.toolCalling}>
+                  {model.displayName}
+                  {model.configured ? "" : " (No Key)"}
+                  {model.capabilities.toolCalling ? "" : " (No tool calling)"}
                 </option>
               ))}
             </select>
-
-            <label className="flex items-center gap-1.5 text-xs text-[var(--fg-muted)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={requireWriteApproval}
-                onChange={(e) => setRequireWriteApproval(e.target.checked)}
-              />
-              Approve every file write
-            </label>
           </div>
-
-          <div className="flex gap-2">
-            <input
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-2">
+              Execution mode
+              <select
+                aria-label="Execution mode"
+                value={executionMode}
+                disabled={busy === "start"}
+                onChange={(event) => {
+                  if (event.target.value === "trusted_project") setTrustedConfirm(true);
+                  else setExecutionMode("controlled");
+                }}
+              >
+                <option value="controlled">Controlled — no project scripts</option>
+                <option value="trusted_project">Trusted project execution</option>
+              </select>
+            </label>
+            <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
+              <ShieldAlert size={14} />
+              All file writes require approval.{" "}
+              {executionMode === "trusted_project"
+                ? "Every command also requires approval."
+                : "Shell and project scripts are blocked."}
+            </span>
+          </div>
+          <div className="flex items-end gap-2">
+            <textarea
               aria-label="Agent task prompt"
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Describe the coding task (e.g. 'Update src/index.mjs and run npm run build')..."
-              className="h-9 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              rows={2}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="Describe the coding task…"
+              className="composer-input"
             />
-            {activeRun &&
-            (activeRun.status === "running" || activeRun.status === "waiting_approval") ? (
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => void window.epocanvas.work.cancel(activeRun.id)}
-              >
-                <Square className="h-3.5 w-3.5" /> Cancel
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                disabled={!projectId || !prompt.trim()}
-                onClick={() => void handleStart()}
-              >
-                <Play className="h-3.5 w-3.5" /> Start Agent Run
-              </Button>
-            )}
+            <Button
+              size="sm"
+              loading={busy === "start"}
+              disabled={
+                !!busy ||
+                hasLiveRun ||
+                !projectId ||
+                !prompt.trim() ||
+                !selectedModel?.configured ||
+                !selectedModel.capabilities.toolCalling
+              }
+              onClick={() => void startRun()}
+            >
+              <Play size={14} />
+              Start Agent Run
+            </Button>
           </div>
-        </div>
-
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          {pendingApprovals.map((ev) => {
-            const approvalId = String(ev.payload.approvalId);
+          {hasLiveRun && (
+            <p className="text-xs text-[var(--fg-muted)]">
+              A task is active. View its history entry to review approvals or cancel it before
+              starting another.
+            </p>
+          )}
+          {!selectedModel?.configured && (
+            <p className="text-xs text-[var(--fg-muted)]">
+              Configure an API key in Settings before starting. Model requests may incur provider
+              charges.
+            </p>
+          )}
+          {sourceConversationId && (
+            <details className="rounded border border-[var(--border)] p-2 text-xs">
+              <summary>Chat context attached · {context.length} saved messages</summary>
+              <p className="my-2 text-[var(--fg-muted)]">
+                The main process loads this conversation as context for the task. Review before
+                starting.
+              </p>
+              <div className="max-h-40 space-y-2 overflow-y-auto">
+                {context.map((message) => (
+                  <p key={message.id} className="whitespace-pre-wrap">
+                    <strong>{message.role}: </strong>
+                    {message.content.text}
+                  </p>
+                ))}
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setSourceConversationId(undefined);
+                  setContext([]);
+                }}
+              >
+                Remove Chat context
+              </Button>
+            </details>
+          )}
+          {sourceRunId && (
+            <p className="text-xs text-[var(--fg-muted)]">
+              Continuation from run {sourceRunId}. Prior results remain in history.
+            </p>
+          )}
+        </header>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          <ErrorNotice message={error} />
+          {activeRun && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={tone(activeRun.status)}>{activeRun.status}</Badge>
+              <span className="min-w-0 flex-1 truncate text-xs" title={activeRun.prompt}>
+                {activeRun.prompt}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={loading}
+                onClick={() => {
+                  if (activeId) {
+                    setError(null);
+                    void loadRun(activeId).catch((reason: unknown) => setError(errorText(reason)));
+                  }
+                }}
+              >
+                <RefreshCw size={14} />
+                Reload task
+              </Button>
+              {LIVE.has(activeRun.status) && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={cancelRequested}
+                  onClick={() => void cancelRun()}
+                >
+                  <Square size={14} />
+                  {cancelRequested ? "Cancelling…" : "Cancel task"}
+                </Button>
+              )}
+              {TERMINAL.has(activeRun.status) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busy === "handoff"}
+                  onClick={() => void handoffToChat()}
+                >
+                  <ArrowRight size={14} />
+                  Send results to Chat
+                </Button>
+              )}
+            </div>
+          )}
+          {cancelRequested && (
+            <p role="status" className="text-xs text-[var(--fg-muted)]">
+              Cancellation requested. Waiting for the executor to stop and persist the final task
+              state.
+            </p>
+          )}
+          {activeRun?.error_message && <ErrorNotice message={activeRun.error_message} />}
+          {activeRun?.status === "interrupted" && (
+            <p role="status" className="text-xs text-[var(--fg-muted)]">
+              This task was interrupted. Review its saved events and changes before starting a new
+              task; automatic resume is not available.
+            </p>
+          )}
+          {loading && (
+            <p role="status" className="empty-note">
+              Loading persisted task events…
+            </p>
+          )}
+          {pending.map((event) => {
+            const id = String(event.payload.approvalId);
+            const disabled =
+              submittedApprovals.has(id) ||
+              !activeRun ||
+              TERMINAL.has(activeRun.status) ||
+              cancelRequested;
             return (
-              <Card key={ev.id} className="border-amber-500/40 bg-amber-500/10 p-4 text-xs">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="flex items-center gap-1.5 font-semibold text-amber-300">
-                      <ShieldAlert className="h-4 w-4" />
-                      Approval Required: {String(ev.payload.toolName)} (
-                      {String(ev.payload.riskLevel)})
-                    </p>
-                    <p className="mt-1 text-[var(--fg)]">{String(ev.payload.summary)}</p>
-                    <pre className="mt-2 overflow-x-auto rounded bg-black/30 p-2 font-mono text-[11px]">
-                      {JSON.stringify(ev.payload.payload, null, 2)}
-                    </pre>
-                  </div>
-                  <div className="flex shrink-0 gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() => void window.epocanvas.work.approve(approvalId, "approve_once")}
-                    >
-                      <Check className="h-3.5 w-3.5" /> Approve
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      onClick={() => void window.epocanvas.work.approve(approvalId, "reject")}
-                    >
-                      <X className="h-3.5 w-3.5" /> Reject
-                    </Button>
-                  </div>
+              <Card key={event.id} className="approval-card">
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
+                  <ShieldAlert size={16} />
+                  Approval Required: {String(event.payload.toolName)} ·{" "}
+                  {String(event.payload.riskLevel)}
+                </h2>
+                <p className="mt-2 text-xs">
+                  {String(event.payload.summary ?? "Review this operation before allowing it.")}
+                </p>
+                <p className="mt-1 text-xs text-[var(--fg-muted)]">
+                  Target:{" "}
+                  {projects.find((project) => project.id === activeRun?.project_id)?.root_path ??
+                    activeRun?.project_id ??
+                    "Unknown project"}
+                </p>
+                <pre className="data-output max-h-72">
+                  {JSON.stringify(event.payload.payload ?? event.payload, null, 2)}
+                </pre>
+                <p className="text-xs text-[var(--fg-muted)]">
+                  Approving allows this operation once. Rejecting denies this operation; cancel the
+                  task separately to stop all remaining work.
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <Button
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() => void approve(id, "approve_once")}
+                  >
+                    <Check size={14} />
+                    Approve once
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={disabled}
+                    onClick={() => void approve(id, "reject")}
+                  >
+                    <X size={14} />
+                    Reject
+                  </Button>
+                  {submittedApprovals.has(id) && (
+                    <span role="status" className="text-xs">
+                      Waiting for executor resolution…
+                    </span>
+                  )}
                 </div>
               </Card>
             );
           })}
-
-          {assistantOutput && (
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Task details">
+            {(["timeline", "results", "diff"] as const).map((id) => (
+              <Button
+                key={id}
+                size="sm"
+                variant={tab === id ? "primary" : "ghost"}
+                role="tab"
+                aria-selected={tab === id}
+                onClick={() => {
+                  setTab(id);
+                  if (id === "diff" && activeRun?.project_id) {
+                    setBusy("diff");
+                    const target = activeRun.project_id;
+                    void window.epocanvas.projects
+                      .gitDiff(target)
+                      .then((result) => setDiff({ projectId: target, value: result.diff }))
+                      .catch((reason: unknown) => setError(errorText(reason)))
+                      .finally(() => setBusy(null));
+                  }
+                }}
+              >
+                {id === "timeline"
+                  ? `Events (${events.length})`
+                  : id === "results"
+                    ? "Results & files"
+                    : "Current project diff"}
+              </Button>
+            ))}
+          </div>
+          {tab === "timeline" && (
+            <>
+              {plans.length > 0 && (
+                <Card className="p-4">
+                  <h2 className="mb-2 text-xs font-semibold">Latest reported plan</h2>
+                  <pre className="data-output">
+                    {JSON.stringify(plans.at(-1)?.payload, null, 2)}
+                  </pre>
+                </Card>
+              )}
+              <Card className="p-4">
+                <h2 className="mb-2 text-xs font-semibold">Execution timeline</h2>
+                {!nonTextEvents.length ? (
+                  <p className="empty-note">
+                    {activeRun
+                      ? "No persisted execution events yet. No progress is inferred."
+                      : "Select a saved task or start a new one to see real executor events."}
+                  </p>
+                ) : (
+                  <ol className="space-y-2">
+                    {nonTextEvents.map((event) => (
+                      <li key={event.id}>
+                        <details className="event-detail">
+                          <summary>
+                            <span className="text-[var(--fg-subtle)]">#{event.seq}</span>{" "}
+                            <span className="font-semibold text-[var(--accent)]">{event.type}</span>
+                            {event.payload.toolName ? ` · ${String(event.payload.toolName)}` : ""}
+                            <time className="ml-2 text-[10px] text-[var(--fg-subtle)]">
+                              {new Date(event.timestamp).toLocaleTimeString()}
+                            </time>
+                          </summary>
+                          <pre className="data-output">
+                            {JSON.stringify(event.payload, null, 2)}
+                          </pre>
+                        </details>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </Card>
+            </>
+          )}
+          {tab === "results" && (
+            <>
+              <Card className="p-4">
+                <h2 className="mb-2 text-xs font-semibold">
+                  {activeRun && TERMINAL.has(activeRun.status)
+                    ? "Recorded task output"
+                    : "Output received so far"}
+                </h2>
+                {assistantOutput ? (
+                  <MarkdownView content={assistantOutput} />
+                ) : (
+                  <p className="empty-note">
+                    No assistant output was recorded. Tool outputs are in the execution timeline.
+                  </p>
+                )}
+              </Card>
+              <Card className="p-4">
+                <h2 className="mb-2 text-xs font-semibold">Reported file changes & artifacts</h2>
+                {!fileEvents.length && !artifacts.length && (
+                  <p className="empty-note">
+                    No file or artifact events reported. Review tool results and current Git diff
+                    for additional changes.
+                  </p>
+                )}
+                {[...fileEvents, ...artifacts].map((event) => (
+                  <details key={event.id} className="event-detail">
+                    <summary>
+                      {event.type} ·{" "}
+                      {String(event.payload.path ?? event.payload.name ?? `#${event.seq}`)}
+                    </summary>
+                    <pre className="data-output">{JSON.stringify(event.payload, null, 2)}</pre>
+                  </details>
+                ))}
+              </Card>
+            </>
+          )}
+          {tab === "diff" && (
             <Card className="p-4">
-              <p className="mb-1.5 text-xs font-semibold uppercase text-[var(--fg-muted)]">
-                Agent Summary
+              <h2 className="text-xs font-semibold">Current Git working-tree diff</h2>
+              <p className="empty-note">
+                This is the project's current tracked diff, including changes made outside this
+                task; it is not a task-specific snapshot. Untracked files are not shown.
               </p>
-              <MarkdownView content={assistantOutput} />
+              {busy === "diff" ? (
+                <p role="status" className="empty-note">
+                  Loading Git diff…
+                </p>
+              ) : (
+                <pre className="data-output">
+                  {diff?.projectId === activeRun?.project_id
+                    ? diff?.value || "No tracked changes."
+                    : "Select a task with an available local project to load its diff."}
+                </pre>
+              )}
             </Card>
           )}
-
-          <Card className="p-4">
-            <p className="mb-2 text-xs font-semibold uppercase text-[var(--fg-muted)]">
-              Execution Timeline ({events.length} events)
-            </p>
-            {events.length === 0 ? (
-              <p className="text-xs text-[var(--fg-muted)]">
-                Start a run inside a local project to watch real-time tool &amp; build events.
-              </p>
-            ) : (
-              <div className="space-y-1.5 font-mono text-[11px]">
-                {events
-                  .filter((e) => e.type !== "message.delta")
-                  .map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5"
-                    >
-                      <span className="text-[var(--fg-subtle)]">#{ev.seq}</span>{" "}
-                      <span className="font-semibold text-[var(--accent)]">{ev.type}</span>{" "}
-                      <span className="text-[var(--fg-muted)]">
-                        {JSON.stringify(ev.payload).slice(0, 300)}
-                      </span>
-                    </div>
-                  ))}
-              </div>
-            )}
-          </Card>
         </div>
-      </div>
+      </section>
+      <Modal
+        open={trustedConfirm}
+        title="Enable trusted project execution?"
+        description="Project commands can run arbitrary code with your OS permissions, read accessible data, modify files and access the network. The executor is not an OS sandbox. Only enable this for a project whose scripts and dependencies you trust. The main process will also ask for native confirmation; every command and write still needs approval."
+        onClose={() => setTrustedConfirm(false)}
+      >
+        <p className="break-all text-xs">
+          {projects.find((project) => project.id === projectId)?.root_path ??
+            "Choose a project before starting."}
+        </p>
+        <div className="dialog-actions">
+          <Button variant="ghost" onClick={() => setTrustedConfirm(false)}>
+            Keep controlled mode
+          </Button>
+          <Button
+            onClick={() => {
+              setExecutionMode("trusted_project");
+              setTrustedConfirm(false);
+            }}
+          >
+            I trust this project
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

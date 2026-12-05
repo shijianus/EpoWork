@@ -1,23 +1,20 @@
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
-import type { NativeProviderAdapter } from "./types.js";
+import { listNativeModels, nativeOptions } from "./transport.js";
+import type { NativeProviderAdapter, NativeProviderOptions } from "./types.js";
 
 export class GoogleNativeAdapter implements NativeProviderAdapter {
   readonly providerId = "google" as const;
+  private readonly options;
 
-  createLanguageModel(modelId: string, apiKey: string) {
-    const google = createGoogleGenerativeAI({ apiKey });
-    return google(modelId);
+  constructor(options: NativeProviderOptions = {}) {
+    this.options = nativeOptions(options, "https://generativelanguage.googleapis.com/v1beta");
   }
 
-  async listRemoteModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {
-    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-      headers: { "x-goog-api-key": apiKey },
-      signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Google /models returned HTTP ${res.status}`);
-    }
-    const body = (await res.json()) as { models?: Array<{ name: string }> };
-    return (body.models ?? []).map((m) => m.name.replace(/^models\//, "")).sort();
+  createLanguageModel(modelId: string, apiKey: string) {
+    return createGoogleGenerativeAI({ ...this.options, apiKey })(modelId);
+  }
+
+  listRemoteModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {
+    return listNativeModels(this.providerId, apiKey, this.options, signal);
   }
 }

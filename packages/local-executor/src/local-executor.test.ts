@@ -1,73 +1,303 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LocalProjectExecutor, resolveInsideProject, scaffoldLocalProject } from "./index.js";
+import {
+  LocalProjectExecutor,
+  buildSafeChildEnv,
+  resolveInsideProject,
+  scaffoldLocalProject,
+} from "./index.js";
 
 const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
+const executors: LocalProjectExecutor[] = [];
+function makeTempDir(prefix = "epocanvas-test-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+function executorAt(root: string): LocalProjectExecutor {
+  const executor = new LocalProjectExecutor(root);
+  executors.push(executor);
+  return executor;
+}
+async function waitFor(predicate: () => boolean, timeoutMs = 7000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > end) throw new Error("Timed out waiting for real process evidence");
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(executors.splice(0).map((executor) => executor.cleanup()));
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("local-executor path confinement, project scaffolding, git and shell execution", () => {
-  it("blocks path traversal, absolute escapes, and linked directories outside project root", () => {
-    const root = makeTempDir("epocanvas-proj-");
-    const outside = makeTempDir("epocanvas-outside-");
+describe("local-executor real project filesystem, git and shell", () => {
+  it("the Node starter actually validates source syntax and runs a real assertion test", async () => {
+    const root = path.join(makeTempDir(), "verified-node-starter");
+    await scaffoldLocalProject(root, "Verified Node starter", "node-ts");
+    const executor = executorAt(root);
+    expect((await executor.execCommand("npm test")).exitCode).toBe(0);
+    expect((await executor.execCommand("npm run build")).exitCode).toBe(0);
+    await executor.writeFile("src/index.mjs", "export const broken = ;\n");
+    const failed = await executor.execCommand("npm run build");
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stderr).toContain("SyntaxError");
+    expect(failed.stdout).not.toMatch(/^Build check OK$/m);
+  }, 20_000);
+
+  it("blocks traversal, absolute/UNC/ADS/device paths and junctions both outside and inside root", () => {
+    const root = makeTempDir();
+    const outside = makeTempDir();
     fs.writeFileSync(path.join(outside, "secret.txt"), "top-secret");
+    fs.mkdirSync(path.join(root, "inner"));
     fs.symlinkSync(
       outside,
       path.join(root, "escape-link"),
       process.platform === "win32" ? "junction" : "dir",
     );
-
-    expect(() => resolveInsideProject(root, "../secret.txt")).toThrow();
-    expect(() => resolveInsideProject(root, "/etc/passwd")).toThrow();
-    expect(() => resolveInsideProject(root, "escape-link/secret.txt")).toThrow();
+    fs.symlinkSync(
+      path.join(root, "inner"),
+      path.join(root, "inside-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    for (const invalid of [
+      "../secret.txt",
+      "..\\secret.txt",
+      "/etc/passwd",
+      "C:\\secret",
+      "C:secret",
+      "\\\\server\\share",
+      "\\rooted",
+      "file:ads",
+      "NUL.txt",
+      "escape-link/secret.txt",
+      "escape-link/new/a.txt",
+      "inside-link/new.txt",
+    ])
+      expect(() => resolveInsideProject(root, invalid)).toThrow();
     expect(resolveInsideProject(root, "src/index.ts")).toBe(
       path.join(fs.realpathSync(root), "src/index.ts"),
     );
+    expect(() => new LocalProjectExecutor(path.join(root, "escape-link"))).toThrow();
   });
-
-  it("scaffolds a project, edits real files, runs real build command, and strips secret env vars", async () => {
-    const root = makeTempDir("epocanvas-node-");
+  it("scaffolds a new project, edits real files, runs build and strips all non-allowlisted env", async () => {
+    const root = path.join(makeTempDir(), "new-project");
     await scaffoldLocalProject(root, "Demo App", "node-ts");
-
-    const executor = new LocalProjectExecutor(root);
-    const files = await executor.listFiles();
-    expect(files).toContain("package.json");
-    expect(files).toContain("src/index.mjs");
-
+    const executor = executorAt(root);
+    expect(await executor.listFiles()).toEqual(
+      expect.arrayContaining(["package.json", "src/index.mjs"]),
+    );
     await executor.writeFile("src/hello.txt", "hello local desktop");
     expect(await executor.readFile("src/hello.txt")).toBe("hello local desktop");
-
-    const grep = await executor.grepFiles("hello local desktop");
-    expect(grep).toHaveLength(1);
-    expect(grep[0]?.path).toBe("src/hello.txt");
-
-    // Run real build script inside project directory
-    const buildRes = await executor.execCommand("npm run build");
-    expect(buildRes.exitCode).toBe(0);
-    expect(buildRes.stdout).toContain("Build check OK");
-
-    // Ensure sensitive parent env vars are stripped from child shell
-    vi.stubEnv("OPENAI_API_KEY", "sk-should-never-leak-to-child");
-    const envRes = await executor.execCommand(
-      "node -e \"console.log(process.env.OPENAI_API_KEY || 'STRIPPED')\"",
+    expect(await executor.grepFiles("hello local desktop")).toEqual([
+      { path: "src/hello.txt", line: 1, text: "hello local desktop" },
+    ]);
+    const built = await executor.execCommand("npm run build");
+    expect(built.exitCode, built.stderr).toBe(0);
+    expect(built.stdout).toContain("Build check OK");
+    for (const key of [
+      "OPENAI_API_KEY",
+      "UNKNOWN_SERVICE_SECRET",
+      "NODE_OPTIONS",
+      "GIT_CONFIG_COUNT",
+      "npm_config_userconfig",
+      "HTTP_PROXY",
+    ])
+      vi.stubEnv(key, "should-never-be-in-child");
+    const result = await executor.execCommand(
+      "node -e \"console.log(['OPENAI_API_KEY','UNKNOWN_SERVICE_SECRET','NODE_OPTIONS','GIT_CONFIG_COUNT','npm_config_userconfig','HTTP_PROXY'].every(k=>!process.env[k]) ? 'STRIPPED' : 'LEAKED')\"",
     );
-    expect(envRes.exitCode, envRes.stderr).toBe(0);
-    expect(envRes.stdout.trim()).toBe("STRIPPED");
-
-    const gitStatus = await executor.gitStatus();
-    expect(gitStatus.clean).toBe(false);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("STRIPPED");
+    expect((await executor.gitStatus()).clean).toBe(false);
   });
+  it("uses a positive environment allowlist including case-insensitive Windows keys", () => {
+    const safe = buildSafeChildEnv({
+      PATH: process.env.PATH,
+      SystemRoot: "C:\\Windows",
+      unknown: "secret",
+      node_options: "evil",
+      GIT_SSH_COMMAND: "evil",
+      AWS_SECRET_ACCESS_KEY: "secret",
+      USERPROFILE: "private",
+    });
+    expect(safe.SystemRoot).toBe("C:\\Windows");
+    expect(Object.keys(safe).sort()).toEqual(["PATH", "SystemRoot"]);
+  });
+  it("never creates over existing empty or populated directories and separates existing open", async () => {
+    const root = makeTempDir();
+    const before = fs.readdirSync(root);
+    await expect(scaffoldLocalProject(root, "No overwrite", "blank")).rejects.toThrow(
+      "PROJECT_EXISTS",
+    );
+    expect(fs.readdirSync(root)).toEqual(before);
+    fs.writeFileSync(path.join(root, "keep.txt"), "untouched");
+    await expect(scaffoldLocalProject(root, "No overwrite", "node-ts")).rejects.toThrow(
+      "PROJECT_EXISTS",
+    );
+    expect(await executorAt(root).readFile("keep.txt")).toBe("untouched");
+  });
+  it("protects secrets, links, special files and directories across read/write/delete/list/grep", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    fs.writeFileSync(path.join(root, ".env.local"), "SECRET_VALUE");
+    fs.mkdirSync(path.join(root, ".git"));
+    fs.writeFileSync(path.join(root, ".git", "config"), "PRIVATE_CONFIG");
+    fs.writeFileSync(path.join(root, "private.pem"), "SECRET_KEY");
+    fs.mkdirSync(path.join(root, "directory"));
+    for (const file of [".env.local", ".git/config", "private.pem"]) {
+      await expect(executor.readFile(file)).rejects.toThrow();
+      await expect(executor.writeFile(file, "bad")).rejects.toThrow();
+      await expect(executor.deleteFile(file)).rejects.toThrow();
+    }
+    await expect(executor.writeFile("directory", "bad")).rejects.toThrow("directory");
+    await expect(executor.deleteFile("directory")).rejects.toThrow();
+    fs.writeFileSync(path.join(root, "normal.txt"), "public");
+    fs.linkSync(path.join(root, "normal.txt"), path.join(root, "hardlink.txt"));
+    await expect(executor.readFile("hardlink.txt")).rejects.toThrow("Hard-linked");
+    expect(await executor.listFiles()).toEqual([]);
+    expect(await executor.grepFiles("SECRET")).toEqual([]);
+    expect(fs.readFileSync(path.join(root, ".env.local"), "utf8")).toBe("SECRET_VALUE");
+  });
+  it("returns revisions, rejects stale/create-only writes and preserves original content", async () => {
+    const executor = executorAt(makeTempDir());
+    const first = await executor.writeFile("a.txt", "one", { expectedRevision: null });
+    const snapshot = await executor.readFileSnapshot("a.txt");
+    expect(snapshot.revision).toBe(first.revision);
+    const second = await executor.writeFile("a.txt", "two", { expectedRevision: first.revision });
+    expect(second.created).toBe(false);
+    await expect(
+      executor.writeFile("a.txt", "lost update", { expectedRevision: first.revision }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    await expect(
+      executor.writeFile("a.txt", "overwrite", { expectedRevision: null }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    expect(await executor.readFile("a.txt")).toBe("two");
+    expect(await executor.listFiles()).toEqual(["a.txt"]);
+  });
+  it("bounds actual UTF-8 byte sizes and rejects an aborted write before creating paths", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    await expect(executor.writeFile("big.txt", "你".repeat(400_000))).rejects.toThrow();
+    fs.writeFileSync(path.join(root, "big.txt"), Buffer.alloc(1024 * 1024 + 1));
+    await expect(executor.readFile("big.txt")).rejects.toThrow("byte limit");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      executor.writeFile("new/path.txt", "no", { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fs.existsSync(path.join(root, "new"))).toBe(false);
+  });
+  it("disables actual Git hooks/global config/external diff and refuses local executable config", async () => {
+    const root = path.join(makeTempDir(), "repo");
+    await scaffoldLocalProject(root, "Safe Git", "blank");
+    const executor = executorAt(root);
+    fs.appendFileSync(
+      path.join(root, ".git", "config"),
+      "\n[user]\n name = Offline Test\n email = offline@example.test\n",
+    );
+    const hookMarker = path.join(root, "hook-ran.txt").replace(/\\/g, "/");
+    fs.writeFileSync(
+      path.join(root, ".git", "hooks", "pre-commit"),
+      `#!/bin/sh\nprintf unsafe > '${hookMarker}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const maliciousGlobal = path.join(makeTempDir(), "gitconfig");
+    fs.writeFileSync(
+      maliciousGlobal,
+      "[include]\n path = /does/not/exist\n[core]\n fsmonitor = arbitrary-program\n",
+    );
+    vi.stubEnv("GIT_CONFIG_GLOBAL", maliciousGlobal);
+    vi.stubEnv("GIT_EXTERNAL_DIFF", "arbitrary-program");
+    const committed = await executor.gitCommit("safe initial commit");
+    expect(committed.exitCode, committed.stdout).toBe(0);
+    expect(fs.existsSync(hookMarker)).toBe(false);
+    await executor.writeFile("README.md", "changed\n");
+    expect(await executor.gitDiff()).toContain("+changed");
+    fs.appendFileSync(
+      path.join(root, ".git", "config"),
+      '\n[filter "evil"]\n clean = arbitrary-program\n',
+    );
+    await expect(executor.gitStatus()).rejects.toThrow("Unsafe Git config");
+    await expect(executor.gitCommit("must not run filter")).rejects.toThrow("Unsafe Git config");
+  });
+  it("does not show or stage protected secret content through git diff/commit", async () => {
+    const root = path.join(makeTempDir(), "repo");
+    await scaffoldLocalProject(root, "Safe Git", "blank");
+    const executor = executorAt(root);
+    fs.appendFileSync(
+      path.join(root, ".git", "config"),
+      "\n[user]\n name = Offline Test\n email = offline@example.test\n",
+    );
+    fs.writeFileSync(path.join(root, ".env"), "SECRET_TOKEN=value");
+    expect((await executor.gitCommit("safe commit")).exitCode).toBe(0);
+    expect(await executor.gitDiff()).not.toContain("SECRET_TOKEN");
+    await expect(executor.gitDiff(".env")).rejects.toThrow();
+    // A protected file staged outside the executor must not be accidentally included by commit.
+    const staged = spawn("git", ["add", ".env"], {
+      cwd: root,
+      env: buildSafeChildEnv(),
+      stdio: "ignore",
+    });
+    await new Promise<void>((resolve, reject) => {
+      staged.once("error", reject);
+      staged.once("exit", (code) =>
+        code === 0 ? resolve() : reject(new Error("Fixture git add failed")),
+      );
+    });
+    await expect(executor.gitCommit("refused secret")).rejects.toThrow(
+      "Protected files are staged",
+    );
+  });
+  it("aborts a real multi-level process tree and waits for every live descendant to exit", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    fs.writeFileSync(path.join(root, "grandchild.cjs"), "setInterval(()=>{},1000);");
+    fs.writeFileSync(
+      path.join(root, "child.cjs"),
+      "const {spawn}=require('node:child_process');const fs=require('node:fs');const c=spawn(process.execPath,['grandchild.cjs'],{stdio:'ignore'});fs.writeFileSync('descendants.json',JSON.stringify([process.pid,c.pid]));setInterval(()=>{},1000);",
+    );
+    const controller = new AbortController();
+    const running = executor.execCommand(
+      `"${process.execPath}" child.cjs`,
+      20_000,
+      controller.signal,
+    );
+    const stopped = expect(running).rejects.toMatchObject({ name: "AbortError" });
+    await waitFor(() => fs.existsSync(path.join(root, "descendants.json")));
+    const pids = JSON.parse(
+      fs.readFileSync(path.join(root, "descendants.json"), "utf8"),
+    ) as number[];
+    expect(pids.every(alive)).toBe(true);
+    controller.abort();
+    await stopped;
+    await waitFor(() => pids.every((pid) => !alive(pid)));
+    expect(pids.every((pid) => !alive(pid))).toBe(true);
+  }, 20_000);
+  it("times out a real child process tree and reports 124 only after termination", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    fs.writeFileSync(
+      path.join(root, "wait.cjs"),
+      "const fs=require('node:fs');const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync('pids.json',JSON.stringify([process.pid,c.pid]));setInterval(()=>{},1000);",
+    );
+    const result = await executor.execCommand(`"${process.execPath}" wait.cjs`, 1200);
+    expect(result.exitCode).toBe(124);
+    expect(result.stderr).toContain("process tree terminated");
+    const pids = JSON.parse(fs.readFileSync(path.join(root, "pids.json"), "utf8")) as number[];
+    await waitFor(() => pids.every((pid) => !alive(pid)));
+  }, 20_000);
 });

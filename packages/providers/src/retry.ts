@@ -18,8 +18,10 @@ export function isRetryableProviderError(err: unknown): boolean {
   if (typeof maybeStatus === "number") {
     return maybeStatus === 429 || maybeStatus === 502 || maybeStatus === 503 || maybeStatus === 504;
   }
-  const msg = err instanceof Error ? err.message.toLowerCase() : "";
-  return msg.includes("timeout") || msg.includes("econnreset") || msg.includes("rate limit");
+  // Use structured transport codes only; arbitrary upstream text must not induce retries.
+  const name = (err as { name?: string }).name;
+  const code = (err as { code?: string }).code;
+  return name === "TimeoutError" || ["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN"].includes(code ?? "");
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -44,8 +46,14 @@ export async function withTransientRetry<T>(
   fn: () => Promise<T>,
   options: RetryOptions = {},
 ): Promise<T> {
-  const maxRetries = Math.min(3, Math.max(0, options.maxRetries ?? 2));
-  const baseDelayMs = options.baseDelayMs ?? 300;
+  const requestedRetries = options.maxRetries ?? 2;
+  const maxRetries = Number.isFinite(requestedRetries)
+    ? Math.min(2, Math.max(0, Math.floor(requestedRetries)))
+    : 2;
+  const requestedDelay = options.baseDelayMs ?? 300;
+  const baseDelayMs = Number.isFinite(requestedDelay)
+    ? Math.min(30_000, Math.max(0, requestedDelay))
+    : 300;
 
   let attempt = 0;
   while (true) {

@@ -8,12 +8,18 @@ files:
   - "!node_modules/**"
 asar: true
 win:
+  requestedExecutionLevel: asInvoker
   target:
     - target: nsis
       arch:
         - x64
 nsis:
   oneClick: false
+  perMachine: false
+  allowElevation: false
+  packElevateHelper: false
+  deleteAppDataOnUninstall: false
+  runAfterFinish: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true

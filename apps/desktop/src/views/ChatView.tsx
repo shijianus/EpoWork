@@ -1,330 +1,738 @@
-import type { ProviderId } from "@ai-workspace/contracts";
-import { Badge, Button, Card, useToast } from "@ai-workspace/ui";
-import { MessageSquarePlus, Send, Square, Trash2 } from "lucide-react";
+import { errorText } from "../errors.js";
+import { Badge, Button, Card, Input } from "@ai-workspace/ui";
+import {
+  ArrowRight,
+  MessageSquarePlus,
+  Pencil,
+  RefreshCw,
+  Send,
+  Square,
+  Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  ErrorNotice,
+  Modal,
+  type ChatMessage,
+  type Conversation,
+  type DesktopModel,
+} from "../components/DesktopUI.js";
 import { MarkdownView } from "../components/MarkdownView.js";
 
-interface DesktopModel {
-  id: string;
-  providerId: ProviderId;
-  displayName: string;
-  supportsTemperature: boolean;
-  configured: boolean;
+type StreamPayload = Parameters<Parameters<Window["epocanvas"]["chat"]["onStreamEvent"]>[0]>[0];
+interface StreamState {
+  conversationId: string;
+  id: string | null;
+  text: string;
+  reasoning: string;
+  phase: string;
+  tools: StreamPayload["event"][];
+  usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
 }
 
-interface ConvItem {
-  id: string;
-  title: string;
-  provider_id: string;
-  model_id: string;
-}
-
-interface MsgItem {
-  id: string;
-  role: "user" | "assistant" | "system";
-  content: { text: string; reasoning?: string };
-  modelId: string | null;
-  status: string;
-}
-
-export function ChatView({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { notify } = useToast();
+export function ChatView({
+  onOpenSettings,
+  onOpenWork,
+  active,
+  refreshTick,
+  initialConversationId,
+}: {
+  onOpenSettings: () => void;
+  onOpenWork: (conversationId: string) => void;
+  active: boolean;
+  refreshTick: number;
+  initialConversationId: string | null;
+}) {
   const [models, setModels] = useState<DesktopModel[]>([]);
-  const [providerId, setProviderId] = useState<ProviderId>("openai");
-  const [modelId, setModelId] = useState("gpt-6.1-sol");
-  const [conversations, setConversations] = useState<ConvItem[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<MsgItem[]>([]);
+  const [modelId, setModelId] = useState("");
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(initialConversationId);
+  const [previousInitialId, setPreviousInitialId] = useState(initialConversationId);
+  const activeRef = useRef(activeId);
+  useEffect(() => {
+    activeRef.current = activeId;
+  }, [activeId]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [query, setQuery] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [streamId, setStreamId] = useState<string | null>(null);
-  const [draftText, setDraftText] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [stream, setStream] = useState<StreamState | null>(null);
+  const streamRef = useRef<StreamState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const [requestActive, setRequestActive] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [rename, setRename] = useState<Conversation | null>(null);
+  const [title, setTitle] = useState("");
+  const [deleting, setDeleting] = useState<Conversation | null>(null);
+  const [editing, setEditing] = useState<ChatMessage | null>(null);
+  const [editText, setEditText] = useState("");
+  const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [lastUsage, setLastUsage] = useState<StreamState["usage"]>();
+  const [parameters, setParameters] = useState<{
+    temperature: number | null;
+    reasoningEffort: "low" | "medium" | "high" | null;
+  }>({ temperature: null, reasoningEffort: null });
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const selectedModel = models.find((model) => model.id === modelId);
+  const locked = busy || loading || stream !== null;
 
-  const loadMeta = useCallback(async () => {
-    const [mRes, cRes] = await Promise.all([
-      window.epocanvas.chat.models(),
-      window.epocanvas.chat.listConversations(),
-    ]);
-    setModels(mRes.models);
-    setConversations(cRes.conversations);
-    setActiveId((prev) => prev ?? cRes.conversations[0]?.id ?? null);
+  const refreshList = useCallback(async () => {
+    const result = await window.epocanvas.chat.listConversations();
+    setConversations(result.conversations);
   }, []);
-
   const loadMessages = useCallback(async (id: string) => {
-    const detail = await window.epocanvas.chat.getConversation(id);
-    setMessages(detail.messages);
+    const result = await window.epocanvas.chat.getConversation(id);
+    if (activeRef.current === id) setMessages(result.messages);
+    return result;
   }, []);
-
+  const initialize = useCallback(
+    () =>
+      Promise.all([
+        window.epocanvas.chat.models(),
+        window.epocanvas.chat.listConversations(),
+        window.epocanvas.settings.get(),
+      ])
+        .then(([modelResult, listResult, settings]) => {
+          setModels(modelResult.models);
+          setConversations(listResult.conversations);
+          setModelId((previous) =>
+            modelResult.models.some((model) => model.id === previous)
+              ? previous
+              : settings.modelPreferences.defaultModelId,
+          );
+          setParameters({
+            temperature: settings.modelPreferences.temperature,
+            reasoningEffort: settings.modelPreferences.reasoningEffort,
+          });
+          setActiveId((previous) => previous ?? listResult.conversations[0]?.id ?? null);
+        })
+        .catch((reason: unknown) => setError(errorText(reason)))
+        .finally(() => setLoading(false)),
+    [],
+  );
   useEffect(() => {
-    let active = true;
-    Promise.all([window.epocanvas.chat.models(), window.epocanvas.chat.listConversations()])
-      .then(([mRes, cRes]) => {
-        if (!active) return;
-        setModels(mRes.models);
-        setConversations(cRes.conversations);
-        setActiveId((prev) => prev ?? cRes.conversations[0]?.id ?? null);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
+    void initialize();
+  }, [initialize, refreshTick]);
+  if (initialConversationId !== previousInitialId) {
+    setPreviousInitialId(initialConversationId);
+    if (initialConversationId) setActiveId(initialConversationId);
+    setMessages([]);
+    setError(null);
+    setLoading(true);
+    setLastUsage(undefined);
+  }
   useEffect(() => {
-    let active = true;
+    let cancelled = false;
     if (!activeId) return;
     window.epocanvas.chat
       .getConversation(activeId)
-      .then((detail) => {
-        if (active) setMessages(detail.messages);
+      .then((result) => {
+        if (cancelled) return;
+        setMessages(result.messages);
+        setModelId(result.conversation.model_id);
       })
-      .catch(() => undefined);
+      .catch((reason: unknown) => {
+        if (!cancelled) setError(errorText(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     return () => {
-      active = false;
+      cancelled = true;
     };
   }, [activeId]);
-
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, draftText]);
+    if (active) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [active, messages.length, stream?.text]);
+  useEffect(
+    () =>
+      window.epocanvas.chat.onStreamEvent((payload) => {
+        const current = streamRef.current;
+        if (
+          !current ||
+          current.conversationId !== payload.conversationId ||
+          (current.id && current.id !== payload.streamId)
+        )
+          return;
+        const event = payload.event;
+        const next = { ...current, id: payload.streamId };
+        if (event.type === "message.started") next.phase = "Receiving response";
+        if (event.type === "message.delta") {
+          next.text += event.delta ?? "";
+          next.phase = "Streaming";
+        }
+        if (event.type === "reasoning.delta") {
+          next.reasoning += event.delta ?? "";
+          next.phase = "Receiving reasoning";
+        }
+        if (event.type.startsWith("tool.")) {
+          next.tools = [...next.tools, event];
+          next.phase = "Tool activity";
+        }
+        if (event.usage) {
+          next.usage = event.usage;
+          setLastUsage(event.usage);
+        }
+        if (event.type === "message.completed" || event.type === "error") {
+          streamRef.current = null;
+          setRequestActive(false);
+          setStopping(false);
+          if (event.type === "error") {
+            setError(event.message || "Model request failed. Reload history before retrying.");
+            setStream({ ...next, phase: "Failed; partial response" });
+          }
+          void loadMessages(payload.conversationId)
+            .then(() => setStream(null))
+            .catch((reason: unknown) => {
+              setError(`Response ended, but history could not be loaded: ${errorText(reason)}`);
+              setStream({ ...next, phase: "History reload needed" });
+            });
+          void refreshList().catch((reason: unknown) => setError(errorText(reason)));
+          return;
+        }
+        streamRef.current = next;
+        setStream(next);
+      }),
+    [loadMessages, refreshList],
+  );
 
-  useEffect(() => {
-    const off = window.epocanvas.chat.onStreamEvent((payload) => {
-      const ev = payload.event;
-      if (ev.type === "message.started") {
-        setDraftText("");
-      } else if (ev.type === "message.delta" && ev.delta) {
-        setDraftText((prev) => (prev ?? "") + ev.delta);
-      } else if (ev.type === "error") {
-        setErrorMsg(ev.message || "Model error");
-        setStreamId(null);
-        setDraftText(null);
-        void loadMessages(payload.conversationId);
-      } else if (ev.type === "message.completed") {
-        setStreamId(null);
-        setDraftText(null);
-        void loadMessages(payload.conversationId);
-        void loadMeta();
-      }
-    });
-    return off;
-  }, [loadMessages, loadMeta]);
-
-  const handleNewChat = async () => {
-    const { conversation } = await window.epocanvas.chat.createConversation({
-      providerId,
-      modelId,
-    });
-    await loadMeta();
-    setActiveId(conversation.id);
-  };
-
-  const handleDelete = async (id: string) => {
-    await window.epocanvas.chat.deleteConversation(id);
-    if (activeId === id) {
-      setActiveId(null);
-      setMessages([]);
-    }
-    await loadMeta();
-  };
-
-  const handleSend = async (e?: FormEvent) => {
-    e?.preventDefault();
-    const text = prompt.trim();
-    if (!text || streamId) return;
-    setErrorMsg(null);
-
+  const handleCreate = async () => {
+    if (!selectedModel || locked || busyRef.current || streamRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
     try {
-      let targetId = activeId;
-      if (!targetId) {
-        const created = await window.epocanvas.chat.createConversation({ providerId, modelId });
-        targetId = created.conversation.id;
-        setActiveId(targetId);
-      }
-      setPrompt("");
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `local_${Date.now()}`,
-          role: "user",
-          content: { text },
-          modelId: null,
-          status: "completed",
-        },
-      ]);
-      const res = await window.epocanvas.chat.sendMessage({
-        conversationId: targetId,
-        prompt: text,
-        providerId,
+      const result = await window.epocanvas.chat.createConversation({
+        providerId: selectedModel.providerId,
         modelId,
       });
-      setStreamId(res.streamId);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to send message";
-      setErrorMsg(msg);
-      notify(msg, "error");
+      setActiveId(result.conversation.id);
+      setMessages([]);
+      setPrompt("");
+      await refreshList();
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
-
-  const selectedModel = models.find((m) => m.id === modelId);
+  const start = async (mode: "send" | "edit" | "regenerate", event?: FormEvent) => {
+    event?.preventDefault();
+    if (
+      !selectedModel?.configured ||
+      locked ||
+      busyRef.current ||
+      streamRef.current ||
+      (mode === "send" && !prompt.trim())
+    )
+      return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    setLastUsage(undefined);
+    const text = mode === "edit" ? editText.trim() : prompt.trim();
+    let targetId = activeId;
+    try {
+      if (!targetId) {
+        const created = await window.epocanvas.chat.createConversation({
+          providerId: selectedModel.providerId,
+          modelId,
+        });
+        targetId = created.conversation.id;
+        setActiveId(targetId);
+        activeRef.current = targetId;
+      }
+      const initial: StreamState = {
+        conversationId: targetId,
+        id: null,
+        text: "",
+        reasoning: "",
+        phase: "Requesting response",
+        tools: [],
+      };
+      streamRef.current = initial;
+      setRequestActive(true);
+      setStream(initial);
+      const common = { conversationId: targetId, providerId: selectedModel.providerId, modelId };
+      const result =
+        mode === "edit" && editing
+          ? await window.epocanvas.chat.editMessage({ ...common, messageId: editing.id, text })
+          : mode === "regenerate"
+            ? await window.epocanvas.chat.regenerate(common)
+            : await window.epocanvas.chat.sendMessage({
+                ...common,
+                prompt: text,
+                temperature: selectedModel.supportsTemperature ? parameters.temperature : null,
+                reasoningEffort: selectedModel.capabilities.reasoningControl
+                  ? parameters.reasoningEffort
+                  : null,
+                enableWebSearch: false,
+              });
+      if (streamRef.current) {
+        streamRef.current = { ...streamRef.current, id: result.streamId };
+        setStream(streamRef.current);
+      }
+      if (mode === "send") setPrompt("");
+      setEditing(null);
+      setRegenerateOpen(false);
+      await loadMessages(targetId);
+      await refreshList();
+    } catch (reason) {
+      if (!streamRef.current?.id) {
+        streamRef.current = null;
+        setRequestActive(false);
+        setStream(null);
+      }
+      setError(errorText(reason));
+      if (targetId) void loadMessages(targetId).catch(() => undefined);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  const stop = async () => {
+    const id = streamRef.current?.id;
+    if (!id) return;
+    setStopping(true);
+    try {
+      await window.epocanvas.chat.stopStream(id);
+    } catch (reason) {
+      setStopping(false);
+      setError(errorText(reason));
+    }
+  };
+  const displayed = conversations.filter((conversation) =>
+    `${conversation.title} ${conversation.model_id}`.toLowerCase().includes(query.toLowerCase()),
+  );
+  const draftVisible = stream?.conversationId === activeId;
+  const shownMessages = messages.filter(
+    (message) => !(draftVisible && message.status === "streaming"),
+  );
 
   return (
     <div className="flex h-full min-h-0">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] p-2.5">
-        <Button size="sm" className="mb-2 w-full" onClick={() => void handleNewChat()}>
-          <MessageSquarePlus className="h-3.5 w-3.5" />
+      <aside className="view-sidebar w-60">
+        <Button size="sm" disabled={locked || !selectedModel} onClick={() => void handleCreate()}>
+          <MessageSquarePlus size={14} />
           New Chat
         </Button>
-        <div className="flex-1 space-y-1 overflow-y-auto">
-          {conversations.map((c) => (
+        <Input
+          aria-label="Search conversations"
+          placeholder="Search history…"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+          {!displayed.length && (
+            <p className="empty-note">
+              {loading
+                ? "Loading history…"
+                : query
+                  ? "No matching conversations."
+                  : "Your saved conversations will appear here."}
+            </p>
+          )}
+          {displayed.map((conversation) => (
             <div
-              key={c.id}
-              className={`group flex items-center justify-between rounded-lg px-2 py-1.5 text-xs ${
-                c.id === activeId
-                  ? "bg-[var(--accent)]/12 text-[var(--accent)]"
-                  : "text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]"
-              }`}
+              key={conversation.id}
+              className={`history-item ${conversation.id === activeId ? "is-active" : ""}`}
             >
               <button
                 type="button"
-                onClick={() => setActiveId(c.id)}
-                className="min-w-0 flex-1 truncate text-left font-medium cursor-pointer"
+                disabled={locked}
+                aria-current={conversation.id === activeId ? "true" : undefined}
+                onClick={() => {
+                  setActiveId(conversation.id);
+                  setLoading(true);
+                  setMessages([]);
+                  setError(null);
+                  setLastUsage(undefined);
+                }}
+                className="min-w-0 flex-1 text-left"
               >
-                {c.title}
+                <span className="block truncate text-xs font-medium">{conversation.title}</span>
+                <time className="text-[10px] text-[var(--fg-subtle)]">
+                  {new Date(conversation.updated_at).toLocaleDateString()}
+                </time>
               </button>
               <button
                 type="button"
-                aria-label={`Delete ${c.title}`}
-                onClick={() => void handleDelete(c.id)}
-                className="hidden p-1 text-rose-400 group-hover:inline-flex cursor-pointer"
+                className="icon-button"
+                aria-label={`Rename ${conversation.title}`}
+                disabled={locked}
+                onClick={() => {
+                  setRename(conversation);
+                  setTitle(conversation.title);
+                }}
               >
-                <Trash2 className="h-3 w-3" />
+                <Pencil size={12} />
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`Delete ${conversation.title}`}
+                disabled={locked}
+                onClick={() => setDeleting(conversation)}
+              >
+                <Trash2 size={12} />
               </button>
             </div>
           ))}
         </div>
       </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2">
-          <div className="flex items-center gap-2">
-            <select
-              aria-label="Select model"
-              value={modelId}
-              onChange={(e) => {
-                const picked = models.find((m) => m.id === e.target.value);
-                if (picked) {
-                  setProviderId(picked.providerId);
-                  setModelId(picked.id);
-                }
-              }}
-              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs font-medium"
-            >
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName} ({m.providerId}) {m.configured ? "" : "- No Key"}
-                </option>
-              ))}
-            </select>
-            {selectedModel && (
-              <Badge tone={selectedModel.configured ? "success" : "warning"}>
-                {selectedModel.configured ? "Key ready" : "Configure API Key"}
-              </Badge>
-            )}
-            {selectedModel && !selectedModel.configured && (
-              <Button size="sm" variant="ghost" onClick={onOpenSettings}>
-                Open Settings
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          {messages.length === 0 && draftText === null ? (
-            <div className="mx-auto mt-16 max-w-md text-center text-xs text-[var(--fg-muted)]">
-              <p className="text-sm font-semibold text-[var(--fg)]">Local-First Native Chat</p>
-              <p className="mt-1.5">
-                Conversations are persisted in your local SQLite database and encrypted keys stay
-                inside the OS credential vault.
-              </p>
-            </div>
-          ) : (
-            <div className="mx-auto max-w-3xl space-y-3">
-              {messages.map((m) => (
-                <Card
-                  key={m.id}
-                  className={`p-3.5 ${
-                    m.role === "user"
-                      ? "ml-auto max-w-[85%] bg-[var(--accent)]/10 border-[var(--accent)]/25"
-                      : ""
-                  }`}
-                >
-                  <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
-                    <span className="font-semibold uppercase">
-                      {m.role === "user" ? "You" : m.modelId || "Assistant"}
-                    </span>
-                    {m.status === "stopped" && <Badge tone="warning">Stopped</Badge>}
-                  </div>
-                  <MarkdownView content={m.content.text} />
-                </Card>
-              ))}
-              {draftText !== null && (
-                <Card className="p-3.5">
-                  <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
-                    <span className="font-semibold uppercase">{modelId}</span>
-                    <Badge tone="accent">Streaming</Badge>
-                  </div>
-                  <MarkdownView content={draftText || "..."} />
-                </Card>
-              )}
-              {errorMsg && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400"
-                >
-                  {errorMsg}
-                </div>
-              )}
-              <div ref={bottomRef} />
-            </div>
+      <section className="flex min-w-0 flex-1 flex-col" aria-label="Conversation">
+        <header className="view-toolbar">
+          <select
+            aria-label="Select model"
+            value={modelId}
+            disabled={locked}
+            onChange={(event) => setModelId(event.target.value)}
+          >
+            <option value="" disabled>
+              Select model
+            </option>
+            {models.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.displayName} ({model.providerId}){model.configured ? "" : " — No Key"}
+              </option>
+            ))}
+          </select>
+          {selectedModel && (
+            <Badge tone={selectedModel.configured ? "success" : "warning"}>
+              {selectedModel.configured ? "Key ready" : "Configure API Key"}
+            </Badge>
+          )}
+          {!selectedModel?.configured && (
+            <Button size="sm" variant="ghost" onClick={onOpenSettings}>
+              Open Settings
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!activeId || locked || !messages.length}
+            onClick={() => activeId && onOpenWork(activeId)}
+          >
+            <ArrowRight size={14} />
+            Continue in Work
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || requestActive}
+            aria-label="Reload conversation history"
+            onClick={() => {
+              setError(null);
+              void Promise.all([refreshList(), ...(activeId ? [loadMessages(activeId)] : [])])
+                .then(() => setStream(null))
+                .catch((reason: unknown) => setError(errorText(reason)));
+            }}
+          >
+            <RefreshCw size={14} />
+          </Button>
+        </header>
+        <div className="border-b border-[var(--border)] px-4 py-2 text-[11px] text-[var(--fg-muted)]">
+          Text chat · {selectedModel?.capabilities.contextWindow.toLocaleString() ?? "Unknown"}{" "}
+          token model context · Attachments and web search unavailable in Desktop.
+          {selectedModel && (
+            <span>
+              {" "}
+              {selectedModel.capabilities.reasoningControl
+                ? "Reasoning setting supported."
+                : "No reasoning setting."}{" "}
+              {selectedModel.supportsTemperature
+                ? "Temperature setting supported."
+                : "Temperature unavailable."}
+            </span>
           )}
         </div>
-
+        <div className="min-h-0 flex-1 overflow-y-auto p-4" aria-busy={loading}>
+          <div className="mx-auto max-w-3xl space-y-3">
+            <ErrorNotice message={error} />
+            {loading && (
+              <p className="empty-note" role="status">
+                Loading saved conversation…
+              </p>
+            )}
+            {!loading && !messages.length && !draftVisible && (
+              <div className="py-16 text-center">
+                <h1 className="text-sm font-semibold">Local-First Native Chat</h1>
+                <p className="empty-note">
+                  History is stored locally. Sending a message shares its conversation context with
+                  your selected provider and may incur API charges.
+                </p>
+              </div>
+            )}
+            {shownMessages.map((message) => (
+              <Card
+                key={message.id}
+                className={`p-3.5 ${message.role === "user" ? "ml-auto max-w-[90%] border-[var(--accent)]/25 bg-[var(--accent)]/10" : ""}`}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
+                  <span className="font-semibold">
+                    {message.role === "user"
+                      ? "You"
+                      : message.role === "system"
+                        ? "Context"
+                        : message.modelId || "Assistant"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      tone={
+                        message.status === "failed"
+                          ? "danger"
+                          : message.status === "stopped"
+                            ? "warning"
+                            : "neutral"
+                      }
+                    >
+                      {message.status}
+                    </Badge>
+                    {message.role === "user" && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={locked}
+                        aria-label="Edit message and regenerate"
+                        onClick={() => {
+                          setEditing(message);
+                          setEditText(message.content.text);
+                        }}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <MarkdownView content={message.content.text} />
+                {message.content.reasoning && (
+                  <details className="mt-2 text-xs">
+                    <summary>Reasoning</summary>
+                    <MarkdownView content={message.content.reasoning} />
+                  </details>
+                )}
+                {message.usage && (
+                  <p className="mt-2 text-[11px] text-[var(--fg-subtle)]">
+                    Tokens: {message.usage.inputTokens} input / {message.usage.outputTokens} output
+                    {message.usage.reasoningTokens != null
+                      ? ` / ${message.usage.reasoningTokens} reasoning`
+                      : ""}
+                  </p>
+                )}
+              </Card>
+            ))}
+            {draftVisible && stream && (
+              <Card className="p-3.5">
+                <p className="mb-2 text-xs text-[var(--accent)]" role="status">
+                  {stream.phase}
+                  {stopping ? " · Stop requested; waiting for saved final state" : ""}
+                </p>
+                <MarkdownView content={stream.text} />
+                {stream.reasoning && (
+                  <details className="mt-2 text-xs">
+                    <summary>Reasoning</summary>
+                    <MarkdownView content={stream.reasoning} />
+                  </details>
+                )}
+                {stream.tools.map((tool, index) => (
+                  <details key={index} className="mt-2 text-xs">
+                    <summary>
+                      {tool.toolName || "Tool"} · {tool.type}
+                    </summary>
+                    <pre className="data-output">
+                      {JSON.stringify(tool.input ?? tool.output, null, 2)}
+                    </pre>
+                  </details>
+                ))}
+              </Card>
+            )}
+            {lastUsage && (
+              <p role="status" className="text-xs text-[var(--fg-muted)]">
+                Reported tokens: {lastUsage.inputTokens} input / {lastUsage.outputTokens} output
+                {lastUsage.reasoningTokens != null
+                  ? ` / ${lastUsage.reasoningTokens} reasoning`
+                  : ""}
+              </p>
+            )}
+            {!locked && messages.some((message) => message.role === "user") && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!selectedModel?.configured}
+                onClick={() => setRegenerateOpen(true)}
+              >
+                <RefreshCw size={14} />
+                Regenerate latest response
+              </Button>
+            )}
+            <div ref={bottomRef} />
+          </div>
+        </div>
         <form
-          onSubmit={handleSend}
+          onSubmit={(event) => void start("send", event)}
           className="border-t border-[var(--border)] bg-[var(--surface)] p-3"
         >
           <div className="mx-auto flex max-w-3xl items-end gap-2">
             <textarea
+              aria-label="Chat message"
               rows={2}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
+              onChange={(event) => setPrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void start("send");
                 }
               }}
-              placeholder="Send a message... (Enter to send)"
-              className="flex-1 resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
+              placeholder="Send a message… (Enter to send, Shift+Enter for newline)"
+              className="composer-input"
             />
-            {streamId ? (
+            {requestActive ? (
               <Button
-                type="button"
                 variant="danger"
-                onClick={() => void window.epocanvas.chat.stopStream(streamId)}
+                disabled={!stream?.id || stopping}
+                onClick={() => void stop()}
               >
-                <Square className="h-4 w-4" /> Stop
+                <Square size={16} />
+                {stopping ? "Stopping…" : "Stop"}
               </Button>
             ) : (
-              <Button type="submit" disabled={!prompt.trim()}>
-                <Send className="h-4 w-4" /> Send
+              <Button
+                type="submit"
+                loading={busy}
+                disabled={locked || !prompt.trim() || !selectedModel?.configured}
+              >
+                <Send size={16} />
+                Send
               </Button>
             )}
           </div>
         </form>
-      </div>
+      </section>
+      <Modal
+        open={!!rename}
+        title="Rename conversation"
+        onClose={() => {
+          if (!busy) setRename(null);
+        }}
+      >
+        <ErrorNotice message={error} />
+        <Input
+          label="Conversation title"
+          maxLength={120}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <div className="dialog-actions">
+          <Button variant="ghost" onClick={() => setRename(null)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            loading={busy}
+            disabled={!title.trim()}
+            onClick={() => {
+              if (!rename) return;
+              setBusy(true);
+              void window.epocanvas.chat
+                .renameConversation(rename.id, title.trim())
+                .then(refreshList)
+                .then(() => setRename(null))
+                .catch((reason: unknown) => setError(errorText(reason)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Save title
+          </Button>
+        </div>
+      </Modal>
+      <Modal
+        open={!!deleting}
+        title="Delete conversation?"
+        description={`Delete “${deleting?.title ?? ""}” and its messages from local history? This cannot be undone.`}
+        onClose={() => {
+          if (!busy) setDeleting(null);
+        }}
+      >
+        <ErrorNotice message={error} />
+        <div className="dialog-actions">
+          <Button variant="ghost" disabled={busy} onClick={() => setDeleting(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            loading={busy}
+            onClick={() => {
+              if (!deleting) return;
+              const id = deleting.id;
+              setBusy(true);
+              void window.epocanvas.chat
+                .deleteConversation(id)
+                .then(async () => {
+                  if (activeId === id) {
+                    setActiveId(null);
+                    setMessages([]);
+                  }
+                  await refreshList();
+                  setDeleting(null);
+                })
+                .catch((reason: unknown) => setError(errorText(reason)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Delete conversation
+          </Button>
+        </div>
+      </Modal>
+      <Modal
+        open={!!editing}
+        title="Edit message and regenerate"
+        description="Saving removes all later messages and requests a new response from the selected provider. API charges may apply."
+        onClose={() => {
+          if (!busy) setEditing(null);
+        }}
+      >
+        <ErrorNotice message={error} />
+        <textarea
+          aria-label="Edited message"
+          rows={6}
+          className="composer-input w-full"
+          value={editText}
+          onChange={(event) => setEditText(event.target.value)}
+        />
+        <div className="dialog-actions">
+          <Button variant="ghost" disabled={busy} onClick={() => setEditing(null)}>
+            Cancel
+          </Button>
+          <Button
+            loading={busy}
+            disabled={!editText.trim() || !selectedModel?.configured}
+            onClick={() => void start("edit")}
+          >
+            Save and regenerate
+          </Button>
+        </div>
+      </Modal>
+      <Modal
+        open={regenerateOpen}
+        title="Regenerate latest response?"
+        description="This replaces the latest assistant response using the selected model. Your provider may charge for the new request."
+        onClose={() => {
+          if (!busy) setRegenerateOpen(false);
+        }}
+      >
+        <ErrorNotice message={error} />
+        <div className="dialog-actions">
+          <Button variant="ghost" disabled={busy} onClick={() => setRegenerateOpen(false)}>
+            Cancel
+          </Button>
+          <Button loading={busy} onClick={() => void start("regenerate")}>
+            Regenerate
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

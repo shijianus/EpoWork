@@ -21,8 +21,9 @@
 - **Path Traversal Prevention**: All file operations canonicalize relative paths and reject `..`, null bytes, and escapes outside `/workspace`.
 - **Execution Policy & Approvals**:
   - `read`: auto-allowed in bound workspace.
-  - `write`: allowed within workspace; outside-workspace denied.
-  - `exec` (safe build/test) vs `exec_privileged` / `git_push` / `deploy` / `external_api_write`: gated by `ApprovalManager` with idempotency keys so restarts never replay side effects.
+  - Desktop Work `write`: requires a one-time approval bound to the run, project, tool call and exact validated arguments. Unknown tools and protected project paths are denied. A prompt or tool result cannot switch execution mode.
+  - Desktop Work defaults to controlled file tools without Shell. Trusted-project execution requires a native user confirmation, and each agent command still requires approval. Projects commands are user-initiated and require native confirmation for the exact command.
+  - Cloud Work permission and external-write capabilities remain future P3–P10 work. They are not enabled by desktop approvals.
 - **No Host/Docker Socket Exposure**: Neither Cloudflare Sandbox nor optional P10 VPS containers may mount Docker sockets or host credentials.
 
 ## 4. Network, SSRF & Upload Protections
@@ -41,6 +42,18 @@
 - `packages/shared/src/logger.ts` automatically scrubs `Authorization`, `Cookie`, `Set-Cookie`, `x-api-key`, `sk-*`, `AIza*`, and bearer tokens before emitting structured logs.
 - Security-sensitive actions (login, failed login, key creation/deletion, approval decisions, plugin install/enable/disable, denied access) write to `audit_logs`.
 
-## 7. Reporting a Vulnerability
+## 7. Desktop security boundary and remaining limitations
+
+- The renderer uses context isolation, sandboxing, no Node integration and web security. Every IPC handler validates the owning WebContents, top frame and exact renderer document URL before parsing data. Navigation, child windows, webviews, frames and resource loading are restricted; a narrow preload bridge exposes no generic IPC or filesystem channel. Clipboard permission is write-only for the trusted application page.
+- Provider credentials use Electron's asynchronous system safeStorage APIs. There is no production software-encryption fallback. Persistent saves fail closed when secure storage is unavailable; Linux `basic_text`/unknown backends are refused. An explicitly selected session-only key lives in memory and does not create a credential file.
+- Historical Alpha AES-fallback entries require reauthorization. They are not silently decrypted, removed or rewritten. Malformed vaults remain intact. Valid system ciphertext can be refreshed atomically after successful decryption. Test-only random ciphers are not exported from the production package entry point.
+- Windows DPAPI protects stored credentials using the user's Windows profile. It does not protect against all malicious processes running as that same user. An unlocked application and same-user malware remain inside the account trust boundary.
+- Projects and Work use one executor process contract. Canonical path, link, protected-file, size and revision checks protect the controlled file tools. A separate process, project working directory and command policy are **not an operating-system sandbox**. Race checks reduce accidental and malicious path changes, but do not prove safety against a hostile same-user process replacing ancestors concurrently.
+- Trusted project scripts, Git hooks/configuration, package dependencies and build tools can execute code with the application account's permissions. Git tools disable hooks, external diff and inherited configuration; this is not a guarantee that arbitrary project code is safe. Environment forwarding uses a positive allowlist and excludes provider credentials, shell startup options and inherited Node injection variables.
+- Cancellation moves through `cancelling`; terminal cancellation is emitted only after the executor's cleanup path succeeds. Windows process-tree termination is an observed best-effort mechanism, not Job Object containment. Detached/orphan process and adversarial same-account behavior require further Windows isolation work; strong containment remains a release gate where required. Cleanup uncertainty is reported as failed/interrupted, not confirmed cancelled.
+- SQLite migrations and message-edit batches use transactions. Event identities/sequences and terminal state transitions are checked. Restarted unfinished runs are marked interrupted for manual review; side effects are not automatically replayed. This is history recovery, not full checkpoint resume.
+- Local loopback provider injection is limited to unpackaged test execution, with a separate executor test flag and URL validation. Packaged applications ignore the test endpoint environment variable. Offline tests do not authorize or prove live model usage.
+
+## 8. Reporting a Vulnerability
 
 Please do not publish exploit details in a public issue. Use GitHub's private vulnerability reporting for this repository when it is enabled. If private reporting is unavailable, contact the repository owner through GitHub to arrange a private channel before sharing technical details.

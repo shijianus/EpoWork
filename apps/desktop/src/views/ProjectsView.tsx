@@ -1,345 +1,874 @@
-import { Badge, Button, Card, Dialog, Input, useToast } from "@ai-workspace/ui";
-import { Briefcase, FolderGit2, FolderPlus, Play, Save } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { errorText } from "../errors.js";
+import { Badge, Button, Card, Input } from "@ai-workspace/ui";
+import {
+  Briefcase,
+  FolderGit2,
+  FolderOpen,
+  FolderPlus,
+  Play,
+  RefreshCw,
+  Save,
+  Square,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ErrorNotice, Modal, type Project } from "../components/DesktopUI.js";
 
-interface ProjectItem {
-  id: string;
-  name: string;
-  root_path: string;
-  template: string;
+interface EditorFile {
+  path: string;
+  content: string;
+  saved: string;
+  revision?: string;
 }
+interface BuildState {
+  id: string;
+  projectId: string;
+  command: string;
+  phase: string;
+  stdout: string;
+  stderr: string;
+  exitCode?: number;
+  terminal: boolean;
+}
+type BuildEvent = Parameters<Parameters<Window["epocanvas"]["projects"]["onBuildEvent"]>[0]>[0];
 
-export function ProjectsView({ onOpenInWork }: { onOpenInWork: (projectId: string) => void }) {
-  const { notify } = useToast();
-  const [projects, setProjects] = useState<ProjectItem[]>([]);
+export function ProjectsView({
+  onOpenInWork,
+  active,
+}: {
+  onOpenInWork: (projectId: string) => void;
+  active: boolean;
+}) {
+  const [projects, setProjects] = useState<Project[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [files, setFiles] = useState<string[]>([]);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [fileContent, setFileContent] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [gitDiff, setGitDiff] = useState("");
-  const [buildCommand, setBuildCommand] = useState("npm run build");
-  const [buildOutput, setBuildOutput] = useState<{
-    exitCode: number;
-    stdout: string;
-    stderr: string;
-  } | null>(null);
-  const [building, setBuilding] = useState(false);
-
-  const [createOpen, setCreateOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newPath, setNewPath] = useState("");
-  const [newTemplate, setNewTemplate] = useState<"blank" | "node-ts" | "react-vite">("node-ts");
-
-  const loadProjects = useCallback(async () => {
-    const res = await window.epocanvas.projects.list();
-    setProjects(res.projects);
-    setActiveId((prev) => prev ?? res.projects[0]?.id ?? null);
-  }, []);
-
-  const loadProjectFiles = useCallback(async (projectId: string) => {
-    const [fRes, dRes] = await Promise.all([
-      window.epocanvas.projects.listFiles(projectId),
-      window.epocanvas.projects.gitDiff(projectId),
-    ]);
-    setFiles(fRes.files);
-    setGitDiff(dRes.diff);
-  }, []);
-
+  const activeRef = useRef(activeId);
   useEffect(() => {
-    let active = true;
-    window.epocanvas.projects
-      .list()
-      .then((res) => {
-        if (!active) return;
-        setProjects(res.projects);
-        setActiveId((prev) => prev ?? res.projects[0]?.id ?? null);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    if (!activeId) return;
-    Promise.all([
-      window.epocanvas.projects.listFiles(activeId),
-      window.epocanvas.projects.gitDiff(activeId),
-    ])
-      .then(([fRes, dRes]) => {
-        if (!active) return;
-        setFiles(fRes.files);
-        setGitDiff(dRes.diff);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+    activeRef.current = activeId;
   }, [activeId]);
+  const [files, setFiles] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [tabs, setTabs] = useState<EditorFile[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [gitStatus, setGitStatus] = useState("");
+  const [gitDiff, setGitDiff] = useState("");
+  const [gitError, setGitError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [dialog, setDialog] = useState<"create" | "open" | null>(null);
+  const [name, setName] = useState("");
+  const [rootPath, setRootPath] = useState("");
+  const [template, setTemplate] = useState<"blank" | "node-ts" | "react-vite">("node-ts");
+  const [discard, setDiscard] = useState<{
+    kind: "project" | "file" | "reload";
+    target: string;
+  } | null>(null);
+  const [conflict, setConflict] = useState<{
+    path: string;
+    disk: string;
+    revision?: string;
+  } | null>(null);
+  const [buildCommand, setBuildCommand] = useState("npm run build");
+  const [buildConfirm, setBuildConfirm] = useState(false);
+  const [build, setBuild] = useState<BuildState | null>(null);
+  const buildRef = useRef<BuildState | null>(null);
+  const buildEvents = useRef<BuildEvent[]>([]);
+  const buildStarting = useRef(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [line, setLine] = useState(1);
+  const editor = tabs.find((tab) => tab.path === selected);
+  const dirty = tabs.some((tab) => tab.content !== tab.saved);
+  const project = projects.find((item) => item.id === activeId);
+  const working = !!build && !build.terminal;
 
-  const handleCreateProject = async () => {
-    if (!newName.trim() || !newPath.trim()) return;
-    const { project } = await window.epocanvas.projects.create({
-      name: newName.trim(),
-      rootPath: newPath.trim(),
-      template: newTemplate,
-    });
-    setCreateOpen(false);
-    setNewName("");
-    setNewPath("");
-    await loadProjects();
-    setActiveId(project.id);
-    notify(`Project "${project.name}" created`, "success");
-  };
-
-  const handleOpenFile = async (relPath: string) => {
+  const loadProjects = useCallback(
+    () =>
+      window.epocanvas.projects.list().then((result) => {
+        setProjects(result.projects);
+        setActiveId((previous) => previous ?? result.projects[0]?.id ?? null);
+      }),
+    [],
+  );
+  const loadFiles = useCallback(
+    (id: string) =>
+      window.epocanvas.projects.listFiles(id).then((result) => {
+        if (activeRef.current === id) setFiles(result.files);
+      }),
+    [],
+  );
+  const loadGit = useCallback(
+    (id: string) =>
+      Promise.all([window.epocanvas.projects.gitStatus(id), window.epocanvas.projects.gitDiff(id)])
+        .then(([result, diff]) => {
+          if (activeRef.current === id) {
+            setGitStatus(
+              result.stdout || (result.clean ? "Working tree clean" : "No status output"),
+            );
+            setGitDiff(diff.diff);
+            setGitError(null);
+          }
+        })
+        .catch((reason: unknown) => {
+          if (activeRef.current === id) {
+            setGitError(errorText(reason));
+            setGitStatus("");
+            setGitDiff("");
+          }
+        }),
+    [],
+  );
+  useEffect(() => {
+    void loadProjects().catch((reason: unknown) => setError(errorText(reason)));
+  }, [loadProjects]);
+  useEffect(() => {
     if (!activeId) return;
-    const { content } = await window.epocanvas.projects.readFile(activeId, relPath);
-    setSelectedFile(relPath);
-    setFileContent(content);
-    setDirty(false);
-  };
+    void Promise.all([loadFiles(activeId), loadGit(activeId)])
+      .catch((reason: unknown) => setError(errorText(reason)))
+      .finally(() => setLoading(false));
+  }, [activeId, loadFiles, loadGit]);
+  useEffect(() => {
+    if (active && activeId)
+      void Promise.all([loadFiles(activeId), loadGit(activeId)]).catch((reason: unknown) =>
+        setError(errorText(reason)),
+      );
+  }, [active, activeId, loadFiles, loadGit]);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (dirty || working) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, working]);
+  const applyBuildEvent = useCallback(
+    (event: BuildEvent) => {
+      const current = buildRef.current;
+      if (!current || current.id !== event.buildId) return;
+      const next = { ...current };
+      if (event.type === "stdout") next.stdout += event.text ?? "";
+      if (event.type === "stderr") next.stderr += event.text ?? "";
+      if (event.type === "started") next.phase = "Running";
+      if (["completed", "cancelled", "error"].includes(event.type)) {
+        next.terminal = true;
+        next.phase = event.type;
+        next.exitCode = event.exitCode;
+        setCancelling(false);
+        if (event.message) next.stderr += `${event.message}\n`;
+        void loadGit(current.projectId);
+        void loadFiles(current.projectId).catch((reason: unknown) => setError(errorText(reason)));
+      }
+      buildRef.current = next;
+      setBuild(next);
+    },
+    [loadFiles, loadGit],
+  );
+  useEffect(
+    () =>
+      window.epocanvas.projects.onBuildEvent((event) => {
+        if (buildStarting.current && !buildRef.current) buildEvents.current.push(event);
+        else applyBuildEvent(event);
+      }),
+    [applyBuildEvent],
+  );
 
-  const handleSaveFile = async () => {
-    if (!activeId || !selectedFile) return;
-    await window.epocanvas.projects.writeFile(activeId, selectedFile, fileContent);
-    setDirty(false);
-    await loadProjectFiles(activeId);
-    notify(`Saved ${selectedFile}`, "success");
+  const switchProject = (id: string) => {
+    setLoading(true);
+    setFiles([]);
+    setGitDiff("");
+    setGitStatus("");
+    setGitError(null);
+    setActiveId(id);
+    setTabs([]);
+    setSelected(null);
+    setError(null);
+    setStatus("");
+    setConflict(null);
   };
-
-  const handleRunBuild = async () => {
-    if (!activeId || !buildCommand.trim()) return;
-    setBuilding(true);
+  const openFile = async (path: string) => {
+    if (!activeId) return;
+    if (tabs.some((tab) => tab.path === path)) {
+      setSelected(path);
+      return;
+    }
+    const id = activeId;
+    setBusy(true);
+    setError(null);
     try {
-      const res = await window.epocanvas.projects.execBuild(activeId, buildCommand.trim());
-      setBuildOutput(res);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "Build execution failed", "error");
+      const result = await window.epocanvas.projects.readFile(id, path);
+      if (activeRef.current !== id) return;
+      setTabs((previous) =>
+        previous.some((tab) => tab.path === path)
+          ? previous
+          : [
+              ...previous,
+              { path, content: result.content, saved: result.content, revision: result.revision },
+            ],
+      );
+      setSelected(path);
+      setLine(1);
+    } catch (reason) {
+      setError(errorText(reason));
     } finally {
-      setBuilding(false);
+      setBusy(false);
+    }
+  };
+  const saveFile = useCallback(async () => {
+    const current = tabs.find((tab) => tab.path === selected);
+    if (!activeId || !current || current.content === current.saved || busy) return;
+    const id = activeId;
+    setBusy(true);
+    setError(null);
+    setStatus("");
+    try {
+      const disk = await window.epocanvas.projects.readFile(id, current.path);
+      if (
+        disk.content !== current.saved ||
+        (current.revision && disk.revision !== current.revision)
+      ) {
+        setConflict({ path: current.path, disk: disk.content, revision: disk.revision });
+        return;
+      }
+      await window.epocanvas.projects.writeFile(
+        id,
+        current.path,
+        current.content,
+        current.revision ?? disk.revision,
+      );
+      const saved = await window.epocanvas.projects.readFile(id, current.path);
+      if (saved.content !== current.content) {
+        setConflict({ path: current.path, disk: saved.content, revision: saved.revision });
+        return;
+      }
+      setTabs((previous) =>
+        previous.map((tab) =>
+          tab.path === current.path
+            ? { ...tab, saved: current.content, revision: saved.revision }
+            : tab,
+        ),
+      );
+      setStatus(`Saved ${current.path}`);
+      await loadGit(id);
+    } catch (reason) {
+      setError(errorText(reason));
+      try {
+        const disk = await window.epocanvas.projects.readFile(id, current.path);
+        if (disk.content !== current.saved)
+          setConflict({ path: current.path, disk: disk.content, revision: disk.revision });
+      } catch {
+        /* The original save error remains visible; the editor buffer is retained. */
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [activeId, busy, tabs, selected, loadGit]);
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveFile();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, saveFile]);
+  const reloadFile = async (path: string) => {
+    if (!activeId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await window.epocanvas.projects.readFile(activeId, path);
+      setTabs((previous) =>
+        previous.map((tab) =>
+          tab.path === path
+            ? { path, content: result.content, saved: result.content, revision: result.revision }
+            : tab,
+        ),
+      );
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const register = async () => {
+    if (!rootPath.trim() || (dialog === "create" && !name.trim())) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result =
+        dialog === "open"
+          ? await window.epocanvas.projects.open({
+              rootPath: rootPath.trim(),
+              ...(name.trim() ? { name: name.trim() } : {}),
+            })
+          : await window.epocanvas.projects.create({
+              rootPath: rootPath.trim(),
+              name: name.trim(),
+              template,
+            });
+      await loadProjects();
+      switchProject(result.project.id);
+      setDialog(null);
+      setName("");
+      setRootPath("");
+      setStatus(
+        dialog === "open"
+          ? "Existing project opened. No template files written."
+          : "Project created.",
+      );
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const startBuild = async () => {
+    if (!activeId || buildStarting.current || (buildRef.current && !buildRef.current.terminal))
+      return;
+    setBusy(true);
+    setError(null);
+    buildStarting.current = true;
+    buildRef.current = null;
+    buildEvents.current = [];
+    try {
+      const result = await window.epocanvas.projects.startBuild(activeId, buildCommand.trim());
+      const next: BuildState = {
+        id: result.buildId,
+        projectId: activeId,
+        command: buildCommand.trim(),
+        phase: "Requested",
+        stdout: "",
+        stderr: "",
+        terminal: false,
+      };
+      buildRef.current = next;
+      setBuild(next);
+      setBuildConfirm(false);
+      for (const event of buildEvents.current) applyBuildEvent(event);
+      buildEvents.current = [];
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+      buildStarting.current = false;
+    }
+  };
+  const cancelBuild = async () => {
+    if (!build) return;
+    setCancelling(true);
+    try {
+      await window.epocanvas.projects.cancelBuild(build.id);
+    } catch (reason) {
+      setError(errorText(reason));
+      setCancelling(false);
     }
   };
 
-  const activeProject = projects.find((p) => p.id === activeId);
-
   return (
     <div className="flex h-full min-h-0">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] p-2.5">
-        <Button size="sm" className="mb-2 w-full" onClick={() => setCreateOpen(true)}>
-          <FolderPlus className="h-3.5 w-3.5" />
-          New / Open Project
+      <aside className="view-sidebar w-56">
+        <Button
+          size="sm"
+          disabled={dirty || busy}
+          onClick={() => {
+            setError(null);
+            setDialog("create");
+          }}
+        >
+          <FolderPlus size={14} />
+          New Project
         </Button>
-        <div className="flex-1 space-y-1 overflow-y-auto">
-          {projects.map((p) => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={dirty || busy}
+          onClick={() => {
+            setError(null);
+            setDialog("open");
+          }}
+        >
+          <FolderOpen size={14} />
+          Open Existing Project
+        </Button>
+        {dirty && (
+          <p className="empty-note">
+            Save or close modified tabs before creating or opening another project.
+          </p>
+        )}
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+          {projects.map((item) => (
             <button
-              key={p.id}
+              key={item.id}
               type="button"
+              aria-current={item.id === activeId ? "true" : undefined}
+              disabled={busy}
+              className={`history-item block w-full text-left ${item.id === activeId ? "is-active" : ""}`}
               onClick={() => {
-                setSelectedFile(null);
-                setFileContent("");
-                setDirty(false);
-                setActiveId(p.id);
+                if (item.id === activeId) return;
+                if (dirty) setDiscard({ kind: "project", target: item.id });
+                else switchProject(item.id);
               }}
-              className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left text-xs cursor-pointer ${
-                p.id === activeId
-                  ? "bg-[var(--accent)]/12 text-[var(--accent)]"
-                  : "text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]"
-              }`}
             >
-              <span className="truncate font-semibold">{p.name}</span>
-              <span className="truncate text-[10px] opacity-75">{p.root_path}</span>
+              <span className="block truncate text-xs font-semibold">{item.name}</span>
+              <span
+                className="block truncate text-[10px] text-[var(--fg-subtle)]"
+                title={item.root_path}
+              >
+                {item.root_path}
+              </span>
             </button>
           ))}
+          {!projects.length && (
+            <p className="empty-note">
+              Create a new folder or open an existing project. These are separate operations.
+            </p>
+          )}
         </div>
       </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        {!activeProject ? (
+      <section className="flex min-w-0 flex-1 flex-col" aria-label="Local project workspace">
+        <ErrorNotice message={error} />
+        {!project ? (
           <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-            <FolderGit2 className="mb-2 h-8 w-8 text-[var(--fg-subtle)]" />
-            <p className="text-sm font-semibold">No Local Project Selected</p>
-            <p className="mt-1 text-xs text-[var(--fg-muted)]">
-              Create a real local project folder or open an existing directory on your machine.
+            <FolderGit2 size={32} className="mb-3 text-[var(--fg-subtle)]" />
+            <h1 className="text-sm font-semibold">No Local Project Selected</h1>
+            <p className="empty-note">
+              New Project creates files only in a new or empty directory. Open Existing Project
+              registers a directory without scaffolding.
             </p>
-            <Button size="sm" className="mt-4" onClick={() => setCreateOpen(true)}>
-              Create Project
-            </Button>
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold">{activeProject.name}</span>
-                <Badge tone="neutral">{activeProject.template}</Badge>
-                <span className="hidden text-xs font-mono text-[var(--fg-subtle)] md:inline">
-                  {activeProject.root_path}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => onOpenInWork(activeProject.id)}
+            <header className="view-toolbar">
+              <div className="min-w-0 flex-1">
+                <h1 className="text-sm font-semibold">{project.name}</h1>
+                <p
+                  className="truncate text-[10px] text-[var(--fg-subtle)]"
+                  title={project.root_path}
                 >
-                  <Briefcase className="h-3.5 w-3.5" />
-                  Run Agent in Project
-                </Button>
-              </div>
-            </div>
-
-            <div className="grid min-h-0 flex-1 grid-cols-12">
-              <div className="col-span-3 overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] p-2">
-                <p className="mb-1.5 px-1 text-[11px] font-semibold uppercase text-[var(--fg-muted)]">
-                  Files ({files.length})
+                  {project.root_path}
                 </p>
-                {files.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => void handleOpenFile(f)}
-                    className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs cursor-pointer ${
-                      f === selectedFile
-                        ? "bg-[var(--accent)]/15 text-[var(--accent)]"
-                        : "text-[var(--fg-muted)] hover:bg-[var(--surface-hover)]"
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
               </div>
-
-              <div className="col-span-9 flex min-h-0 flex-col">
-                {selectedFile ? (
+              <Badge tone="neutral">{project.template}</Badge>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  void Promise.all([loadFiles(project.id), loadGit(project.id)]).catch(
+                    (reason: unknown) => setError(errorText(reason)),
+                  );
+                }}
+              >
+                <RefreshCw size={14} />
+                Refresh
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={dirty || working}
+                title={dirty ? "Save modified files before handing off" : undefined}
+                onClick={() => onOpenInWork(project.id)}
+              >
+                <Briefcase size={14} />
+                Run Agent in Project
+              </Button>
+            </header>
+            <div className="flex min-h-0 flex-1">
+              <aside className="flex w-52 shrink-0 flex-col gap-2 overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] p-2">
+                <Input
+                  aria-label="Search project files"
+                  placeholder="Find file by path…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                <p className="text-[11px] text-[var(--fg-muted)]">
+                  Files ({files.length}) {loading ? "· Loading…" : ""}
+                </p>
+                {files
+                  .filter((path) => path.toLowerCase().includes(query.toLowerCase()))
+                  .map((path) => (
+                    <button
+                      key={path}
+                      type="button"
+                      disabled={busy}
+                      className={`file-item ${path === selected ? "is-active" : ""}`}
+                      title={path}
+                      onClick={() => void openFile(path)}
+                    >
+                      {path}
+                      {tabs.some((tab) => tab.path === path && tab.content !== tab.saved)
+                        ? " *"
+                        : ""}
+                    </button>
+                  ))}
+                {!loading &&
+                  !files.some((path) => path.toLowerCase().includes(query.toLowerCase())) && (
+                    <p className="empty-note">
+                      {query ? "No matching file paths." : "This project has no readable files."}
+                    </p>
+                  )}
+              </aside>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <div
+                  className="flex shrink-0 overflow-x-auto border-b border-[var(--border)]"
+                  role="tablist"
+                  aria-label="Open files"
+                >
+                  {tabs.map((tab) => (
+                    <div
+                      key={tab.path}
+                      className={`flex items-center border-r border-[var(--border)] ${tab.path === selected ? "is-active" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab.path === selected}
+                        className="max-w-60 truncate px-3 py-2 font-mono text-[11px]"
+                        onClick={() => setSelected(tab.path)}
+                      >
+                        {tab.path}
+                        {tab.content !== tab.saved ? " *" : ""}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={busy}
+                        aria-label={`Close ${tab.path}`}
+                        onClick={() => {
+                          if (tab.content !== tab.saved) {
+                            setDiscard({ kind: "file", target: tab.path });
+                            return;
+                          }
+                          setTabs((previous) => previous.filter((item) => item.path !== tab.path));
+                          if (selected === tab.path)
+                            setSelected(tabs.find((item) => item.path !== tab.path)?.path ?? null);
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {editor ? (
                   <>
-                    <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1.5 text-xs">
-                      <span className="font-mono">
-                        {selectedFile} {dirty ? "*" : ""}
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1 text-[11px]">
+                      <span role="status">
+                        Ln {line} · {editor.content.split("\n").length} lines ·{" "}
+                        {editor.content !== editor.saved ? "Unsaved changes" : "Saved"}
                       </span>
-                      <Button size="sm" disabled={!dirty} onClick={() => void handleSaveFile()}>
-                        <Save className="h-3.5 w-3.5" /> Save
-                      </Button>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            editor.content !== editor.saved
+                              ? setDiscard({ kind: "reload", target: editor.path })
+                              : void reloadFile(editor.path)
+                          }
+                        >
+                          Reload file
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={busy || editor.content === editor.saved}
+                          onClick={() => void saveFile()}
+                        >
+                          <Save size={14} />
+                          Save
+                        </Button>
+                      </div>
                     </div>
                     <textarea
-                      value={fileContent}
-                      onChange={(e) => {
-                        setFileContent(e.target.value);
-                        setDirty(true);
+                      key={editor.path}
+                      aria-label={`Edit ${editor.path}`}
+                      value={editor.content}
+                      spellCheck={false}
+                      onSelect={(event) =>
+                        setLine(
+                          event.currentTarget.value
+                            .slice(0, event.currentTarget.selectionStart)
+                            .split("\n").length,
+                        )
+                      }
+                      onChange={(event) => {
+                        const content = event.target.value;
+                        setTabs((previous) =>
+                          previous.map((tab) =>
+                            tab.path === selected ? { ...tab, content } : tab,
+                          ),
+                        );
                       }}
-                      className="min-h-0 flex-1 resize-none bg-[var(--bg)] p-3 font-mono text-xs focus:outline-none"
+                      className="code-editor"
                     />
                   </>
                 ) : (
-                  <div className="flex flex-1 items-center justify-center text-xs text-[var(--fg-muted)]">
-                    Select a file from the tree to inspect or edit.
-                  </div>
+                  <p className="empty-note flex flex-1 items-center justify-center">
+                    Select a file to inspect or edit. Ctrl/Cmd+S saves the active tab.
+                  </p>
                 )}
-
-                <div className="border-t border-[var(--border)] bg-[var(--surface)] p-3">
+                {status && (
+                  <p role="status" className="px-3 py-1 text-xs text-[var(--fg-muted)]">
+                    {status}
+                  </p>
+                )}
+                <div className="max-h-[46%] shrink-0 space-y-2 overflow-y-auto border-t border-[var(--border)] bg-[var(--surface)] p-3">
+                  <details>
+                    <summary className="text-xs">Git status & diff</summary>
+                    {gitError ? (
+                      <p role="status" className="empty-note">
+                        Git unavailable: {gitError}
+                      </p>
+                    ) : (
+                      <>
+                        <pre className="data-output">{gitStatus || "No Git status loaded."}</pre>
+                        <pre className="data-output">
+                          {gitDiff ||
+                            "No tracked diff. Untracked file contents are not included by git diff."}
+                        </pre>
+                      </>
+                    )}
+                  </details>
                   <div className="flex items-center gap-2">
                     <input
                       aria-label="Build command"
                       value={buildCommand}
-                      onChange={(e) => setBuildCommand(e.target.value)}
-                      className="h-8 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-xs"
+                      disabled={working || busy}
+                      onChange={(event) => setBuildCommand(event.target.value)}
+                      className="min-w-0 flex-1 font-mono"
                     />
-                    <Button size="sm" loading={building} onClick={() => void handleRunBuild()}>
-                      <Play className="h-3.5 w-3.5" /> Run Build
-                    </Button>
-                  </div>
-                  {buildOutput && (
-                    <Card className="mt-2 max-h-32 overflow-y-auto p-2.5 font-mono text-[11px]">
-                      <Badge
-                        tone={buildOutput.exitCode === 0 ? "success" : "danger"}
-                        className="mb-1"
+                    {working ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={cancelling}
+                        onClick={() => void cancelBuild()}
                       >
-                        Exit {buildOutput.exitCode}
-                      </Badge>
-                      <pre className="whitespace-pre-wrap">
-                        {buildOutput.stdout}
-                        {buildOutput.stderr}
-                      </pre>
-                    </Card>
+                        <Square size={14} />
+                        {cancelling ? "Cancelling…" : "Cancel build"}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        disabled={busy || dirty || !buildCommand.trim()}
+                        onClick={() => setBuildConfirm(true)}
+                      >
+                        <Play size={14} />
+                        Run Build
+                      </Button>
+                    )}
+                  </div>
+                  {dirty && (
+                    <p className="text-xs text-[var(--fg-muted)]">
+                      Save modified files before building; builds use files on disk.
+                    </p>
                   )}
-                  {gitDiff && (
-                    <details className="mt-2 text-xs">
-                      <summary className="cursor-pointer text-[var(--fg-muted)]">Git Diff</summary>
-                      <pre className="mt-1 max-h-32 overflow-y-auto rounded bg-[var(--surface-elevated)] p-2 font-mono text-[11px]">
-                        {gitDiff}
+                  {build && (
+                    <Card className="p-2.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Badge
+                          tone={
+                            build.exitCode === 0 ? "success" : build.terminal ? "warning" : "accent"
+                          }
+                        >
+                          {build.exitCode != null ? `Exit ${build.exitCode}` : build.phase}
+                        </Badge>
+                        <span className="font-mono">{build.command}</span>
+                        <span>{projects.find((item) => item.id === build.projectId)?.name}</span>
+                        {cancelling && (
+                          <span role="status">
+                            Cancellation requested; waiting for process exit.
+                          </span>
+                        )}
+                      </div>
+                      <pre aria-label="Build stdout" className="data-output">
+                        {build.stdout ||
+                          (build.terminal
+                            ? "No stdout."
+                            : "Output appears when the command exits.")}
                       </pre>
-                    </details>
+                      {build.stderr && (
+                        <pre aria-label="Build stderr" className="data-output text-[var(--danger)]">
+                          {build.stderr}
+                        </pre>
+                      )}
+                    </Card>
                   )}
                 </div>
               </div>
             </div>
           </>
         )}
-      </div>
-
-      <Dialog
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        title="Create or Open Local Project"
-        description="Creates files on disk inside your chosen directory."
+      </section>
+      <Modal
+        open={dialog !== null}
+        title={dialog === "open" ? "Open Existing Project" : "Create Local Project"}
+        description={
+          dialog === "open"
+            ? "Register an existing directory. No scaffold files will be written."
+            : "Creates template files in a new or empty directory. Existing contents must never be overwritten."
+        }
+        onClose={() => {
+          if (!busy) setDialog(null);
+        }}
       >
         <div className="space-y-3">
+          <ErrorNotice message={error} />
           <Input
-            label="Project name"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="my-local-app"
+            label={dialog === "open" ? "Project name (optional)" : "Project name"}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
           />
           <div className="flex items-end gap-2">
             <div className="flex-1">
               <Input
                 label="Local directory path"
-                value={newPath}
-                onChange={(e) => setNewPath(e.target.value)}
+                value={rootPath}
+                onChange={(event) => setRootPath(event.target.value)}
                 placeholder="C:\Projects\my-local-app"
               />
             </div>
             <Button
               variant="secondary"
-              size="md"
-              onClick={async () => {
-                const { path: picked } = await window.epocanvas.projects.pickDirectory();
-                if (picked) setNewPath(picked);
+              disabled={busy}
+              onClick={() => {
+                void window.epocanvas.projects
+                  .pickDirectory()
+                  .then((result) => {
+                    if (result.path) setRootPath(result.path);
+                  })
+                  .catch((reason: unknown) => setError(errorText(reason)));
               }}
             >
               Browse
             </Button>
           </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="prj-template" className="text-xs font-medium text-[var(--fg-muted)]">
+          {dialog === "create" && (
+            <label className="field-label">
               Template
+              <select
+                value={template}
+                onChange={(event) => setTemplate(event.target.value as typeof template)}
+              >
+                <option value="node-ts">Node.js Starter (with build script)</option>
+                <option value="react-vite">React + Vite Starter</option>
+                <option value="blank">Blank Project</option>
+              </select>
             </label>
-            <select
-              id="prj-template"
-              value={newTemplate}
-              onChange={(e) => setNewTemplate(e.target.value as "blank" | "node-ts" | "react-vite")}
-              className="h-9 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm"
-            >
-              <option value="node-ts">Node.js Starter (with build script)</option>
-              <option value="react-vite">React + Vite Starter</option>
-              <option value="blank">Blank Project</option>
-            </select>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
+          )}
+          <div className="dialog-actions">
+            <Button variant="ghost" disabled={busy} onClick={() => setDialog(null)}>
               Cancel
             </Button>
             <Button
-              size="sm"
-              disabled={!newName.trim() || !newPath.trim()}
-              onClick={() => void handleCreateProject()}
+              loading={busy}
+              disabled={!rootPath.trim() || (dialog === "create" && !name.trim())}
+              onClick={() => void register()}
             >
-              Create Project
+              {dialog === "open" ? "Open Project" : "Create Project"}
             </Button>
           </div>
         </div>
-      </Dialog>
+      </Modal>
+      <Modal
+        open={!!discard}
+        title="Discard unsaved changes?"
+        description={
+          discard?.kind === "project"
+            ? "Switching projects will discard all unsaved editor buffers in this project."
+            : "The modified editor buffer will be discarded. This cannot be undone."
+        }
+        onClose={() => setDiscard(null)}
+      >
+        <div className="dialog-actions">
+          <Button variant="ghost" onClick={() => setDiscard(null)}>
+            Keep editing
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              if (!discard) return;
+              if (discard.kind === "project") switchProject(discard.target);
+              else if (discard.kind === "reload") void reloadFile(discard.target);
+              else {
+                setTabs((previous) => previous.filter((tab) => tab.path !== discard.target));
+                if (selected === discard.target)
+                  setSelected(tabs.find((tab) => tab.path !== discard.target)?.path ?? null);
+              }
+              setDiscard(null);
+            }}
+          >
+            Discard changes
+          </Button>
+        </div>
+      </Modal>
+      <Modal
+        open={!!conflict}
+        title="File changed on disk"
+        description="Your edit has not overwritten the external change. Compare the disk version below. Keep your buffer and merge manually, or reload the disk version."
+        onClose={() => setConflict(null)}
+      >
+        <pre className="data-output max-h-60">{conflict?.disk}</pre>
+        <div className="dialog-actions">
+          <Button variant="ghost" onClick={() => setConflict(null)}>
+            Keep my buffer
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              if (!conflict) return;
+              setTabs((previous) =>
+                previous.map((tab) =>
+                  tab.path === conflict.path
+                    ? { ...tab, saved: conflict.disk, revision: conflict.revision }
+                    : tab,
+                ),
+              );
+              setConflict(null);
+              setStatus("Disk baseline accepted. Review and merge your buffer before saving.");
+            }}
+          >
+            Use disk as merge baseline
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              if (!conflict) return;
+              setDiscard({ kind: "reload", target: conflict.path });
+              setConflict(null);
+            }}
+          >
+            Reload disk version
+          </Button>
+        </div>
+      </Modal>
+      <Modal
+        open={buildConfirm}
+        title="Authorize local build execution"
+        description="Project scripts can execute arbitrary code with your OS permissions, modify files, read accessible data and access the network. Path checks do not sandbox a script. Only run commands from projects you trust. The main process will also request native authorization."
+        onClose={() => {
+          if (!busy) setBuildConfirm(false);
+        }}
+      >
+        <p className="break-all font-mono text-xs">
+          {project?.root_path}
+          <br />
+          {buildCommand}
+        </p>
+        <ErrorNotice message={error} />
+        <div className="dialog-actions">
+          <Button variant="ghost" disabled={busy} onClick={() => setBuildConfirm(false)}>
+            Cancel
+          </Button>
+          <Button loading={busy} onClick={() => void startBuild()}>
+            Authorize and run build
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

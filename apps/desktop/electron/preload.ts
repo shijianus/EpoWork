@@ -7,15 +7,24 @@ export interface DesktopBridge {
     platform: string;
     vaultMode: string;
     dbPath: string;
+    storageLocation: string;
+    electronVersion: string;
+    chromeVersion: string;
+    nodeVersion: string;
+    executionBoundary: string;
   }>;
   settings: {
     get(): Promise<{
       vaultMode: string;
+      vaultStatus: { persistentAvailable: boolean; backend: string; reason?: string };
       providers: Array<{
         providerId: ProviderId;
         keyHint: string;
         mode: string;
         updatedAt: string;
+        storage?: "persistent" | "session-only";
+        available?: boolean;
+        error?: string;
       }>;
       modelPreferences: {
         defaultProviderId: ProviderId;
@@ -27,6 +36,7 @@ export interface DesktopBridge {
     saveApiKey(
       providerId: ProviderId,
       apiKey: string,
+      storage?: "persistent" | "session-only",
     ): Promise<{ providerId: ProviderId; keyHint: string }>;
     deleteApiKey(providerId: ProviderId): Promise<{ ok: boolean }>;
     saveModelPreferences(input: {
@@ -80,8 +90,21 @@ export interface DesktopBridge {
         status: string;
         seq: number;
         createdAt: string;
+        usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
       }>;
     }>;
+    editMessage(input: {
+      conversationId: string;
+      messageId: string;
+      text: string;
+      providerId?: ProviderId;
+      modelId?: string;
+    }): Promise<{ streamId: string }>;
+    regenerate(input: {
+      conversationId: string;
+      providerId?: ProviderId;
+      modelId?: string;
+    }): Promise<{ streamId: string }>;
     renameConversation(id: string, title: string): Promise<{ ok: boolean }>;
     deleteConversation(id: string): Promise<{ ok: boolean }>;
     sendMessage(input: {
@@ -108,6 +131,8 @@ export interface DesktopBridge {
           output?: unknown;
           message?: string;
           status?: string;
+          usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
+          latencyMs?: number;
         };
       }) => void,
     ): () => void;
@@ -130,10 +155,31 @@ export interface DesktopBridge {
     }): Promise<{
       project: { id: string; name: string; root_path: string; template: string };
     }>;
+    open(input: {
+      rootPath: string;
+      name?: string;
+    }): Promise<{ project: { id: string; name: string; root_path: string; template: string } }>;
     remove(id: string): Promise<{ ok: boolean }>;
     listFiles(projectId: string): Promise<{ files: string[] }>;
-    readFile(projectId: string, relPath: string): Promise<{ content: string }>;
-    writeFile(projectId: string, relPath: string, content: string): Promise<{ ok: boolean }>;
+    readFile(projectId: string, relPath: string): Promise<{ content: string; revision: string }>;
+    writeFile(
+      projectId: string,
+      relPath: string,
+      content: string,
+      expectedRevision?: string,
+    ): Promise<{ ok: boolean }>;
+    startBuild(projectId: string, command: string): Promise<{ buildId: string }>;
+    cancelBuild(buildId: string): Promise<{ ok: boolean }>;
+    onBuildEvent(
+      listener: (event: {
+        buildId: string;
+        projectId: string;
+        type: "started" | "stdout" | "stderr" | "completed" | "cancelled" | "error";
+        text?: string;
+        exitCode?: number;
+        message?: string;
+      }) => void,
+    ): () => void;
     gitStatus(projectId: string): Promise<{ stdout: string; clean: boolean }>;
     gitDiff(projectId: string, relPath?: string): Promise<{ diff: string }>;
     execBuild(
@@ -170,7 +216,11 @@ export interface DesktopBridge {
       modelId: string;
       prompt: string;
       requireApprovalForWrites?: boolean;
+      executionMode?: "controlled" | "trusted_project";
+      sourceConversationId?: string;
+      sourceRunId?: string;
     }): Promise<{ runId: string }>;
+    handoffToChat(runId: string, conversationId?: string): Promise<{ conversationId: string }>;
     approve(approvalId: string, decision: "approve_once" | "reject"): Promise<{ ok: boolean }>;
     cancel(runId: string): Promise<{ ok: boolean }>;
     onWorkEvent(listener: (event: AgentEvent) => void): () => void;
@@ -181,8 +231,8 @@ const bridge: DesktopBridge = {
   getInfo: () => ipcRenderer.invoke("app:getInfo"),
   settings: {
     get: () => ipcRenderer.invoke("settings:get"),
-    saveApiKey: (providerId, apiKey) =>
-      ipcRenderer.invoke("settings:saveApiKey", { providerId, apiKey }),
+    saveApiKey: (providerId, apiKey, storage) =>
+      ipcRenderer.invoke("settings:saveApiKey", { providerId, apiKey, storage }),
     deleteApiKey: (providerId) => ipcRenderer.invoke("settings:deleteApiKey", { providerId }),
     saveModelPreferences: (input) => ipcRenderer.invoke("settings:saveModelPreferences", input),
   },
@@ -194,6 +244,8 @@ const bridge: DesktopBridge = {
     renameConversation: (id, title) => ipcRenderer.invoke("chat:renameConversation", { id, title }),
     deleteConversation: (id) => ipcRenderer.invoke("chat:deleteConversation", { id }),
     sendMessage: (input) => ipcRenderer.invoke("chat:sendMessage", input),
+    editMessage: (input) => ipcRenderer.invoke("chat:editMessage", input),
+    regenerate: (input) => ipcRenderer.invoke("chat:regenerate", input),
     stopStream: (streamId) => ipcRenderer.invoke("chat:stopStream", { streamId }),
     onStreamEvent: (listener) => {
       const wrapped = (
@@ -210,12 +262,24 @@ const bridge: DesktopBridge = {
     list: () => ipcRenderer.invoke("projects:list"),
     pickDirectory: () => ipcRenderer.invoke("projects:pickDirectory"),
     create: (input) => ipcRenderer.invoke("projects:create", input),
+    open: (input) => ipcRenderer.invoke("projects:open", input),
+    startBuild: (projectId, command) =>
+      ipcRenderer.invoke("projects:startBuild", { projectId, command }),
+    cancelBuild: (buildId) => ipcRenderer.invoke("projects:cancelBuild", { buildId }),
+    onBuildEvent: (listener) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        payload: Parameters<Parameters<DesktopBridge["projects"]["onBuildEvent"]>[0]>[0],
+      ) => listener(payload);
+      ipcRenderer.on("projects:build", wrapped);
+      return () => ipcRenderer.removeListener("projects:build", wrapped);
+    },
     remove: (id) => ipcRenderer.invoke("projects:remove", { id }),
     listFiles: (projectId) => ipcRenderer.invoke("projects:listFiles", { projectId }),
     readFile: (projectId, relPath) =>
       ipcRenderer.invoke("projects:readFile", { projectId, relPath }),
-    writeFile: (projectId, relPath, content) =>
-      ipcRenderer.invoke("projects:writeFile", { projectId, relPath, content }),
+    writeFile: (projectId, relPath, content, expectedRevision) =>
+      ipcRenderer.invoke("projects:writeFile", { projectId, relPath, content, expectedRevision }),
     gitStatus: (projectId) => ipcRenderer.invoke("projects:gitStatus", { projectId }),
     gitDiff: (projectId, relPath) => ipcRenderer.invoke("projects:gitDiff", { projectId, relPath }),
     execBuild: (projectId, command) =>
@@ -225,6 +289,8 @@ const bridge: DesktopBridge = {
     listRuns: () => ipcRenderer.invoke("work:listRuns"),
     getRun: (runId) => ipcRenderer.invoke("work:getRun", { runId }),
     startRun: (input) => ipcRenderer.invoke("work:startRun", input),
+    handoffToChat: (runId, conversationId) =>
+      ipcRenderer.invoke("work:handoffToChat", { runId, conversationId }),
     approve: (approvalId, decision) => ipcRenderer.invoke("work:approve", { approvalId, decision }),
     cancel: (runId) => ipcRenderer.invoke("work:cancel", { runId }),
     onWorkEvent: (listener) => {

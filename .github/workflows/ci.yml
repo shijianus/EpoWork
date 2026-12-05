@@ -38,10 +38,33 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+      - name: Record exact clean source before serial packaging
+        run: node scripts/desktop-acceptance.mjs source --expect-source-sha "${{ github.sha }}" --require-clean --output test-results/provenance/source-manifest.json
       - run: pnpm package:win
-      - run: pnpm test:e2e
-      - uses: actions/upload-artifact@v4
+      - name: Bind NSIS, packaged EXE and ASAR hashes to source
+        run: node scripts/desktop-acceptance.mjs artifacts --manifest test-results/provenance/source-manifest.json --expect-source-sha "${{ github.sha }}" --require-clean --output test-results/provenance/artifact-manifest.json
+      - name: Source offline Electron acceptance (sandbox enabled, retries zero)
+        run: pnpm test:e2e
+      - name: Install and test the actual NSIS artifact on disposable Windows runner
+        if: success()
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem apps/desktop/release/*.exe -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one source-bound NSIS installer" }
+          ./scripts/desktop-acceptance.ps1 -Installer $installers[0].FullName -Manifest test-results/provenance/artifact-manifest.json -ExpectedSourceSha "${{ github.sha }}" -RequireCleanSource -AllowInstall -ConfirmIsolatedWindowsHost -AllowUninstall
+      - name: Upload installer and exact source provenance
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: epocanvas-windows-installer
-          path: apps/desktop/release/*.exe
+          name: epocanvas-windows-installer-${{ github.sha }}
+          path: |
+            apps/desktop/release/*.exe
+            test-results/provenance/
+          if-no-files-found: error
+      - name: Upload actual Electron screenshots, diagnostics and acceptance reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: epocanvas-windows-acceptance-${{ github.sha }}
+          path: test-results/
           if-no-files-found: error

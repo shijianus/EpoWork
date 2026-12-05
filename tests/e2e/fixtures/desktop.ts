@@ -1,0 +1,209 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  _electron as electron,
+  expect,
+  test as base,
+  type ElectronApplication,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+export const repositoryRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../..",
+);
+export const installedArtifact = Boolean(process.env.EPOCANVAS_ACCEPTANCE_EXE);
+export const testKey = "sk-offline-fixture-only-9876";
+
+// Never inherit a real provider key, subscription credential, dev server, or Node injection.
+export function isolatedEnvironment(root: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (
+      value !== undefined &&
+      !/KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|^EPOCANVAS_|^VITE_|^NODE_OPTIONS$|^NODE_PATH$|^ELECTRON_RUN_AS_NODE$|^ELECTRON_NO_SANDBOX$/i.test(
+        key,
+      )
+    ) {
+      env[key] = value;
+    }
+  }
+  const appData = path.join(root, "AppData 漫游");
+  const localAppData = path.join(root, "AppData 本地");
+  fs.mkdirSync(appData, { recursive: true });
+  fs.mkdirSync(localAppData, { recursive: true });
+  return { ...env, APPDATA: appData, LOCALAPPDATA: localAppData };
+}
+
+function sessionRoot(): string {
+  const retainedRoot = installedArtifact ? process.env.EPOCANVAS_ACCEPTANCE_DATA_ROOT : undefined;
+  if (!retainedRoot) return fs.mkdtempSync(path.join(os.tmpdir(), "epocanvas 验收 isolated "));
+  const relative = path.relative(os.tmpdir(), retainedRoot);
+  if (!path.isAbsolute(retainedRoot) || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(
+      "Retained installer acceptance data must remain beneath the OS temporary directory",
+    );
+  }
+  fs.mkdirSync(retainedRoot, { recursive: true });
+  return fs.mkdtempSync(path.join(retainedRoot, "验收 session "));
+}
+
+export class DesktopSession {
+  app!: ElectronApplication;
+  page!: Page;
+  readonly root = sessionRoot();
+  readonly userData = path.join(this.root, "用户 数据");
+  readonly projectDir = path.join(this.root, "项目 有空格");
+  readonly logs: string[] = [];
+  private launchIndex = 0;
+
+  constructor(private readonly info: TestInfo) {
+    fs.mkdirSync(this.userData, { recursive: true });
+  }
+
+  async start(providerUrl?: string): Promise<void> {
+    if (providerUrl && installedArtifact) {
+      throw new Error("Offline test-provider injection is forbidden for installed artifacts");
+    }
+    const env = isolatedEnvironment(this.root);
+    env.EPOCANVAS_USER_DATA = this.userData;
+    if (providerUrl) env.EPOCANVAS_TEST_PROVIDER_URL = providerUrl;
+    const executablePath = process.env.EPOCANVAS_ACCEPTANCE_EXE;
+    if (executablePath && !path.isAbsolute(executablePath)) {
+      throw new Error("Installed acceptance requires an absolute executable path");
+    }
+    this.app = await electron.launch({
+      ...(executablePath ? { executablePath } : {}),
+      args: [
+        ...(!executablePath
+          ? [path.join(repositoryRoot, "apps/desktop/dist/electron/main.cjs")]
+          : []),
+        `--user-data-dir=${this.userData}`,
+      ],
+      chromiumSandbox: true,
+      env,
+      cwd: this.root,
+      timeout: 30_000,
+    });
+    this.launchIndex += 1;
+    const child = this.app.process();
+    child.stdout?.on("data", (data: Buffer) => this.logs.push(`[stdout] ${data.toString()}`));
+    child.stderr?.on("data", (data: Buffer) => this.logs.push(`[stderr] ${data.toString()}`));
+    this.app.on("console", (message) =>
+      this.logs.push(`[main:${message.type()}] ${message.text()}`),
+    );
+    this.page = await this.app.firstWindow();
+    this.page.on("pageerror", (error) => this.logs.push(`[pageerror] ${error.message}`));
+    this.page.on("console", (message) =>
+      this.logs.push(`[renderer:${message.type()}] ${message.text()}`),
+    );
+    await this.page.waitForLoadState("domcontentloaded");
+    await expect(this.page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    await expect.poll(() => this.page.evaluate(() => typeof window.epocanvas)).toBe("object");
+    const info = await this.page.evaluate(() => window.epocanvas.getInfo());
+    expect(path.resolve(info.dbPath)).toBe(path.join(this.userData, "epocanvas.sqlite"));
+    await this.info.attach(`runtime-${this.launchIndex}`, {
+      body: JSON.stringify(
+        await this.app.evaluate(({ app, BrowserWindow }) => ({
+          packaged: app.isPackaged,
+          executable: process.execPath,
+          argv: process.argv,
+          appPath: app.getAppPath(),
+          userData: app.getPath("userData"),
+          preferences: (
+            BrowserWindow.getAllWindows()[0]?.webContents as unknown as {
+              getLastWebPreferences(): Record<string, unknown>;
+            }
+          ).getLastWebPreferences(),
+        })),
+        null,
+        2,
+      ),
+      contentType: "application/json",
+    });
+    const actualUserData = await this.app.evaluate(({ app }) => app.getPath("userData"));
+    expect(path.resolve(actualUserData)).toBe(this.userData);
+    if (executablePath) {
+      expect(await this.app.evaluate(({ app }) => app.isPackaged)).toBe(true);
+      expect(path.resolve(await this.app.evaluate(() => process.execPath))).toBe(
+        path.resolve(executablePath),
+      );
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.app) await this.app.close();
+  }
+
+  async restart(providerUrl?: string): Promise<void> {
+    await this.capture(`before-restart-${this.launchIndex}`);
+    await this.stop();
+    await this.start(providerUrl);
+  }
+
+  async capture(name: string): Promise<void> {
+    if (!this.page || this.page.isClosed()) return;
+    const output = this.info.outputPath(`${name}.png`);
+    await this.page.screenshot({ path: output, fullPage: true });
+    await this.info.attach(name, { path: output, contentType: "image/png" });
+  }
+
+  async finish(): Promise<void> {
+    try {
+      await this.capture(
+        this.info.status === this.info.expectedStatus ? "electron-window" : "failure-window",
+      );
+    } finally {
+      try {
+        await this.stop();
+      } finally {
+        await this.info.attach("electron-diagnostics", {
+          body: this.logs.join("\n"),
+          contentType: "text/plain",
+        });
+        if (!(installedArtifact && process.env.EPOCANVAS_ACCEPTANCE_DATA_ROOT)) {
+          fs.rmSync(this.root, { recursive: true, force: true, maxRetries: 5 });
+        }
+      }
+    }
+  }
+
+  async configureKey(key = testKey): Promise<void> {
+    await this.page.getByRole("button", { name: "Settings", exact: true }).click();
+    await this.page.getByLabel("OpenAI API key", { exact: true }).fill(key);
+    await this.page.getByLabel("OpenAI key storage", { exact: true }).selectOption("persistent");
+    await this.page
+      .getByRole("button", { name: /^(Save|Replace)$/, exact: true })
+      .first()
+      .click();
+    const confirmation = this.page.getByRole("button", { name: "Replace key", exact: true });
+    if (await confirmation.count()) await confirmation.click();
+    await expect(
+      this.page.getByText(`Configured · ${key.slice(0, 4)}...${key.slice(-4)}`, { exact: true }),
+    ).toBeVisible();
+    await expect(this.page.getByLabel("OpenAI API key", { exact: true })).toHaveValue("");
+  }
+
+  async setNativeBuildDecision(response: number): Promise<void> {
+    await this.app.evaluate(({ dialog }, result) => {
+      dialog.showMessageBox = async () => ({ response: result, checkboxChecked: false });
+    }, response);
+  }
+}
+
+export const test = base.extend<{ desktop: DesktopSession }>({
+  // Playwright inspects the destructured fixture parameter even when no built-in fixture is needed.
+  // eslint-disable-next-line no-empty-pattern
+  desktop: async ({}, use, info) => {
+    const desktop = new DesktopSession(info);
+    try {
+      await use(desktop);
+    } finally {
+      await desktop.finish();
+    }
+  },
+});
+export { expect };

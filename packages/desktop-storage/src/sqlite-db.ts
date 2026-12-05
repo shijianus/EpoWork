@@ -20,6 +20,14 @@ export function openDesktopSqlite(
 } {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const sqlite = new DatabaseSync(dbPath);
+  const integrity = sqlite.prepare("PRAGMA quick_check").get() as Record<string, unknown>;
+  if (Object.values(integrity)[0] !== "ok") {
+    sqlite.close();
+    throw new Error(
+      "The local database integrity check failed. The database was preserved; restore a verified backup into a new data directory.",
+    );
+  }
+  sqlite.exec("PRAGMA busy_timeout = 5000;");
   sqlite.exec("PRAGMA journal_mode = WAL;");
   sqlite.exec("PRAGMA foreign_keys = ON;");
 
@@ -42,10 +50,18 @@ export function openDesktopSqlite(
     if (applied) continue;
 
     const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
-    sqlite.exec(sql);
-    sqlite
-      .prepare("INSERT INTO _local_migrations (name, applied_at) VALUES (?, ?)")
-      .run(file, new Date().toISOString());
+    sqlite.exec("BEGIN IMMEDIATE;");
+    try {
+      sqlite.exec(sql);
+      sqlite
+        .prepare("INSERT INTO _local_migrations (name, applied_at) VALUES (?, ?)")
+        .run(file, new Date().toISOString());
+      sqlite.exec("COMMIT;");
+    } catch (error) {
+      sqlite.exec("ROLLBACK;");
+      sqlite.close();
+      throw error;
+    }
   }
 
   // Ensure default local desktop profile exists for foreign-key consistency
@@ -70,27 +86,56 @@ export function openDesktopSqlite(
       );
   }
 
-  const makeStmt = (sql: string, params: unknown[] = []): D1PreparedStatementLike => ({
-    bind: (...values: unknown[]) => makeStmt(sql, values),
-    first: async <T>(colName?: string): Promise<T | null> => {
-      const row = sqlite.prepare(sql).get(...(params as never[])) as
-        Record<string, unknown> | undefined;
-      if (!row) return null;
-      if (colName) return (row[colName] as T) ?? null;
-      return row as T;
-    },
-    all: async <T>() => {
-      const rows = sqlite.prepare(sql).all(...(params as never[])) as T[];
-      return { results: rows };
-    },
-    run: async () => {
-      const info = sqlite.prepare(sql).run(...(params as never[]));
-      return { success: true, meta: { changes: Number(info.changes) } };
-    },
-  });
+  const statementInputs = new WeakMap<
+    D1PreparedStatementLike,
+    { sql: string; params: unknown[] }
+  >();
+  const makeStmt = (sql: string, params: unknown[] = []): D1PreparedStatementLike => {
+    const statement: D1PreparedStatementLike = {
+      bind: (...values: unknown[]) => makeStmt(sql, values),
+      first: async <T>(colName?: string): Promise<T | null> => {
+        const row = sqlite.prepare(sql).get(...(params as never[])) as
+          Record<string, unknown> | undefined;
+        if (!row) return null;
+        if (colName) return (row[colName] as T) ?? null;
+        return row as T;
+      },
+      all: async <T>() => {
+        const rows = sqlite.prepare(sql).all(...(params as never[])) as T[];
+        return { results: rows };
+      },
+      run: async () => {
+        const info = sqlite.prepare(sql).run(...(params as never[]));
+        return { success: true, meta: { changes: Number(info.changes) } };
+      },
+    };
+    statementInputs.set(statement, { sql, params });
+    return statement;
+  };
 
   return {
-    db: { prepare: (q: string) => makeStmt(q) },
+    db: {
+      prepare: (q: string) => makeStmt(q),
+      batch: async (statements) => {
+        const inputs = statements.map((statement) => {
+          const input = statementInputs.get(statement);
+          if (!input) throw new Error("Statement belongs to a different database adapter.");
+          return input;
+        });
+        sqlite.exec("BEGIN IMMEDIATE;");
+        try {
+          const results = inputs.map(({ sql, params }) => {
+            const result = sqlite.prepare(sql).run(...(params as never[]));
+            return { success: true, meta: { changes: Number(result.changes) } };
+          });
+          sqlite.exec("COMMIT;");
+          return results;
+        } catch (error) {
+          sqlite.exec("ROLLBACK;");
+          throw error;
+        }
+      },
+    },
     raw: sqlite,
     close: () => sqlite.close(),
   };

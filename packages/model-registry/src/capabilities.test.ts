@@ -2,26 +2,89 @@ import { describe, expect, it } from "vitest";
 import { UnsupportedCapabilityError } from "@ai-workspace/contracts";
 import {
   assertModelCapability,
+  DEFAULT_MODELS,
   getCapabilitiesForModel,
   getModelById,
   listModels,
 } from "./index.js";
 
-describe("model-registry and capability matrix", () => {
-  it("lists verified models across openai, anthropic, and google", () => {
-    expect(listModels("openai").length).toBeGreaterThanOrEqual(4);
-    expect(listModels("anthropic").length).toBeGreaterThanOrEqual(4);
-    expect(listModels("google").length).toBeGreaterThanOrEqual(4);
+describe("documented selectable model catalog", () => {
+  it("lists unique, sourced models across all three providers without claiming live entitlement", () => {
+    for (const provider of ["openai", "anthropic", "google"] as const) {
+      expect(listModels(provider).length).toBeGreaterThanOrEqual(4);
+      expect(getModelById(DEFAULT_MODELS[provider])?.providerId).toBe(provider);
+    }
+    const models = listModels();
+    expect(new Set(models.map((model) => model.id)).size).toBe(models.length);
+    for (const model of models) {
+      expect(model.verification.status).toBe("official-docs");
+      expect(model.verification.checkedOn).toBe("2026-12-06");
+      expect(model.verification.sources.length).toBeGreaterThan(0);
+      for (const source of model.verification.sources) {
+        expect(["developers.openai.com", "platform.claude.com", "aistudio.google.com"]).toContain(
+          new URL(source).hostname,
+        );
+      }
+      expect(model.capabilities.reasoningControl).toBe(model.reasoningEfforts.length > 0);
+    }
   });
 
-  it("reflects Anthropic Claude 5 temperature constraint accurately", () => {
-    const claude = getModelById("claude-sonnet-5-5");
-    expect(claude?.supportsTemperature).toBe(false);
-    expect(claude?.capabilities.reasoningControl).toBe(true);
+  it("excludes deprecated Argon and never advertises unknown models as capable", () => {
+    expect(listModels().some((model) => model.id === "gemini-4-argon")).toBe(false);
+    expect(getModelById("unverified-invented-model")).toBeUndefined();
+    expect(getCapabilitiesForModel("unverified-invented-model")).toEqual({
+      streaming: false,
+      toolCalling: false,
+      structuredOutput: false,
+      imageInput: false,
+      imageGeneration: false,
+      fileInput: false,
+      reasoningControl: false,
+      contextWindow: 0,
+    });
+    expect(() => assertModelCapability("unverified-invented-model", "toolCalling")).toThrow(
+      UnsupportedCapabilityError,
+    );
   });
 
-  it("rejects unsupported capabilities explicitly", () => {
+  it("reflects current Claude effort and sampling constraints including Haiku", () => {
+    for (const model of listModels("anthropic")) {
+      expect(model.supportsTemperature).toBe(false);
+      expect(model.reasoningEfforts).toEqual(["low", "medium", "high"]);
+      expect(model.maxOutputTokens).toBe(128_000);
+      expect(model.capabilities.contextWindow).toBe(1_000_000);
+    }
+  });
+
+  it("uses documented numeric context and synchronous output limits", () => {
+    expect(getModelById("gpt-6.1-sol")).toMatchObject({
+      maxOutputTokens: 128_000,
+      capabilities: { contextWindow: 1_050_000 },
+    });
+    expect(getModelById("gpt-4o-mini")).toMatchObject({
+      maxOutputTokens: 16_384,
+      capabilities: { contextWindow: 128_000 },
+    });
+    for (const model of listModels("google")) {
+      expect(model.capabilities.contextWindow).toBe(1_048_576);
+      expect(model.maxOutputTokens).toBe(65_536);
+    }
+  });
+
+  it("does not expose reasoning parameters that the installed adapter cannot safely map", () => {
+    for (const id of ["gpt-6.1-terra", "gpt-6-luna", "gpt-4o-mini", "gemini-3.5-flash-lite"]) {
+      expect(getModelById(id)?.reasoningEfforts).toEqual([]);
+      expect(() => assertModelCapability(id, "reasoningControl")).toThrow(
+        UnsupportedCapabilityError,
+      );
+    }
+  });
+
+  it("rejects unsupported file generation/input capabilities explicitly", () => {
     expect(() => assertModelCapability("gpt-6-luna", "fileInput")).toThrow(
+      UnsupportedCapabilityError,
+    );
+    expect(() => assertModelCapability("gemini-4-hydrogen", "imageGeneration")).toThrow(
       UnsupportedCapabilityError,
     );
     expect(getCapabilitiesForModel("gpt-6.1-sol").toolCalling).toBe(true);

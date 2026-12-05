@@ -80,6 +80,16 @@ Core unified events:
 - Native Vercel AI SDK providers (`@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`) + official provider SDKs where specialized features (e.g. image generation, live `/models` discovery, managed agent APIs) require native endpoints.
 - Never forced through third-party OpenAI-compatible reverse proxies.
 
-## 8. Optional VPS Extension (P10)
+## 8. Desktop Stage 1 implementation
+
+The renderer calls named preload methods. Main validates the owning top frame and document URL for every invocation, owns the credential vault/SQLite and resolves registered project roots. Projects file/Git/command operations and NativeAgentLoop tools run through the executor child. Renderer input never supplies arbitrary worker messages or a provider key read API.
+
+Work defaults to `controlled`: registered read tools plus individually approved writes, without Shell. `trusted_project` requires native user confirmation and does not imply OS containment; each agent command still pauses for approval. User-initiated Projects commands require an exact native command confirmation. Both paths use the same executor path, environment and process cleanup mechanisms.
+
+Main serializes incoming events before persistence. Run transitions and event conflicts are checked; cancellation requests enter `cancelling` before a confirmed terminal response. Unexpected executor/app shutdown is recorded as `interrupted` for manual review. This provides persisted task history, not automatic continuation of prior side effects.
+
+Chat has a separate bounded streaming lifecycle, latest-context history, stop/edit/regenerate and recorded usage. Chat exposes no OS Shell. Chat/Work handoff stores real conversation context and task events without an extra model request. Desktop attachments, web search, full checkpoint resume, OS command containment and UI data backup/restore are not claimed as delivered capabilities.
+
+## 9. Optional VPS Extension (P10)
 
 If Cloudflare Sandbox hits resource/runtime limits, `VpsSandboxProvider` implements the exact same `SandboxProvider` interface over signed private Worker-to-VPS APIs, syncing workspace state via R2 with non-privileged container isolation (zero Docker socket exposure).

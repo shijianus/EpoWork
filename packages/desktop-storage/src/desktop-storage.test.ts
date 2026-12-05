@@ -11,9 +11,9 @@ import {
   DesktopRunRepository,
   LOCAL_DESKTOP_USER_ID,
   LocalFileBlobStore,
-  createLocalAesFallbackAdapter,
   openDesktopSqlite,
 } from "./index.js";
+import { createTestCipher } from "./test-cipher.js";
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -86,7 +86,7 @@ describe("desktop-storage SQLite repositories and encrypted credential vault", (
   it("encrypts provider API keys without writing plaintext to vault file", async () => {
     const dir = makeTempDir("epocanvas-vault-");
     const vaultPath = path.join(dir, "vault.json");
-    const vault = new DesktopCredentialVault(vaultPath, createLocalAesFallbackAdapter("test-seed"));
+    const vault = new DesktopCredentialVault(vaultPath, createTestCipher());
 
     await vault.setKey("openai", "sk-proj-secret-desktop-1234");
     const rawFile = fs.readFileSync(vaultPath, "utf8");
@@ -94,7 +94,7 @@ describe("desktop-storage SQLite repositories and encrypted credential vault", (
     expect(await vault.getKey("openai")).toBe("sk-proj-secret-desktop-1234");
     expect(vault.listHints()[0]?.keyHint).toBe("sk-p...1234");
 
-    expect(vault.deleteKey("openai")).toBe(true);
+    expect(await vault.deleteKey("openai")).toBe(true);
     expect(await vault.getKey("openai")).toBeNull();
   });
 

@@ -1,94 +1,182 @@
-import { ToastProvider } from "@ai-workspace/ui";
+import { Button, ToastProvider } from "@ai-workspace/ui";
 import { Briefcase, FolderGit2, Layers, MessageSquare, Moon, Settings, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { ErrorNotice, type Theme, type WorkHandoff } from "./components/DesktopUI.js";
 import { ChatView } from "./views/ChatView.js";
 import { ProjectsView } from "./views/ProjectsView.js";
 import { SettingsView } from "./views/SettingsView.js";
 import { WorkView } from "./views/WorkView.js";
 
 type TabId = "chat" | "work" | "projects" | "settings";
-
 const TABS: Array<{ id: TabId; label: string; Icon: typeof MessageSquare }> = [
   { id: "chat", label: "Chat", Icon: MessageSquare },
   { id: "work", label: "Work", Icon: Briefcase },
   { id: "projects", label: "Projects", Icon: FolderGit2 },
   { id: "settings", label: "Settings", Icon: Settings },
 ];
-
-export function App() {
+class DesktopErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override componentDidCatch(_error: Error, _info: ErrorInfo) {
+    /* Do not log potentially sensitive model or credential state. */
+  }
+  override render() {
+    if (this.state.failed)
+      return (
+        <div
+          role="alert"
+          className="flex h-screen flex-col items-center justify-center gap-4 bg-[var(--bg)] p-8 text-center text-[var(--fg)]"
+        >
+          <h1 className="text-lg font-semibold">The desktop interface could not continue</h1>
+          <p className="max-w-md text-sm">
+            Reloading may discard unsaved editor changes. Local history remains on disk. An active
+            task may still be running; review Work history after reloading.
+          </p>
+          <Button onClick={() => window.location.reload()}>Reload app</Button>
+        </div>
+      );
+    return this.props.children;
+  }
+}
+function initialTheme(): Theme {
+  try {
+    const value = localStorage.getItem("epocanvas.desktop.theme");
+    if (value === "dark" || value === "light" || value === "system") return value;
+  } catch {
+    /* Theme remains usable for the current app session. */
+  }
+  return "system";
+}
+function DesktopShell() {
   const [tab, setTab] = useState<TabId>("chat");
-  const [dark, setDark] = useState(true);
-  const [workProjectId, setWorkProjectId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [dark, setDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<WorkHandoff | null>(null);
+  const [chatConversationId, setChatConversationId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-  }, [dark]);
-
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const next = theme === "system" ? media.matches : theme === "dark";
+      setDark(next);
+      document.documentElement.classList.toggle("dark", next);
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [theme]);
+  const changeTheme = (value: Theme) => {
+    setTheme(value);
+    try {
+      localStorage.setItem("epocanvas.desktop.theme", value);
+      setThemeError(null);
+    } catch {
+      setThemeError(
+        "Theme changed for this session, but this device could not save the preference.",
+      );
+    }
+  };
+  if (!window.epocanvas)
+    return (
+      <div role="alert" className="p-8 text-sm">
+        The secure desktop bridge is unavailable. Open the Electron desktop app; this UI cannot
+        access local projects in a standalone browser.
+      </div>
+    );
   return (
-    <ToastProvider>
-      <div className="flex h-screen bg-[var(--bg)] text-[var(--fg)]">
-        <aside className="flex w-52 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
-          <div className="flex h-13 items-center justify-between border-b border-[var(--border)] px-3">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-fg)]">
-                <Layers className="h-4 w-4" />
-              </div>
-              <span className="text-sm font-semibold">EpoCanvas</span>
+    <div className="flex h-screen bg-[var(--bg)] text-[var(--fg)]">
+      <aside className="flex w-44 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] xl:w-52">
+        <div className="flex h-13 items-center justify-between border-b border-[var(--border)] px-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-fg)]">
+              <Layers className="h-4 w-4" />
             </div>
+            <span className="text-sm font-semibold">EpoCanvas</span>
+          </div>
+          <button
+            type="button"
+            aria-label={`Switch to ${dark ? "light" : "dark"} theme`}
+            className="icon-button"
+            onClick={() => changeTheme(dark ? "light" : "dark")}
+          >
+            {dark ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+        </div>
+        <nav aria-label="Desktop navigation" className="flex-1 space-y-1 p-2">
+          {TABS.map(({ id, label, Icon }) => (
             <button
+              key={id}
               type="button"
-              aria-label="Toggle theme"
-              onClick={() => setDark((d) => !d)}
-              className="rounded-md p-1.5 text-[var(--fg-muted)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              aria-current={tab === id ? "page" : undefined}
+              onClick={() => setTab(id)}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${tab === id ? "bg-[var(--accent)]/12 text-[var(--accent)]" : "text-[var(--fg-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"}`}
             >
-              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              <Icon size={16} />
+              <span>{label}</span>
             </button>
-          </div>
-
-          <nav aria-label="Desktop navigation" className="flex-1 space-y-1 p-2">
-            {TABS.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
-                  tab === id
-                    ? "bg-[var(--accent)]/12 text-[var(--accent)]"
-                    : "text-[var(--fg-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </nav>
-
-          <div className="border-t border-[var(--border)] p-3 text-[11px] text-[var(--fg-subtle)]">
-            Local-first Desktop Mode
-          </div>
-        </aside>
-
-        <main className="min-w-0 flex-1 overflow-hidden">
-          {tab === "chat" && (
-            <ChatView key={refreshTick} onOpenSettings={() => setTab("settings")} />
-          )}
-          {tab === "work" && <WorkView initialProjectId={workProjectId} />}
-          {tab === "projects" && (
-            <ProjectsView
-              onOpenInWork={(pid) => {
-                setWorkProjectId(pid);
+          ))}
+        </nav>
+        <div className="border-t border-[var(--border)] p-3 text-[11px] text-[var(--fg-subtle)]">
+          Local-first Desktop Mode
+        </div>
+      </aside>
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <ErrorNotice message={themeError} />
+        <div className="min-h-0 flex-1">
+          <div className={tab === "chat" ? "h-full" : "hidden"}>
+            <ChatView
+              active={tab === "chat"}
+              refreshTick={refreshTick}
+              initialConversationId={chatConversationId}
+              onOpenSettings={() => setTab("settings")}
+              onOpenWork={(conversationId) => {
+                setHandoff({ nonce: Date.now(), conversationId });
                 setTab("work");
               }}
             />
-          )}
-          {tab === "settings" && (
-            <div className="h-full overflow-y-auto p-6">
-              <SettingsView onUpdated={() => setRefreshTick((t) => t + 1)} />
-            </div>
-          )}
-        </main>
-      </div>
-    </ToastProvider>
+          </div>
+          <div className={tab === "work" ? "h-full" : "hidden"}>
+            <WorkView
+              active={tab === "work"}
+              refreshTick={refreshTick}
+              handoff={handoff}
+              onOpenChat={(conversationId) => {
+                setChatConversationId(conversationId);
+                setRefreshTick((previous) => previous + 1);
+                setTab("chat");
+              }}
+            />
+          </div>
+          <div className={tab === "projects" ? "h-full" : "hidden"}>
+            <ProjectsView
+              active={tab === "projects"}
+              onOpenInWork={(projectId) => {
+                setHandoff({ nonce: Date.now(), projectId });
+                setTab("work");
+              }}
+            />
+          </div>
+          <div className={tab === "settings" ? "h-full" : "hidden"}>
+            <SettingsView
+              theme={theme}
+              onThemeChange={changeTheme}
+              onUpdated={() => setRefreshTick((previous) => previous + 1)}
+            />
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+export function App() {
+  return (
+    <DesktopErrorBoundary>
+      <ToastProvider>
+        <DesktopShell />
+      </ToastProvider>
+    </DesktopErrorBoundary>
   );
 }

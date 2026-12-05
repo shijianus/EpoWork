@@ -34,8 +34,9 @@ React/Vite 前端通过 Hono Worker API 访问认证、聊天、文件、设置�
 ### 执行与数据
 
 - **文件边界。** 文件工具在选定的项目根目录内解析目标路径，检查目录穿越和链接越界。这类边界针对文件工具。交给系统命令的脚本仍以应用账号的权限运行。
-- **工具审批。** Work 通过执行策略判断是否允许操作或请求审批。审批适用于删除、提交或命令执行等动作，具体取决于动作类别和运行设置。桌面 Work 当前支持取消任务，运行中断后尚不能恢复执行。
-- **凭证与数据。** 桌面密钥优先使用 Electron safeStorage，Windows 上通过系统保护机制保存。网页端在 Worker 侧加密用户 API Key，以用户身份约束数据访问。
+- **工具审批。** Work 默认使用不开放 Shell 的受控文件工具，普通写入也须逐次审批。受信任项目执行模式须经本机授权，代理命令仍须审批。取消经过清理中间态；异常退出标为 interrupted，保留历史供审查，不自动重放副作用，也不宣称完整断点续跑。
+- **凭证与数据。** 持久化桌面密钥须使用异步系统 safeStorage；不可用时拒绝落盘，用户可显式选择仅本次会话有效的内存密钥。旧 AES fallback 条目须重新授权，损坏文件不会自动删除。Windows 系统保护不能防御同一用户权限下所有恶意进程。网页端加密机制及用户隔离仍保留。
+- **数据维护。** 提供 SQLite 备份及校验后恢复到新目录的维护工具，保留原数据，凭证须重新授权；不把数据库备份等同于本地项目源码备份。
 - **服务依赖。** 本地项目编辑不依赖 Cloudflare。模型请求需要网络、有效密钥与服务商访问权限。
 
 [架构说明](../ARCHITECTURE.md) · [架构决策](../DECISIONS.md) · [安全说明](../SECURITY.md)
@@ -75,7 +76,7 @@ pnpm --filter @ai-workspace/desktop exec electron .
 
 ### 工程验证
 
-GitHub Actions 的 Ubuntu 与 Windows 任务均已通过。Ubuntu 完成类型检查、ESLint、Prettier、测试和构建。Windows 通过测试与 Electron 端到端检查，并上传了 NSIS 安装包。本地 D1 迁移成功。默认测试通过 34 项，按配置跳过 3 项真实模型检查。 [通过的运行记录](https://github.com/shijianus/EpoWork/actions/runs/47531851515) · [Windows 安装包产物](https://github.com/shijianus/EpoWork/actions/runs/47531851515/artifacts/15938146638)
+初始 SHA 的 GitHub Actions 在 Ubuntu 与 Windows 均成功，这是本轮修改前的远端证据。本轮在独立本地分支实际完成开发，尚未推送或运行新远端 CI；本机默认回归已通过 205 项，3 项真实模型测试明确门控跳过；真实 Electron 源码窗口验收 18 项通过，零重试且启用 sandbox。本地 D1 迁移及全仓检查已重新执行。安装产物与 live 验收另设门槛。详见[本轮验收记录](desktop-product-acceptance.md)。历史 Actions： [通过的运行记录](https://github.com/shijianus/EpoWork/actions/runs/47531851515) · [Windows 安装包产物](https://github.com/shijianus/EpoWork/actions/runs/47531851515/artifacts/15938146638)
 
 ### 当前交付边界
 

@@ -30,8 +30,8 @@ The web routes for Work, Projects, Studio, Plugins, and Automations currently sh
 - **One workspace for chat and project work.** Switch between Chat, Work, Projects, and Settings in the desktop app.
 - **Provider adapters.** OpenAI, Anthropic, and Google Gemini are represented through a shared provider interface and model capability registry.
 - **Local project access.** Project files, Git status/diff, and approved commands are handled by a separate local executor process.
-- **Approval controls.** Higher-impact agent actions can pause for user approval according to the execution policy.
-- **Local persistence.** Desktop conversations and project metadata use SQLite; provider credentials are stored through Electron safe storage where available.
+- **Approval controls.** Agent writes require one-time approval. The default controlled mode exposes file tools without Shell; trusted project commands require explicit authorization and retain approval checks.
+- **Local persistence.** Conversations, project metadata and task events use SQLite. Provider credentials require system safeStorage for persistence, or an explicitly selected session-only memory mode. Old software-encrypted credentials require reauthorization.
 - **Optional Cloudflare web stack.** The web app uses React, Vite, Hono, Workers, D1, and R2 bindings.
 
 ## Architecture
@@ -132,7 +132,8 @@ Build with `pnpm build:desktop` before running `pnpm test:e2e` locally. A succes
 
 - Never commit .env, .dev.vars, API keys, Cloudflare credentials, or generated user data.
 - Configure model keys in the application settings; do not put secrets in frontend source or build-time public variables.
-- The desktop executor confines file operations to the selected project and applies execution policy to agent tools.
+- Controlled file tools enforce project boundaries, protected-file checks and write approvals. Trusted project scripts run with your account permissions and can access resources outside that project; they are not contained in an OS sandbox.
+- Cancelling tasks wait for execution cleanup. Interrupted tasks retain their history for review and are not automatically re-executed.
 - Review the approval prompt before allowing an agent action with side effects.
 - Read [SECURITY.md](SECURITY.md) before reporting or investigating a security issue.
 - Cloudflare remote deployment and paid infrastructure setup require separate operator approval.
@@ -149,6 +150,7 @@ Build with `pnpm build:desktop` before running `pnpm test:e2e` locally. A succes
 - [Security policy](SECURITY.md)
 - [Contribution guide](CONTRIBUTING.md)
 - [Recorded verification results](TEST_REPORT.md)
+- [Desktop Stage 1 acceptance and remaining gates](docs/desktop-product-acceptance.md)
 - [GitHub About metadata reference](.github/repository-about.md)
 
 ## Contributing

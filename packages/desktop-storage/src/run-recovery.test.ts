@@ -1,0 +1,178 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ConversationRepository, MessageRepository } from "@ai-workspace/chat-core";
+import type { AgentEvent } from "@ai-workspace/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { DesktopRunRepository } from "./desktop-repos.js";
+import { LOCAL_DESKTOP_USER_ID, openDesktopSqlite } from "./sqlite-db.js";
+
+const migrations = fileURLToPath(new URL("../../../infra/migrations", import.meta.url));
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "epocanvas-recovery-"));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const database = openDesktopSqlite(path.join(root, "data.sqlite"), migrations);
+  cleanups.push(database.close);
+  return { root, ...database, runs: new DesktopRunRepository(database.db) };
+}
+const runInput = {
+  projectId: "project-test",
+  harnessId: "native-local",
+  modelId: "gpt-6.1-sol",
+  prompt: "Test task",
+};
+
+describe("desktop run integrity and recovery", () => {
+  it("guards legal transitions and prevents a late completed result from changing cancellation", async () => {
+    const { runs } = fixture();
+    const run = await runs.create(runInput);
+    expect(run.status).toBe("queued");
+    await expect(runs.updateStatus(run.id, { status: "completed" })).rejects.toThrow(
+      "Invalid run transition",
+    );
+    await runs.updateStatus(run.id, { status: "starting" });
+    await runs.updateStatus(run.id, { status: "running" });
+    await runs.updateStatus(run.id, { status: "cancelling" });
+    await expect(runs.updateStatus(run.id, { status: "completed" })).rejects.toThrow(
+      "Invalid run transition",
+    );
+    await runs.updateStatus(run.id, { status: "cancelled" });
+    const ended = (await runs.findById(run.id))!.ended_at;
+    await runs.updateStatus(run.id, { status: "completed" });
+    expect((await runs.findById(run.id))?.status).toBe("cancelled");
+    expect((await runs.findById(run.id))?.ended_at).toBe(ended);
+  });
+
+  it("deduplicates identical events, rejects conflicts and gaps, and serializes host sequences", async () => {
+    const { runs } = fixture();
+    const run = await runs.create(runInput);
+    const event: AgentEvent = {
+      id: "evt-start",
+      runId: run.id,
+      seq: 1,
+      timestamp: new Date().toISOString(),
+      type: "run.started",
+      payload: {},
+    };
+    expect(await runs.appendEvent(event)).toEqual({ inserted: true, seq: 1 });
+    expect(await runs.appendEvent(event)).toEqual({ inserted: false, seq: 1 });
+    await expect(runs.appendEvent({ ...event, id: "different" })).rejects.toThrow("Conflicting");
+    await expect(runs.appendEvent({ ...event, id: "gap", seq: 4 })).rejects.toThrow("contiguous");
+    await Promise.all(
+      Array.from({ length: 100 }, (_, index) =>
+        runs.appendEventForRun(run.id, { type: "run.progress", payload: { index } }),
+      ),
+    );
+    const events = await runs.listEvents(run.id);
+    expect(events.map((item) => item.seq)).toEqual(
+      Array.from({ length: 101 }, (_, index) => index + 1),
+    );
+  });
+
+  it("recovers unfinished runs once without replaying side effects or changing terminal history", async () => {
+    const { runs } = fixture();
+    const running = await runs.create(runInput);
+    await runs.updateStatus(running.id, { status: "running" });
+    const complete = await runs.create(runInput);
+    await runs.updateStatus(complete.id, { status: "running" });
+    await runs.updateStatus(complete.id, { status: "completed" });
+    expect(await runs.recoverInterruptedRuns()).toEqual([
+      { runId: running.id, status: "interrupted" },
+    ]);
+    expect((await runs.findById(complete.id))?.status).toBe("completed");
+    expect((await runs.listEvents(running.id))[0]?.payload).toMatchObject({
+      interrupted: true,
+      recoveredAfterRestart: true,
+    });
+    expect(await runs.recoverInterruptedRuns()).toEqual([]);
+    expect(await runs.listEvents(running.id)).toHaveLength(1);
+  });
+});
+
+describe("desktop SQLite and conversation integrity", () => {
+  it("rolls back a failed migration and leaves preexisting Alpha data intact", () => {
+    const { root, raw } = fixture();
+    raw.exec(
+      "CREATE TABLE alpha_preserved (value TEXT); INSERT INTO alpha_preserved VALUES ('keep');",
+    );
+    const migrationDir = path.join(root, "migrations");
+    fs.mkdirSync(migrationDir);
+    fs.writeFileSync(
+      path.join(migrationDir, "9999_failure.sql"),
+      "CREATE TABLE partial_table (id TEXT); INVALID SQL;",
+    );
+    expect(() => openDesktopSqlite(path.join(root, "data.sqlite"), migrationDir)).toThrow();
+    expect(raw.prepare("SELECT value FROM alpha_preserved").get()).toMatchObject({ value: "keep" });
+    expect(
+      raw.prepare("SELECT name FROM sqlite_master WHERE name = 'partial_table'").get(),
+    ).toBeUndefined();
+    expect(
+      raw.prepare("SELECT * FROM _local_migrations WHERE name = '9999_failure.sql'").get(),
+    ).toBeUndefined();
+  });
+
+  it("rolls back the user edit when downstream truncation fails", async () => {
+    const { db, raw } = fixture();
+    const conversations = new ConversationRepository(db);
+    const messages = new MessageRepository(db);
+    const conv = await conversations.create({
+      userId: LOCAL_DESKTOP_USER_ID,
+      title: "Atomic edit",
+      providerId: "openai",
+      modelId: "gpt-6.1-sol",
+    });
+    const user = await messages.append({
+      userId: LOCAL_DESKTOP_USER_ID,
+      conversationId: conv.id,
+      role: "user",
+      content: { text: "original" },
+    });
+    await messages.append({
+      userId: LOCAL_DESKTOP_USER_ID,
+      conversationId: conv.id,
+      role: "assistant",
+      content: { text: "keep reply" },
+    });
+    raw.exec(
+      "CREATE TRIGGER fail_message_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'injected disk operation failure'); END;",
+    );
+    await expect(
+      messages.editUserMessageAndTruncateAfter(LOCAL_DESKTOP_USER_ID, conv.id, user.id, "edited"),
+    ).rejects.toThrow("injected");
+    const history = await messages.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
+    expect(history).toHaveLength(2);
+    expect(JSON.parse(history[0]!.content_json).text).toBe("original");
+  });
+
+  it("uses recent messages for long conversations and truncates regeneration past the most recent user", async () => {
+    const { db } = fixture();
+    const conversations = new ConversationRepository(db);
+    const messages = new MessageRepository(db);
+    const conv = await conversations.create({
+      userId: LOCAL_DESKTOP_USER_ID,
+      title: "Long conversation",
+      providerId: "openai",
+      modelId: "gpt-6.1-sol",
+    });
+    for (let index = 0; index < 120; index += 1)
+      await messages.append({
+        userId: LOCAL_DESKTOP_USER_ID,
+        conversationId: conv.id,
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: { text: `message ${index}` },
+      });
+    const history = await messages.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
+    expect(history).toHaveLength(100);
+    expect(history[0]?.seq).toBe(21);
+    expect(history.at(-1)?.seq).toBe(120);
+    await messages.removeTrailingAssistantMessages(LOCAL_DESKTOP_USER_ID, conv.id);
+    const regenerated = await messages.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
+    expect(regenerated.at(-1)?.role).toBe("user");
+    expect(regenerated.at(-1)?.seq).toBe(119);
+  });
+});

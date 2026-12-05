@@ -149,11 +149,11 @@ export class MessageRepository {
       .prepare(
         `SELECT * FROM messages
          WHERE conversation_id = ? AND user_id = ?
-         ORDER BY seq ASC LIMIT ?`,
+         ORDER BY seq DESC LIMIT ?`,
       )
       .bind(conversationId, userId, FREE_TIER_BUDGETS.MAX_LIST_LIMIT)
       .all<MessageRow>();
-    return res.results;
+    return res.results.reverse();
   }
 
   async getNextSeq(userId: string, conversationId: string): Promise<number> {
@@ -247,29 +247,32 @@ export class MessageRepository {
     const parsed = JSON.parse(target.content_json) as StoredMessageContent;
     const updatedContent: StoredMessageContent = { ...parsed, text: newText };
 
-    await this.db
-      .prepare("UPDATE messages SET content_json = ? WHERE id = ? AND user_id = ?")
-      .bind(JSON.stringify(updatedContent), messageId, userId)
-      .run();
-
-    await this.db
-      .prepare("DELETE FROM messages WHERE conversation_id = ? AND user_id = ? AND seq > ?")
-      .bind(conversationId, userId, target.seq)
-      .run();
+    if (!this.db.batch)
+      throw new AppError(
+        "INTERNAL_ERROR",
+        "Atomic message editing is unavailable in this storage adapter",
+        500,
+      );
+    await this.db.batch([
+      this.db
+        .prepare("UPDATE messages SET content_json = ? WHERE id = ? AND user_id = ?")
+        .bind(JSON.stringify(updatedContent), messageId, userId),
+      this.db
+        .prepare("DELETE FROM messages WHERE conversation_id = ? AND user_id = ? AND seq > ?")
+        .bind(conversationId, userId, target.seq),
+    ]);
 
     return { ...target, content_json: JSON.stringify(updatedContent) };
   }
 
   async removeTrailingAssistantMessages(userId: string, conversationId: string): Promise<void> {
-    const rows = await this.listByConversation(userId, conversationId);
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const row = rows[i];
-      if (!row || row.role === "user") break;
-      await this.db
-        .prepare("DELETE FROM messages WHERE id = ? AND user_id = ?")
-        .bind(row.id, userId)
-        .run();
-    }
+    await this.db
+      .prepare(
+        `DELETE FROM messages WHERE conversation_id = ? AND user_id = ? AND seq >
+      COALESCE((SELECT MAX(seq) FROM messages WHERE conversation_id = ? AND user_id = ? AND role = 'user'), 0)`,
+      )
+      .bind(conversationId, userId, conversationId, userId)
+      .run();
   }
 }
 

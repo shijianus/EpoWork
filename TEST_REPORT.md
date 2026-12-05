@@ -1,6 +1,57 @@
 # Test & Verification Report
 
-Last updated: 2026-12-05 (Asia/Taipei)
+Last updated: 2026-12-06 (Asia/Taipei)
+
+## Desktop Stage 1 source acceptance (2026-12-06)
+
+Overall **IN_PROGRESS; RC release BLOCKED**. No live model requests were made. Installed-product acceptance is separate from these source results.
+
+| Command/check after implementation                                                                               | Exit | Observed result                                                                             |
+| ---------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------- |
+| `pnpm test`                                                                                                      | 0    | **205 passed / 3 live skipped**, 19 files passed / 1 live-gated file skipped                |
+| `pnpm test:e2e`                                                                                                  | 0    | **18 passed**, 1 worker, retries 0, Chromium sandbox enabled; real Windows Electron windows |
+| `pnpm typecheck`                                                                                                 | 0    | All workspace packages/apps passed                                                          |
+| `pnpm lint`                                                                                                      | 0    | Source and scripts passed; generated Playwright bundles excluded as generated artifacts     |
+| `pnpm format:check`                                                                                              | 0    | All matched files passed at this checkpoint                                                 |
+| `pnpm build`, `pnpm build:desktop`                                                                               | 0    | Web and Desktop built; existing large renderer chunk warning remains                        |
+| `pnpm db:migrate:local`                                                                                          | 0    | Local D1 migrations up to date; no remote operation                                         |
+| `pnpm exec vitest run packages/desktop-storage tests/integration/desktop-data-backup.test.ts`                    | 0    | 17 passed: vault7, storage3, run/DB recovery6, actual SQLite backup/restore1                |
+| Provider protocol/regression suite, all live flags 0                                                             | 0    | 111 passed / 3 live skipped; protocol101 = 93 HTTP + 8 authorization/budget checks          |
+| `pnpm exec vitest run tests/integration/desktop-executor-ipc.test.ts packages/agent-core/src/agent-core.test.ts` | 0    | 42 passed; IPC bundles the real Electron executor entry                                     |
+| `git diff --check`                                                                                               | 0    | No whitespace errors; CHECKLIST.log CRLF-to-LF warning observed                             |
+| Windows PowerShell UTF-8/BOM parser                                                                              | 0    | Acceptance script parses; no installation performed                                         |
+
+Actual scenarios cover system credential persistence/rotation/delete/restart, corrupt vault preservation, true streaming/edit/regenerate/stop, write approval/rejection, exactly-once builds, revision conflicts, path/junction rejection, active process-tree cancellation, executor crash and interrupted history. Local model responses are deterministic fixtures; filesystem, IPC, SQLite, Git/shell and process operations are real.
+
+A real Windows detached-descendant probe demonstrated a remaining limitation: after the parent exits, a detached descendant can survive cleanup. The probe was independently terminated and confirmed gone. Strong containment remains BLOCKED; taskkill and the child process are not OS sandboxes.
+
+Intermediate failures are preserved: initial E2E overlapped build cleanup; expanded suites caught duplicate executor registration, Windows Git null-device config, outdated create fixtures, missing provider tool imports and React lint defects. Subsequent 17/18 runs caught missing failure reporting and a fixture rejecting the intentionally unadvertised hostile tool before transport. The fixture now explicitly permits that malicious output only in its negative case; the product records tool.failed/failed rather than an empty successful task. Final 18/18 passed. No assertions were deleted and retries remain zero. The Node starter now checks real syntax and a regression proves malformed source fails build; an actual assertion test is included.
+
+Reports/screenshots: `test-results/desktop/results.json`, `test-results/desktop/html/`, `test-results/desktop/artifacts/` (generated, not committed). Exact-source package/hash and packaged-artifact results are recorded separately when observed. Historical tables below are not current RC evidence.
+
+## Desktop Stage 1 baseline and in-progress checks
+
+Initial source: `02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`; branch `desktop/stage1-readiness`; Windows x64 / Node v24.14.0 / pnpm 10.34.5. These are baseline results only; final edited code must be rechecked.
+
+| Command                                                                                                          | Exit   | Observed result                                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `git status --short`, `git branch --show-current`, `git rev-parse HEAD`, `git log -8 --oneline`, `git remote -v` | 0 each | Initially clean main at reference SHA; origin points to shijianus/EpoWork                                                        |
+| `git ls-remote --heads origin main`                                                                              | 0      | Remote SHA matches initial local HEAD                                                                                            |
+| `node --version`, `pnpm --version`                                                                               | 0 each | v24.14.0; 10.34.5                                                                                                                |
+| `gh run list --repo shijianus/EpoWork --limit 5 --json databaseId,headSha,name,status,conclusion,url,createdAt`  | 127    | gh is not installed; no permissions changed                                                                                      |
+| Public GET `https://api.github.com/repos/shijianus/EpoWork/actions/runs?per_page=3`                              | 0      | Latest 47533591403 completed/success at initial SHA                                                                              |
+| `pnpm install --frozen-lockfile`                                                                                 | 0      | 14 workspace projects, lockfile unchanged, already up to date                                                                    |
+| `pnpm typecheck`                                                                                                 | 0      | Baseline strict checks passed                                                                                                    |
+| `pnpm lint`                                                                                                      | 0      | Baseline passed                                                                                                                  |
+| `pnpm format:check`                                                                                              | 0      | Baseline passed                                                                                                                  |
+| `pnpm test`                                                                                                      | 0      | 14 files passed, 1 live-gated file skipped; 34 tests passed / 3 skipped                                                          |
+| `pnpm build`                                                                                                     | 0      | Web and Desktop built; existing large bundle warnings                                                                            |
+| `pnpm build:desktop`                                                                                             | 0      | Renderer and Electron main/preload/executor bundles built                                                                        |
+| `pnpm test:e2e`                                                                                                  | 1      | 1 failed at preload bridge assertion. It overlapped build cleanup; fixed-artifact serial recheck required, no assertions removed |
+| `pnpm db:migrate:local`                                                                                          | 0      | Local migrations passed; no remote operation                                                                                     |
+| `pnpm --filter @ai-workspace/desktop typecheck` during integration                                               | 2      | App props temporarily out of sync while UI implementation in progress; not a final result                                        |
+
+Live OpenAI, Anthropic and Gemini requests were not executed. Windows installer build, installed-product acceptance and final source regression remain pending. Historical tables below record earlier sessions and do not establish Stage 1 release readiness.
 
 ## Repository Delivery Verification (2026-12-05, Asia/Taipei)
 

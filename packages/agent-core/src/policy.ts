@@ -1,52 +1,57 @@
-import type { ToolRiskLevel } from "./types.js";
+import { isAgentToolName, parseAgentToolInput } from "./tool-schemas.js";
+import type { ExecutionPolicyMode, ToolRiskLevel, TrustedExecutionAuthorization } from "./types.js";
 
 export type PolicyDecision =
   | { action: "allow" }
   | { action: "require_approval"; reason: string; riskLevel: ToolRiskLevel }
   | { action: "deny"; reason: string };
-
 const DANGEROUS_COMMAND_PATTERNS: readonly RegExp[] = [
   /\brm\s+-rf\s+\/(?:\s|$)/i,
-  /\brm\s+-rf\s+[A-Za-z]:\\/i,
-  /\bmkfs\b/i,
+  /\brm\s+-rf\s+[A-Za-z]:[\\/]/i,
+  /\b(?:mkfs|shutdown|reboot)\b/i,
   /\bformat\s+[A-Za-z]:/i,
-  /\bshutdown\b/i,
-  /\breboot\b/i,
   /\breg\s+delete\b/i,
-  /\bcurl\b.*\|\s*(?:sh|bash)\b/i,
-  /\bwget\b.*\|\s*(?:sh|bash)\b/i,
+  /\b(?:curl|wget)\b.*\|\s*(?:sh|bash)\b/i,
   /\bpowershell\b.*-enc(?:odedcommand)?\b/i,
   /\b(?:sudo|su|runas)\b/i,
   /\bnpm\s+install\s+-g\b/i,
   /\bpnpm\s+add\s+-g\b/i,
 ];
-
-const SENSITIVE_FILE_PATTERNS: readonly RegExp[] = [
-  /^\.git(?:\/|$)/i,
-  /(?:^|\/)\.env(?:\.|$)/i,
-  /(?:^|\/)id_rsa/i,
-  /(?:^|\/)\.ssh(?:\/|$)/i,
-];
-
 export interface ExecutionPolicyOptions {
-  /** If true, even normal workspace file writes require explicit user approval. Default: true for high-safety Desktop mode. */
+  /** Retained for old callers. False no longer bypasses ordinary write approvals. */
   requireApprovalForWrites?: boolean;
+  executionMode?: ExecutionPolicyMode;
+  trustedExecution?: TrustedExecutionAuthorization;
 }
-
-/**
- * Evaluates tool calls against security & safety policy before execution.
- * - Read tools inside workspace: allowed
- * - Dangerous/system-wide commands: hard denied
- * - Protected file writes, deletes, shell execution, git writes, external ops: approval required
- */
+export interface PolicyContext {
+  runId: string;
+  projectId: string;
+}
 export class ExecutionPolicy {
-  private readonly requireApprovalForWrites: boolean;
+  constructor(private readonly options: ExecutionPolicyOptions = {}) {}
 
-  constructor(options: ExecutionPolicyOptions = {}) {
-    this.requireApprovalForWrites = options.requireApprovalForWrites ?? false;
+  canExecuteShell(context?: PolicyContext): boolean {
+    const auth = this.options.trustedExecution;
+    return (
+      this.options.executionMode === "trusted_project" &&
+      auth?.confirmedByUser === true &&
+      !!context &&
+      auth.runId === context.runId &&
+      auth.projectId === context.projectId
+    );
   }
 
-  evaluate(toolName: string, args: Record<string, unknown>): PolicyDecision {
+  evaluate(
+    toolName: string,
+    args: Record<string, unknown>,
+    context?: PolicyContext,
+  ): PolicyDecision {
+    if (!isAgentToolName(toolName)) return { action: "deny", reason: `Unknown tool: ${toolName}` };
+    try {
+      parseAgentToolInput(toolName, args);
+    } catch {
+      return { action: "deny", reason: `Invalid or protected arguments for ${toolName}` };
+    }
     switch (toolName) {
       case "list_files":
       case "read_file":
@@ -54,74 +59,35 @@ export class ExecutionPolicy {
       case "git_status":
       case "git_diff":
         return { action: "allow" };
-
-      case "write_file": {
-        const targetPath = String(args.path ?? "");
-        if (SENSITIVE_FILE_PATTERNS.some((re) => re.test(targetPath))) {
-          return {
-            action: "require_approval",
-            riskLevel: "write",
-            reason: `Writing sensitive path "${targetPath}" requires approval`,
-          };
-        }
-        if (this.requireApprovalForWrites) {
-          return {
-            action: "require_approval",
-            riskLevel: "write",
-            reason: `Write to "${targetPath}" requires approval`,
-          };
-        }
-        return { action: "allow" };
-      }
-
-      case "delete_file": {
-        const targetPath = String(args.path ?? "");
-        if (SENSITIVE_FILE_PATTERNS.some((re) => re.test(targetPath))) {
-          return {
-            action: "deny",
-            reason: `Deleting protected path "${targetPath}" is blocked by policy`,
-          };
-        }
+      case "write_file":
+      case "delete_file":
         return {
           action: "require_approval",
           riskLevel: "write",
-          reason: `Deleting "${targetPath}" requires explicit approval`,
+          reason: `${toolName} requires approval for this exact content and path`,
         };
-      }
-
       case "git_commit":
         return {
           action: "require_approval",
           riskLevel: "git_write",
-          reason: "Creating a Git commit modifies repository history and requires approval",
+          reason: "Creating a local Git commit requires approval",
         };
-
       case "run_command": {
-        const command = String(args.command ?? "").trim();
-        if (!command) {
-          return { action: "deny", reason: "Empty command is not allowed" };
-        }
-        for (const pattern of DANGEROUS_COMMAND_PATTERNS) {
-          if (pattern.test(command)) {
-            return {
-              action: "deny",
-              reason: `Command matches blocked dangerous/system-wide pattern: ${command}`,
-            };
-          }
-        }
+        if (!this.canExecuteShell(context))
+          return {
+            action: "deny",
+            reason:
+              "Shell is disabled in controlled mode; explicit user authorization for this run and project is required",
+          };
+        const command = String(args.command);
+        if (DANGEROUS_COMMAND_PATTERNS.some((pattern) => pattern.test(command)))
+          return { action: "deny", reason: "Command is blocked by execution policy" };
         return {
           action: "require_approval",
           riskLevel: "exec",
-          reason: `Executing shell command requires approval: ${command}`,
+          reason: `Execute with your OS permissions (not sandboxed): ${command}`,
         };
       }
-
-      default:
-        return {
-          action: "require_approval",
-          riskLevel: "external",
-          reason: `Tool "${toolName}" requires approval`,
-        };
     }
   }
 }
