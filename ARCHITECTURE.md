@@ -1,5 +1,7 @@
 # System Architecture — AI Workspace Platform
 
+> **Implementation status (2026-12-05):** The Cloudflare-first topology below is the original target architecture. The current delivered path is the local-first Electron desktop app plus an optional Cloudflare web app. Desktop execution uses a separate local executor process and local SQLite storage; the Worker currently exposes auth, chat, files, settings, and storage routes. Cloud Work orchestration, Cloudflare Sandbox execution, and the other staged modules remain future work. See [README.md](README.md) for the current implementation map.
+
 ## 1. High-Level Cloudflare-First Topology
 
 ```

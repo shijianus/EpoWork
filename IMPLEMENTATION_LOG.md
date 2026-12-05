@@ -68,3 +68,11 @@
   - `xvfb-run -a pnpm test:e2e` (1 passed in 6.0s: Renderer isolation, encrypted key vault, Chat ready badge, local project create/edit/save/`npm run build` Exit 0)
   - `pnpm --filter @ai-workspace/desktop package:win:zip` (produces `win-unpacked/EpoCanvas AI Workspace.exe` + `-win.zip`)
   - Attempted `package:win` (NSIS): failed on Linux due to missing `wine` (`spawn wine ENOENT`), so `DESK-11` (NSIS Setup EXE + Windows host install/launch) and `DESK-12` (live external LLM end-to-end) are explicitly marked `BLOCKED`, with a `windows-latest` job added in `.github/workflows/ci.yml`.
+
+## 2026-12-05 — Repository Landing Page & GitHub Discoverability
+
+- Added a root README describing the current local-first desktop product, implemented versus roadmap modules, architecture, setup, commands, security boundaries, and documentation links.
+- Added CONTRIBUTING.md, .editorconfig, pull request and issue templates, and private vulnerability reporting guidance.
+- Added package.json repository, homepage, description, and issue tracker metadata; marked the original web-first specification and architecture as historical targets where they diverge from current implementation.
+- Added copy-ready GitHub About description and topic suggestions in .github/repository-about.md. The live About panel remains a repository setting and was not changed by this local documentation update.
+- Validation was documentation-focused; see TEST_REPORT.md. Full application checks were not run because workspace dependencies are not installed.

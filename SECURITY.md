@@ -40,3 +40,7 @@
 
 - `packages/shared/src/logger.ts` automatically scrubs `Authorization`, `Cookie`, `Set-Cookie`, `x-api-key`, `sk-*`, `AIza*`, and bearer tokens before emitting structured logs.
 - Security-sensitive actions (login, failed login, key creation/deletion, approval decisions, plugin install/enable/disable, denied access) write to `audit_logs`.
+
+## 7. Reporting a Vulnerability
+
+Please do not publish exploit details in a public issue. Use GitHub's private vulnerability reporting for this repository when it is enabled. If private reporting is unavailable, contact the repository owner through GitHub to arrange a private channel before sharing technical details.

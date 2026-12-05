@@ -2,6 +2,15 @@
   "name": "ai-workspace-platform",
   "version": "0.1.0",
   "private": true,
+  "description": "A local-first AI workspace for multi-provider chat, coding agents, and project tools, with an optional Cloudflare web app.",
+  "homepage": "https://github.com/shijianus/EpoWork#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shijianus/EpoWork.git"
+  },
+  "bugs": {
+    "url": "https://github.com/shijianus/EpoWork/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@10.34.5",
   "scripts": {

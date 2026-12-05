@@ -2,7 +2,7 @@
 
 项目名称: AI Workspace Platform
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-11-17T23:18:30-08:00
+最后更新时间: 2026-12-05 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
 当前进行中的任务: DESK-11 (NSIS 安装包编译需 Windows/Wine) & DESK-12 (真实 LLM 端到端需 API Key), P1-15 (Cloudflare 远端部署 BLOCKED)
 项目总体进度: P0 (14/14 VERIFIED), AUDIT (5/5 VERIFIED), P1 (14/15 VERIFIED, P1-15 BLOCKED), P2 (12 VERIFIED, 4 UI DONE, 3 实网 API BLOCKED), DESKTOP-P1 (10/12 VERIFIED, 2/12 BLOCKED)
@@ -2175,3 +2175,17 @@
 验收标准：切换执行层 Work 任务均通过
 测试结果：未执行
 备注：无
+
+## REPO — Repository Documentation & Discoverability
+
+[x] REPO-01 — Add project landing page and contributor/repository metadata
+阶段：REPO
+优先级：P1
+状态：VERIFIED
+目标：补齐根 README、贡献说明、GitHub About 参考信息和协作模板，并标明当前实现范围
+相关文件：README.md, CONTRIBUTING.md, .github/repository-about.md, .github/ISSUE_TEMPLATE/*, .github/pull_request_template.md, .editorconfig, SECURITY.md
+依赖：无
+验收标准：文档准确反映现有代码；README 本地链接有效；修改的 Markdown/YAML/JSON 格式检查通过
+测试方式：pnpm dlx prettier@3.6.2 --check <modified documentation and metadata files>; package.json JSON parse; README local-link target check
+测试结果：通过；完整应用测试未执行（本次仅更改文档和仓库元数据，且未安装 node_modules）
+备注：GitHub About 面板不能通过本次可用的仓库文件接口直接修改；简介与 Topics 已放入 .github/repository-about.md 供维护者应用

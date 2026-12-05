@@ -1,5 +1,7 @@
 # AI Workspace Platform — Product Specification
 
+> **Implementation status (2026-12-05):** This document records the original broad web-platform target. The current product direction is local-first Electron desktop with an optional Cloudflare web app. Items below are product goals, not a claim that every module is implemented. See [README.md](README.md) for the current implementation scope and [CHECKLIST.log](CHECKLIST.log) for task status.
+
 ## 1. Overview
 
 **AI Workspace Platform** is a browser-first, cloud-native, API-first, agent-powered, and extensible AI workspace web application built with an original brand identity, unified auth, model registry, project permissions, artifact storage, and agent task orchestration.
