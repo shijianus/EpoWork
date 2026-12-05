@@ -84,3 +84,4 @@
 - Standardized Git text checkout line endings and fixed the local D1 migration command for Windows. Matched the documentation to the desktop and web startup steps.
 - Fixed cmd.exe quoting for local commands. The existing confinement test uses a junction on Windows to cover linked directories without requiring Developer Mode.
 - Added a Chinese project report to the repository and exported a separate A4 print copy.
+- Updated the Cloudflare Vite plugin, Wrangler and Workers types together after Ubuntu CI encountered a workerd binary version mismatch during installation.

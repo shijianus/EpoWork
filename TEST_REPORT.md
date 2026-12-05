@@ -4,6 +4,8 @@
 
 The prior [GitHub Actions run](https://github.com/shijianus/EpoWork/actions/runs/47493928353) stopped at pnpm setup with `Multiple versions of pnpm specified`. The workflow now defers to the root package manager pin. See the [CI workflow runs](https://github.com/shijianus/EpoWork/actions/workflows/ci.yml) for the corresponding Ubuntu and Windows results.
 
+[The first rerun](https://github.com/shijianus/EpoWork/actions/runs/47529260228) passed pnpm setup but stopped during installation with `Expected "2026-11-17" but got "workerd 2026-11-16"`. The updated Cloudflare packages resolve to a shared December 1 runtime. A frozen lockfile install passed on Windows after the change.
+
 | Check                                                | Result on Windows                                                           |
 | ---------------------------------------------------- | --------------------------------------------------------------------------- |
 | `pnpm install --frozen-lockfile`                     | Passed with pnpm 10.34.5                                                    |
