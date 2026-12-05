@@ -76,3 +76,11 @@
 - Added package.json repository, homepage, description, and issue tracker metadata; marked the original web-first specification and architecture as historical targets where they diverge from current implementation.
 - Added copy-ready GitHub About description and topic suggestions in .github/repository-about.md. The live About panel remains a repository setting and was not changed by this local documentation update.
 - Validation was documentation-focused; see TEST_REPORT.md. Full application checks were not run because workspace dependencies are not installed.
+
+## 2026-12-05 — Repository Verification and Project Report
+
+- Updated the live GitHub About description and seven topics and confirmed them with an authenticated repository read.
+- Removed the duplicate pnpm version from CI so both runners use the version pinned in package.json. The Windows job also runs the default tests and desktop end-to-end test.
+- Standardized Git text checkout line endings and fixed the local D1 migration command for Windows. Matched the documentation to the desktop and web startup steps.
+- Fixed cmd.exe quoting for local commands. The existing confinement test uses a junction on Windows to cover linked directories without requiring Developer Mode.
+- Added a Chinese project report to the repository and exported a separate A4 print copy.

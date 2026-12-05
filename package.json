@@ -2,7 +2,7 @@
   "name": "ai-workspace-platform",
   "version": "0.1.0",
   "private": true,
-  "description": "A local-first AI workspace for multi-provider chat, coding agents, and project tools, with an optional Cloudflare web app.",
+  "description": "Local-first AI workspace for multi-provider chat, coding agents, and local projects, with an optional Cloudflare web app.",
   "homepage": "https://github.com/shijianus/EpoWork#readme",
   "repository": {
     "type": "git",
@@ -28,7 +28,7 @@
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test",
     "test:watch": "vitest",
-    "db:migrate:local": "CI=1 pnpm --filter @ai-workspace/web exec wrangler d1 migrations apply ai-workspace-db --local"
+    "db:migrate:local": "pnpm --filter @ai-workspace/web exec wrangler d1 migrations apply ai-workspace-db --local"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

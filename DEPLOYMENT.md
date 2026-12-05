@@ -19,7 +19,7 @@ pnpm install
 Copy environment template (never commit `.env` or `.dev.vars`):
 
 ```bash
-cp .env.example .dev.vars
+cp .env.example apps/web/.dev.vars
 ```
 
 Run local typecheck, lint, tests, and dev server:

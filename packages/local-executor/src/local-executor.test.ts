@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalProjectExecutor, resolveInsideProject, scaffoldLocalProject } from "./index.js";
 
 const tempDirs: string[] = [];
@@ -13,17 +13,22 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 describe("local-executor path confinement, project scaffolding, git and shell execution", () => {
-  it("blocks path traversal, absolute escapes, and symlink escapes outside project root", () => {
+  it("blocks path traversal, absolute escapes, and linked directories outside project root", () => {
     const root = makeTempDir("epocanvas-proj-");
     const outside = makeTempDir("epocanvas-outside-");
     fs.writeFileSync(path.join(outside, "secret.txt"), "top-secret");
-    fs.symlinkSync(outside, path.join(root, "escape-link"));
+    fs.symlinkSync(
+      outside,
+      path.join(root, "escape-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
 
     expect(() => resolveInsideProject(root, "../secret.txt")).toThrow();
     expect(() => resolveInsideProject(root, "/etc/passwd")).toThrow();
@@ -55,11 +60,11 @@ describe("local-executor path confinement, project scaffolding, git and shell ex
     expect(buildRes.stdout).toContain("Build check OK");
 
     // Ensure sensitive parent env vars are stripped from child shell
-    process.env.OPENAI_API_KEY = "sk-should-never-leak-to-child";
+    vi.stubEnv("OPENAI_API_KEY", "sk-should-never-leak-to-child");
     const envRes = await executor.execCommand(
       "node -e \"console.log(process.env.OPENAI_API_KEY || 'STRIPPED')\"",
     );
-    delete process.env.OPENAI_API_KEY;
+    expect(envRes.exitCode, envRes.stderr).toBe(0);
     expect(envRes.stdout.trim()).toBe("STRIPPED");
 
     const gitStatus = await executor.gitStatus();

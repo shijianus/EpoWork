@@ -74,17 +74,22 @@ The desktop renderer runs with context isolation, Node integration disabled, and
 
 ### Requirements
 
+- Git
 - Node.js 22.18 or later
 - pnpm 10.x (the repository pins pnpm 10.34.5)
 - Windows, macOS, or Linux for development; Windows is the target for the NSIS installer
 
 ### Run the desktop app
 
-    pnpm install
-    pnpm build:desktop
-    pnpm --filter @ai-workspace/desktop exec electron .
+```sh
+git clone https://github.com/shijianus/EpoWork.git
+cd EpoWork
+pnpm install --frozen-lockfile
+pnpm build:desktop
+pnpm --filter @ai-workspace/desktop exec electron .
+```
 
-For renderer development with Vite hot reload, start pnpm dev:desktop in one terminal. In a second PowerShell terminal, set the renderer URL and launch Electron:
+After the initial build, start `pnpm dev:desktop` in one terminal for renderer hot reload. In a second PowerShell terminal, set the renderer URL to the address Vite prints and launch Electron.
 
     $env:VITE_DEV_SERVER_URL = "http://localhost:5173"
     pnpm --filter @ai-workspace/desktop exec electron .
@@ -93,14 +98,15 @@ The app opens without a provider key, but model requests require a key. Add one 
 
 ### Run the optional web app locally
 
-Create a local Wrangler variables file from the template:
+Install the dependencies from the repository root first. In PowerShell, copy the variables template next to the Wrangler configuration.
 
-    Copy-Item .env.example .dev.vars
+```powershell
+Copy-Item .env.example apps/web/.dev.vars
+pnpm db:migrate:local
+pnpm dev
+```
 
-Review the values in .dev.vars and keep this file local. Apply the local D1 migrations, then start the web app:
-
-    pnpm --filter @ai-workspace/web exec wrangler d1 migrations apply ai-workspace-db --local
-    pnpm dev
+In Bash, use `cp .env.example apps/web/.dev.vars` for the first command. Open the URL printed by Vite and register a local account.
 
 Local development uses Wrangler's local D1/R2 bindings. The sample credentials in .env.example are development placeholders and must never be used for a deployed environment. Remote Cloudflare resources are not created by these commands.
 
@@ -120,6 +126,8 @@ Local development uses Wrangler's local D1/R2 bindings. The sample credentials i
 
 Live provider tests are opt-in. They may make billable API requests and require explicit environment configuration; the default test run skips them.
 
+Build with `pnpm build:desktop` before running `pnpm test:e2e` locally. A successful [GitHub Actions run](https://github.com/shijianus/EpoWork/actions/workflows/ci.yml) provides the `epocanvas-windows-installer` artifact. Local Windows builds write the installer to `apps/desktop/release/`.
+
 ## Security and data
 
 - Never commit .env, .dev.vars, API keys, Cloudflare credentials, or generated user data.
@@ -131,6 +139,7 @@ Live provider tests are opt-in. They may make billable API requests and require 
 
 ## Documentation
 
+- [Project introduction report (简体中文)](docs/project-report.zh-CN.md)
 - [Project specification](PROJECT_SPEC.md)
 - [Architecture](ARCHITECTURE.md)
 - [Architecture decisions](DECISIONS.md)

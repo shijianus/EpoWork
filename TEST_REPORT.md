@@ -1,5 +1,18 @@
 # Test & Verification Report
 
+## Repository Delivery Verification (2026-12-05, Asia/Taipei)
+
+The prior [GitHub Actions run](https://github.com/shijianus/EpoWork/actions/runs/47493928353) stopped at pnpm setup with `Multiple versions of pnpm specified`. The workflow now defers to the root package manager pin. See the [CI workflow runs](https://github.com/shijianus/EpoWork/actions/workflows/ci.yml) for the corresponding Ubuntu and Windows results.
+
+| Check                                                | Result on Windows                                                           |
+| ---------------------------------------------------- | --------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile`                     | Passed with pnpm 10.34.5                                                    |
+| `pnpm typecheck`, `pnpm lint`, `pnpm format:check`   | Passed                                                                      |
+| `pnpm test`                                          | 14 files passed, 1 skipped. 34 tests passed, 3 live-provider tests skipped. |
+| `pnpm build`                                         | Built the web and desktop apps. Vite reported large bundle warnings.        |
+| `pnpm db:migrate:local`                              | Applied all three local migrations successfully.                            |
+| GitHub repository API `GET /repos/shijianus/EpoWork` | Verified the live description and seven topics.                             |
+
 Last Updated: 2026-11-17T23:26:00-08:00
 
 ## Full Monorepo & Desktop Verification Results

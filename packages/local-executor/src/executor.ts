@@ -30,12 +30,12 @@ function runSpawn(
   file: string,
   args: string[],
   cwd: string,
-  options: { shell?: boolean; timeoutMs?: number } = {},
+  options: { timeoutMs?: number; windowsVerbatimArguments?: boolean } = {},
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
       cwd,
-      shell: options.shell ?? false,
+      windowsVerbatimArguments: options.windowsVerbatimArguments,
       env: buildSafeChildEnv(),
       windowsHide: true,
     });
@@ -194,9 +194,14 @@ export class LocalProjectExecutor implements AgentToolExecutor {
     command: string,
     timeoutMs = 60_000,
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-    const shellExe = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
-    const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command];
-    return runSpawn(shellExe, shellArgs, this.rootPath, { shell: false, timeoutMs });
+    if (process.platform === "win32") {
+      // cmd.exe expects the /c payload to retain its own quotes and shell operators.
+      return runSpawn("cmd.exe", ["/d", "/s", "/c", `"${command}"`], this.rootPath, {
+        timeoutMs,
+        windowsVerbatimArguments: true,
+      });
+    }
+    return runSpawn("/bin/sh", ["-c", command], this.rootPath, { timeoutMs });
   }
 }
 
