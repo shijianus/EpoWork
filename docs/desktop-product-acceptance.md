@@ -4,7 +4,7 @@
 
 ## 总体结论
 
-**IN_PROGRESS / RC 放行 BLOCKED。** CLOSE-R1 从干净的本地 CLOSE-R0 断点 `48ebbb8` 接管。本轮只修复 Windows 进程约束与数据一致性：初始 Job assignment、稳定清理证明、Run 终态事务、revision/审批绑定及立即取消竞态。DPR-04/05/07/08 保持 IN_PROGRESS；完整阶段结果以 TEST_REPORT.md 顶部的当前源码记录为准，不能继承历史通过记录。真实 NSIS 安装和真实 Provider 验收仍未完成。
+**CLOSE-R1 定向安全收口完成 / RC 放行 BLOCKED。** 本次恢复从 `48ebbb8` 加34个tracked及3个untracked修改接管，先外部备份37文件及49条SHA256记录，再建立1023b80、1422344、c3203e6和8032e29本地断点。当前原生25项smoke、20 containment+13protocol、数据122项、真实IPC21项、确定性取消2项和实际Electron安全窗口4项均通过；scope过滤与原始失败保留。R2将执行最终全仓串行验收、准确源码NSIS及真实打包运行，尚未完成前不放行。DPR-04/05/07/08保持各自独立门槛；真实安装与三家Provider未获通过。
 
 原 Stage 1 初始 HEAD 为 `02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`。CLOSE-R0 从 `dc1ebe293b3171f3cc5de6850f319359f1d9dd7e` 恢复并建立 `48ebbb8` 本地断点，R1 入口分支 `desktop/stage1-readiness` 工作区干净；R1 不执行 fetch、push、merge main 或部署。环境为 Windows x64、OS build 10.0.26300、Node v24.14.0、pnpm 10.34.5；不外推为 Win10/Win11 全版本覆盖。
 

@@ -60,6 +60,28 @@ if ($target) { try { $handle = $target.Handle; $entry = Get-CimInstance Win32_Pr
   });
 }
 
+function terminateMain(pid: number, executable: string, userData: string) {
+  const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const command = `
+$ErrorActionPreference='Stop';
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class EpoMainExit { [DllImport("kernel32.dll", SetLastError=true)] public static extern bool TerminateProcess(IntPtr handle, uint code); }';
+$target=Get-Process -Id ${pid} -ErrorAction Stop;
+try { $handle=$target.Handle; $entry=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}";
+if (-not $entry -or -not [string]::Equals($entry.ExecutablePath,${literal(executable)},[StringComparison]::OrdinalIgnoreCase) -or -not $entry.CommandLine.Contains(${literal(userData)}) -or [Math]::Abs(($target.StartTime.ToUniversalTime()-$entry.CreationDate.ToUniversalTime()).TotalMilliseconds) -ge 1) { throw 'Actual Electron Main identity mismatch; refusing termination' };
+if (-not [EpoMainExit]::TerminateProcess($handle,137)) { throw 'Actual Electron Main termination failed' };
+if (-not $target.WaitForExit(5000)) { throw 'Actual Electron Main did not exit' };
+[pscustomobject]@{pid=${pid};heldHandle=$true;exitCode=$target.ExitCode} | ConvertTo-Json -Compress;
+} finally {$target.Dispose()}
+`;
+  return JSON.parse(
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15_000,
+    }),
+  ) as { pid: number; heldHandle: boolean; exitCode: number };
+}
+
 interface ProcessEvidence {
   pid: number;
   ppid: number;
@@ -121,10 +143,16 @@ setInterval(() => {}, 1000);
     let before: ProcessEvidence[] = [];
     let after: ProcessEvidence[] = [];
     let electronProcess: ReturnType<typeof desktop.app.process> | undefined;
+    let mainIdentity: { pid: number; executable: string } | undefined;
+    let forcedExit: ReturnType<typeof terminateMain> | undefined;
     try {
       await desktop.start();
       electronProcess = desktop.app.process();
-      pids.push(electronProcess.pid!);
+      mainIdentity = await desktop.app.evaluate(() => ({
+        pid: process.pid,
+        executable: process.execPath,
+      }));
+      pids.push(mainIdentity.pid);
       const { project } = await desktop.page.evaluate(
         async (rootPath) => window.epocanvas.projects.open({ rootPath }),
         desktop.projectDir,
@@ -169,11 +197,8 @@ setInterval(() => {}, 1000);
       await desktop.capture(`before-${mode}-exit`);
       if (mode === "graceful") await desktop.stop();
       else {
-        const exited = new Promise<void>((resolve) =>
-          desktop.app.process().once("exit", () => resolve()),
-        );
-        expect(desktop.app.process().kill("SIGKILL")).toBe(true);
-        await exited;
+        forcedExit = terminateMain(mainIdentity.pid, mainIdentity.executable, desktop.userData);
+        expect(forcedExit).toEqual({ pid: mainIdentity.pid, heldHandle: true, exitCode: 137 });
       }
       observations = await Promise.all(observers.map((observer) => observer.result));
       for (const [index, observation] of observations.entries()) {
@@ -220,8 +245,11 @@ setInterval(() => {}, 1000);
           observers: observations,
           discoveryErrors,
           exitStatus: {
-            electron: electronProcess?.exitCode ?? null,
-            signal: electronProcess?.signalCode ?? null,
+            mainIdentity,
+            forcedExit,
+            launcherPid: electronProcess?.pid ?? null,
+            launcherExit: electronProcess?.exitCode ?? null,
+            launcherSignal: electronProcess?.signalCode ?? null,
           },
           descendants:
             after.length > 0 && after.every((entry) => !entry.present)

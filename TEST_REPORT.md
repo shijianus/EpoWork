@@ -26,6 +26,12 @@ Native final command evidence: `node scripts/build-windows-job.mjs --test` with 
 
 `pnpm build:desktop` and observer compilation both exited 0 (`r1-windows/01.log`, `02.log`). First selected Playwright command exited 1 with **No tests found** due to Windows wrapper grep quoting (`03.log`); the corrected command is separately logged as `r1-electron-attempt-02.log`. No test assertion, timeout or retry was weakened.
 
+Selected Electron attempt 2 executed **3 PASS / 1 FAIL**, exit1: the forced-exit test terminated the Playwright launcher, while actual Main/Executor process ancestry identified a different Main PID. The independent observers truthfully recorded surviving targets, not successful cleanup. Corrected only the test's termination target: actual application PID/executable, isolated command line, creation identity and held HANDLE. Attempt 3 (`r1-electron-attempt-03.log`) passed **4/4**, exit0, including actual Main graceful and force exit; no marked descendants remained. `pnpm typecheck`, `pnpm lint`, `pnpm format:check` after the safety repairs all exited0. The separate native/provenance/source counts are not summed into a fabricated full-suite total.
+
+Sandbox isolated-launch probe is **BLOCKED**: launcher displayed a download/update requirement and never produced guest ready evidence. Probe launcher cleanup code143 was explicitly requested cleanup, not a natural Sandbox failure code. The capture script's exit1 and subsequent cleanup exit0 are retained under `sandbox-probe-control-20261206T102418593Z`; no product installer/uninstaller was run, no existing VM touched, no elevation/feature enablement/reboot. Launcher automatic-update effects are unknown. No Windows10 or installed-product PASS is inferred.
+
+R1 scoped safety acceptance is complete. R2 final full-source sequential commands begin next; source discovers 30 Electron cases and packaged-only suite discovers 3 core cases plus 2 explicit Provider authorization BLOCKED cases. Full packaged Chat/Work remains separately gated, without a production loopback bypass.
+
 ## CLOSE-R1 current-source verification (2026-12-06)
 
 Entry: clean `desktop/stage1-readiness`, HEAD `48ebbb8`. Windows x64, Node v24.14.0, pnpm 10.34.5. Runs use one worker and zero retries. Commands and their observed exit codes are recorded here; raw logs are retained separately in `test-results/close-r1/`. No NSIS release, paid Provider calls or remote actions are part of R1.

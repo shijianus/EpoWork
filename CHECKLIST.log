@@ -2279,10 +2279,10 @@
 CI：main及desktop/** push、PR至main、workflow_dispatch；source→package→verify→离线E2E→显式可弃用Windows安装验收；contents:read；未push或dispatch，没有本次远端通过记录。
 验收：仅完成本地恢复/集成和工程检查，不提升任何WIP产品门槛为VERIFIED；建立本地断点提交后停止新增范围，进入CLOSE-R1。
 
-[ ] CLOSE-R1 — Windows Process Containment & Data Integrity Finalization
+[x] CLOSE-R1 — Windows Process Containment & Data Integrity Finalization
 阶段：DESKTOP-P1
 优先级：P0
-状态：IN_PROGRESS
+状态：DONE（本轮定向安全收口通过；全仓产品验收在R2，非RC放行）
 接管基线：48ebbb8（CLOSE-R0本地稳定化断点）；入口工作区干净，当前分支desktop/stage1-readiness。
 本次原生最终验证：25/25 smoke、20/20 containment、13/13 protocol，命令exit0；23个当前场景应急前后marker残留0、cleanupErrors空。实际JOB_LIST初始失败/第二次分配失败、owner/ancestor身份错误、Query/Terminate Win32 5、helper死亡独立HANDLE退出、nested/breakaway、并发隔离均通过；Electron真实退出另验。MSVC19.44.35217/SDK10.0.26100.0；x64仅KERNEL32依赖；生产不含故障注入宏。
 范围：初始CreateProcess Job assignment真实失败注入、Job稳定清理证明、Run终态/事务真实changes、revision/审批绑定、立即取消屏障、Windows smoke接入默认测试和CI。按A原生Job→B Run Repository→C revision/取消→D集成→E Electron顺序验收并本地提交。
@@ -2299,4 +2299,11 @@ CI：main及desktop/** push、PR至main、workflow_dispatch；source→package�
 当前验证：git diff --check退出0；本轮联合pnpm typecheck退出0，日志test-results/closure-resume/r0-typecheck.log；历史失败与旧构建产物保留，不继承历史PASS。
 下一步：保存本地WIP断点；完成R1真实回归及独立提交后进入R2。
 本次R1进度：恢复断点1023b80、证据断点1422344；启动前/重复取消确定性专项2/2、真实Executor IPC21/21，均exit0；原生首次完整20 containment+13 protocol通过，最终补强后另行复验。数据已复现并修复删除绕过协作锁/取消与失败目录残留4失败，以及Agent清理时序2失败；最终定向122 PASS/6按scope过滤(默认全量再跑)，3包typecheck/lint/format/diff均0。本轮联合typecheck/lint亦0，format首轮待修；Electron实际窗口待执行。
-安装隔离：只读预检exit0，feature Enabled但HypervisorPresent=false；Hyper-V查询权限不足，既有VM不操作；INSTALLED_PRODUCT/DESK-11继续BLOCKED。
+安装隔离：只读预检exit0，feature Enabled但HypervisorPresent=false；Hyper-V查询权限不足。独立受限Sandbox启动探测显示需要下载更新，未生成ready；仅本次核实身份的launcher已清理，未执行产品安装/升级/卸载，现有VM未操作，自动更新副作用未知。INSTALLED_PRODUCT/DESK-11继续BLOCKED。
+R1最终：数据122 PASS/6scope过滤、原生25 smoke+33完整suite、真实IPC21、确定性取消2、真实窗口4/4均实际通过；全仓typecheck/lint/format最终exit0。窗口首轮参数引用exit1、次轮强制退出误杀Playwright启动器3PASS/1FAIL保留；改为实际Main身份+held HANDLE后4/4通过，无弱化断言或重试。独立安全提交c3203e6/8032e29；产品suite准备为3核心+2明确Provider BLOCKED，源30项保留。
+
+[ ] CLOSE-R2 — Frozen Source, NSIS, Packaged Runtime and Delivery
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+范围：严格串行install --frozen-lockfile/typecheck/lint/format:check/test/db:migrate:local/build/build:desktop/test:e2e；通过后冻结准确源码提交、清空含义为外部归档旧release并构建全新NSIS、完整stdout/stderr及退出码、产物哈希/真实打包EXE/交付ZIP。不得以安装或Provider BLOCKED阻止独立交付；不得宣称Stage1 RC。
