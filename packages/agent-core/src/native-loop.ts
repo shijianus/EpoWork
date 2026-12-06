@@ -268,8 +268,13 @@ export class NativeAgentLoop implements AgentAdapter {
           await emit("tool.completed", { toolCallId, toolName, output });
           return output;
         } catch (error) {
-          if (error instanceof Error && error.name === "WindowsJobInterruptedError")
+          if (
+            error instanceof Error &&
+            ["WindowsJobInterruptedError", "FileWriteCleanupError"].includes(error.name)
+          ) {
             cleanupFailed = true;
+            failure = error;
+          }
           await emit("tool.failed", {
             toolCallId,
             toolName,
@@ -386,18 +391,20 @@ export class NativeAgentLoop implements AgentAdapter {
         throw new Error(`Run reached maximum steps (${maxSteps})`);
       await emit("message.completed", { text: finalMessage });
     } catch (error) {
-      failure = signal.aborted ? (signal.reason ?? error) : error;
+      if (!cleanupFailed) failure = signal.aborted ? (signal.reason ?? error) : error;
     } finally {
       if (runTimer) clearTimeout(runTimer);
       this.approvals.finishRun(input.runId);
       if (failure && !signal.aborted) controller.abort(failure);
       try {
         await this.executor.cleanup?.("Run finished");
-        await Promise.allSettled([...activeTools]);
       } catch (error) {
         cleanupFailed = true;
         failure = error;
       }
+      // A cleanup failure must not skip waiting for active file I/O. Tool failures
+      // arriving during this wait can also make cleanup uncertain.
+      await Promise.allSettled([...activeTools]);
       input.signal?.removeEventListener("abort", forwardAbort);
       signal.removeEventListener("abort", onAbort);
     }

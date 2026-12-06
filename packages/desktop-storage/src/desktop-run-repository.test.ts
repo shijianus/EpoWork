@@ -355,6 +355,39 @@ describe("desktop Run checked writes and actual SQLite rollback", () => {
     },
   );
 
+  it.each(["ABORT", "ROLLBACK"] as const)(
+    "rolls back state and audit writes on an AFTER UPDATE trigger %s fault before the event",
+    async (failure) => {
+      const { raw, runs, restart } = fixture();
+      const runId = await running(runs);
+      const before = await runs.findById(runId);
+      raw.exec(`CREATE TABLE write_audit (value TEXT);
+        CREATE TRIGGER abort_status AFTER UPDATE ON runs WHEN NEW.status = 'completed'
+        BEGIN INSERT INTO write_audit VALUES ('updated before abort'); SELECT RAISE(${failure}, 'actual SQLite status fault'); END;`);
+      const completed = event(runId, { type: "run.completed" });
+      await expect(
+        runs.appendEventWithStatus(completed, {
+          status: "completed",
+          errorMessage: "must rollback",
+          inputTokens: 10,
+          outputTokens: 20,
+        }),
+      ).rejects.toThrow("actual SQLite status fault");
+      expect(await runs.findById(runId)).toEqual(before);
+      expect(await runs.listEvents(runId)).toEqual([]);
+      expect(raw.prepare("SELECT * FROM write_audit").all()).toEqual([]);
+      raw.exec("DROP TRIGGER abort_status;");
+      const reopened = restart();
+      expect(await reopened.runs.findById(runId)).toEqual(before);
+      expect(await reopened.runs.listEvents(runId)).toEqual([]);
+      expect(await reopened.runs.appendEventWithStatus(completed, { status: "completed" })).toEqual(
+        {
+          inserted: true,
+          seq: 1,
+        },
+      );
+    },
+  );
   it("detects a real connection changing status after preflight rather than claiming insertion", async () => {
     const { db, runs, peer } = fixture();
     const runId = await running(runs);

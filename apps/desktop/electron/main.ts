@@ -1218,7 +1218,9 @@ app
       } catch (error) {
         if (error instanceof Error && error.message.includes("REVISION_CONFLICT")) {
           if (error.message.includes("Another save owns this path"))
-            throw new Error("FILE_CONFLICT: Another save owns this file, or a previous save left a lock. Confirm that no save is active, then manually review the project's .epowork-write-*.lock before retrying.");
+            throw new Error(
+              "FILE_CONFLICT: Another save owns this file, or a previous save left a lock. Confirm that no save is active, then manually review the project's .epowork-write-*.lock before retrying.",
+            );
           throw new Error("FILE_CONFLICT: The file changed on disk. Reload it before saving.");
         }
         throw error;

@@ -333,7 +333,9 @@ test("G7: cancel while approval is pending persists cancelled and prevents late 
       desktop.page.evaluate((id) => window.epocanvas.work.approve(id, "approve_once"), id),
     ).rejects.toThrow();
     expect(fs.existsSync(path.join(desktop.projectDir, "cancelled.txt"))).toBe(false);
-    expect(await desktop.page.evaluate((id) => window.epocanvas.work.cancel(id), runId)).toEqual({ ok: true });
+    expect(await desktop.page.evaluate((id) => window.epocanvas.work.cancel(id), runId)).toEqual({
+      ok: true,
+    });
     const cancelled = await runDetail(desktop, runId);
     await desktop.page.evaluate(() => {
       const events: unknown[] = [];

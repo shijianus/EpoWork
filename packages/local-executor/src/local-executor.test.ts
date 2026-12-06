@@ -1,12 +1,20 @@
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ApprovalManager, dispatchAgentTool, type ApprovalBinding } from "@ai-workspace/agent-core";
+import {
+  ApprovalManager,
+  NativeAgentLoop,
+  createLoopbackTestProviders,
+  dispatchAgentTool,
+  type ApprovalBinding,
+} from "@ai-workspace/agent-core";
+import type { AgentEvent } from "@ai-workspace/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FileWriteCleanupError,
@@ -541,6 +549,39 @@ describe("local-executor real project filesystem, git and shell", () => {
       await Promise.all([first.close(), second.close()]);
     }
   }, 30_000);
+  it("coordinates deletes with another executor process holding the save lock", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const initial = await executor.writeFile("shared.txt", "original");
+    const fixture = await makeRevisionProcessFixture();
+    const writer = new RevisionProcess(fixture, root, "shared.txt", "saved", initial.revision);
+    let port: number | undefined;
+    try {
+      const ready = await writer.waitFor("ready");
+      port = ready.port!;
+      writer.start();
+      await writer.waitFor("beforeCommit");
+      expect(writeLocks(root)).toHaveLength(1);
+      await expect(executor.deleteFile("shared.txt")).rejects.toThrow("REVISION_CONFLICT");
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("original");
+      expect(writeLocks(root)).toHaveLength(1);
+      await writer.release(port);
+      port = undefined;
+      expect(await writer.waitFor("result")).toMatchObject({ ok: true });
+      expect(await writer.finish()).toMatchObject({ code: 0 });
+      expect(fs.readdirSync(root)).toEqual(["shared.txt"]);
+      expect(await executor.readFile("shared.txt")).toBe("saved");
+      await expect(executor.deleteFile("shared.txt")).resolves.toEqual({ deleted: true });
+      await expect(executor.deleteFile("shared.txt")).resolves.toEqual({ deleted: false });
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      if (port !== undefined) {
+        await writer.release(port);
+        await writer.waitFor("result");
+      }
+      await writer.close();
+    }
+  }, 30_000);
   it("leaves a crashed executor's revision lock in place and fails closed without PID recovery", async () => {
     const root = makeTempDir();
     const executor = executorAt(root);
@@ -655,6 +696,70 @@ describe("local-executor real project filesystem, git and shell", () => {
       barrier.restore();
     }
   });
+  it("create-only remains exclusive when a destination appears after the last revision check", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const target = path.join(root, "new.txt");
+    const link = fs.linkSync.bind(fs);
+    const commit = vi.spyOn(fs, "linkSync").mockImplementation((source, destination) => {
+      if (String(destination) === target)
+        fs.writeFileSync(target, "external at commit", { flag: "wx" });
+      return link(source, destination);
+    });
+    try {
+      await expect(executor.writeFile("new.txt", "must not overwrite")).rejects.toThrow(
+        "REVISION_CONFLICT",
+      );
+      expect(commit).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(target, "utf8")).toBe("external at commit");
+      expect(fs.readdirSync(root)).toEqual(["new.txt"]);
+    } finally {
+      commit.mockRestore();
+    }
+  });
+  it.each(["new/inner/target.txt", "existing/new/target.txt"])(
+    "cancels a staged nested create without leaving directories: %s",
+    async (relative) => {
+      const root = makeTempDir();
+      fs.mkdirSync(path.join(root, "existing"));
+      const executor = executorAt(root);
+      const controller = new AbortController();
+      const barrier = writeBarrier(path.dirname(path.join(root, relative)));
+      const saving = executor.writeFile(relative, "x".repeat(256 * 1024), {
+        signal: controller.signal,
+      });
+      const rejected = expect(saving).rejects.toMatchObject({ name: "AbortError" });
+      try {
+        await barrier.waitFor(saving);
+        controller.abort();
+        barrier.release();
+        await rejected;
+        expect(fs.readdirSync(root)).toEqual(["existing"]);
+        expect(fs.readdirSync(path.join(root, "existing"))).toEqual([]);
+        await expect(executor.cleanup()).resolves.toBeUndefined();
+      } finally {
+        barrier.release();
+        await Promise.allSettled([saving]);
+        barrier.restore();
+      }
+    },
+  );
+  it("removes newly created parents when a later parent creation fails", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const mkdir = fs.mkdirSync.bind(fs);
+    const fault = new Error("deterministic nested mkdir failure");
+    const createParent = vi.spyOn(fs, "mkdirSync").mockImplementation((directory, options) => {
+      if (String(directory) === path.join(root, "new", "inner")) throw fault;
+      return mkdir(directory, options);
+    });
+    try {
+      await expect(executor.writeFile("new/inner/target.txt", "no commit")).rejects.toBe(fault);
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      createParent.mockRestore();
+    }
+  });
   it.each([false, true])(
     "cancels during a real partial temporary write without committing (existing=%s)",
     async (existing) => {
@@ -744,6 +849,174 @@ describe("local-executor real project filesystem, git and shell", () => {
       barrier.restore();
     }
   });
+  it.each([false, true])(
+    "waits for an active file tool and reports uncertain cleanup as interrupted (initial cleanup fails=%s)",
+    async (initialCleanupFails) => {
+      const root = makeTempDir();
+      const executor = new LocalProjectExecutor(root);
+      const approvals = new ApprovalManager();
+      const controller = new AbortController();
+      const payload = { path: "target.txt", content: "x".repeat(256 * 1024) };
+      const events: AgentEvent[] = [];
+      const protocolFailures: unknown[] = [];
+      let requests = 0;
+      // Only the provider response is a fixture. The SDK, approvals, file I/O,
+      // cancellation and terminal events all run through their production code.
+      const server = http.createServer((request, response) => {
+        void (async () => {
+          if (
+            request.url !== "/v1/responses" ||
+            request.headers.authorization !== "Bearer offline-fixture-key"
+          )
+            throw new Error("Unexpected loopback endpoint or key");
+          let body = "";
+          for await (const chunk of request) body += String(chunk);
+          expect((JSON.parse(body) as { model: string }).model).toBe("gpt-6.1-sol");
+          requests += 1;
+          if (requests !== 1) throw new Error("Unexpected model step after cancellation");
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          let sequence = 0;
+          const emit = (type: string, data: Record<string, unknown>) =>
+            response.write(
+              `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...data })}\n\n`,
+            );
+          const base = {
+            id: "resp_cleanup",
+            object: "response",
+            created_at: 1,
+            model: "gpt-6.1-sol",
+          };
+          const item = {
+            id: "item_cleanup",
+            type: "function_call",
+            call_id: "call_cleanup",
+            name: "write_file",
+          };
+          const args = JSON.stringify(payload);
+          emit("response.created", { response: { ...base, status: "in_progress" } });
+          emit("response.output_item.added", {
+            output_index: 0,
+            item: { ...item, arguments: "", status: "in_progress" },
+          });
+          emit("response.function_call_arguments.delta", {
+            output_index: 0,
+            item_id: item.id,
+            delta: args,
+          });
+          emit("response.function_call_arguments.done", {
+            output_index: 0,
+            item_id: item.id,
+            arguments: args,
+          });
+          const output = { ...item, arguments: args, status: "completed" };
+          emit("response.output_item.done", { output_index: 0, item: output });
+          emit("response.completed", {
+            response: {
+              ...base,
+              status: "completed",
+              output: [output],
+              usage: {
+                input_tokens: 12,
+                output_tokens: 8,
+                total_tokens: 20,
+                input_tokens_details: { cached_tokens: 0 },
+                output_tokens_details: { reasoning_tokens: 0 },
+              },
+            },
+          });
+          response.end();
+        })().catch((error: unknown) => {
+          protocolFailures.push(error);
+          response.destroy();
+        });
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing loopback port");
+      const loop = new NativeAgentLoop({
+        executor,
+        approvals,
+        providers: createLoopbackTestProviders(`http://127.0.0.1:${address.port}/v1`),
+      });
+      const cleanupStarted = deferred<void>();
+      const cleanup = executor.cleanup.bind(executor);
+      const cleanupSpy = vi.spyOn(executor, "cleanup").mockImplementation(async () => {
+        await cleanup();
+        cleanupStarted.resolve();
+        if (initialCleanupFails) throw new Error("deterministic initial cleanup failure");
+      });
+      const barrier = writeBarrier(executor.rootPath);
+      const unlink = fs.unlinkSync.bind(fs);
+      const unlinkFault = new Error("deterministic active file cleanup failure");
+      let unlinkSpy: ReturnType<typeof vi.spyOn> | undefined;
+      let settled = false;
+      const running = loop
+        .run({
+          runId: "run_cleanup",
+          projectId: "project_cleanup",
+          providerId: "openai",
+          modelId: "gpt-6.1-sol",
+          apiKey: "offline-fixture-key",
+          prompt: "Write a temporary fixture file",
+          signal: controller.signal,
+          onEvent(event) {
+            events.push(event);
+            if (event.type === "approval.required") {
+              expect(
+                approvals.resolve(String(event.payload.approvalId), "approve_once", {
+                  runId: event.runId,
+                  projectId: "project_cleanup",
+                  toolCallId: "call_cleanup",
+                  toolName: "write_file",
+                  payload,
+                }),
+              ).not.toBeNull();
+            }
+          },
+        })
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        const [temporary] = await barrier.waitFor(running);
+        unlinkSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
+          if (String(file) === temporary) throw unlinkFault;
+          return unlink(file);
+        });
+        controller.abort();
+        await cleanupStarted.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+        expect(
+          events.some((event) =>
+            ["run.cancelled", "run.failed", "run.completed"].includes(event.type),
+          ),
+        ).toBe(false);
+        barrier.release();
+        const result = await running;
+        expect(result.status).toBe("interrupted");
+        expect(result.errorMessage).toContain("cleanup failure");
+        expect(events.at(-1)).toMatchObject({ type: "run.failed", payload: { interrupted: true } });
+        expect(events.some((event) => event.type === "run.cancelled")).toBe(false);
+        expect(fs.existsSync(path.join(root, "target.txt"))).toBe(false);
+        expect(fs.existsSync(temporary!)).toBe(true);
+        expect(requests).toBe(1);
+        expect(protocolFailures).toEqual([]);
+      } finally {
+        controller.abort();
+        barrier.release();
+        await running.catch(() => undefined);
+        unlinkSpy?.mockRestore();
+        cleanupSpy.mockRestore();
+        barrier.restore();
+        approvals.finishRun("run_cleanup");
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+    15_000,
+  );
   it("reports failed temporary cleanup after a complete create without claiming save success", async () => {
     const root = makeTempDir();
     const executor = new LocalProjectExecutor(root);
@@ -766,9 +1039,14 @@ describe("local-executor real project filesystem, git and shell", () => {
       unlink.mockRestore();
     }
   });
-  it.each(["edit", "create"] as const)(
-    "an approval cannot overwrite an external %s made after approval",
-    async (kind) => {
+  it.each([
+    ["edit", "before"],
+    ["edit", "after"],
+    ["create", "before"],
+    ["create", "after"],
+  ] as const)(
+    "an approval cannot overwrite an external %s made %s the approval decision",
+    async (kind, timing) => {
       const root = makeTempDir();
       const executor = executorAt(root);
       const approvals = new ApprovalManager();
@@ -789,10 +1067,13 @@ describe("local-executor real project filesystem, git and shell", () => {
         const approved = await approvals.requestApproval(
           { ...binding, summary: "exact write", riskLevel: "write", idempotencyKey: "revision" },
           (request) => {
-            approvals.resolve(request.id, "approve_once", binding);
+            if (timing === "before")
+              fs.writeFileSync(path.join(root, "approved.txt"), "external after approval");
+            expect(approvals.resolve(request.id, "approve_once", binding)).not.toBeNull();
           },
         );
-        fs.writeFileSync(path.join(root, "approved.txt"), "external after approval");
+        if (timing === "after")
+          fs.writeFileSync(path.join(root, "approved.txt"), "external after approval");
         expect(approvals.consume(approved.request.id, binding)).toBe(true);
         await expect(dispatchAgentTool(executor, "write_file", binding.payload)).rejects.toThrow(
           "REVISION_CONFLICT",

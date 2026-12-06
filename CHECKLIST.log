@@ -2297,5 +2297,5 @@ CI：main及desktop/** push、PR至main、workflow_dispatch；source→package�
 排除：API Key、凭证、用户数据库、真实项目数据、node_modules和旧产物。未reset/clean/checkout，未推送或部署。
 当前验证：git diff --check退出0；本轮联合pnpm typecheck退出0，日志test-results/closure-resume/r0-typecheck.log；历史失败与旧构建产物保留，不继承历史PASS。
 下一步：保存本地WIP断点；完成R1真实回归及独立提交后进入R2。
-本次R1进度：恢复断点1023b80；启动前/重复取消确定性专项2/2、真实Executor IPC21/21，均exit0；原生首次完整20 containment+13 protocol通过，最终补强后另行复验。新增数据用例已复现4个失败，正在修复，不作产品放行。Electron生命周期增加独立HANDLE退出证据及带标识的安全清理；静态lint0、窗口验收待执行。
+本次R1进度：恢复断点1023b80、证据断点1422344；启动前/重复取消确定性专项2/2、真实Executor IPC21/21，均exit0；原生首次完整20 containment+13 protocol通过，最终补强后另行复验。数据已复现并修复删除绕过协作锁/取消与失败目录残留4失败，以及Agent清理时序2失败；最终定向122 PASS/6按scope过滤(默认全量再跑)，3包typecheck/lint/format/diff均0。本轮联合typecheck/lint亦0，format首轮待修；Electron实际窗口待执行。
 安装隔离：只读预检exit0，feature Enabled但HypervisorPresent=false；Hyper-V查询权限不足，既有VM不操作；INSTALLED_PRODUCT/DESK-11继续BLOCKED。

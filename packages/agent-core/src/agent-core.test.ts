@@ -142,6 +142,31 @@ describe("agent-core policy and approval manager", () => {
     },
   );
   it.each(["path", "content", "expectedRevision"] as const)(
+    "approval refuses a changed write %s before the decision and keeps the original binding",
+    async (field) => {
+      const approvals = new ApprovalManager();
+      let approvalId = "";
+      const pending = approvals.requestApproval(request, (created) => {
+        approvalId = created.id;
+      });
+      const payload = {
+        ...binding.payload,
+        [field]: field === "expectedRevision" ? "b".repeat(64) : "changed",
+      };
+      try {
+        expect(approvals.resolve(approvalId, "approve_once", { ...binding, payload })).toBeNull();
+        expect(approvals.listPending()).toHaveLength(1);
+        expect(approvals.consume(approvalId, { ...binding, payload })).toBe(false);
+        expect(approvals.resolve(approvalId, "approve_once", binding)).not.toBeNull();
+        expect((await pending).decision).toBe("approve_once");
+        expect(approvals.consume(approvalId, binding)).toBe(true);
+        expect(approvals.consume(approvalId, binding)).toBe(false);
+      } finally {
+        approvals.finishRun(context.runId);
+      }
+    },
+  );
+  it.each(["path", "content", "expectedRevision"] as const)(
     "approval cannot authorize a changed write %s after approval",
     async (field) => {
       const approvals = new ApprovalManager();

@@ -36,6 +36,26 @@ function exists(target: string): boolean {
 function revision(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
 }
+function fileWriteLockPath(target: string): string {
+  // Existing aliases (including Windows short names) and case share one lock.
+  const canonicalTarget = exists(target)
+    ? fs.realpathSync(target)
+    : path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
+  const identity = process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
+  return path.join(path.dirname(target), `.epowork-write-${revision(identity)}.lock`);
+}
+function acquireFileWriteLock(lockPath: string): number {
+  try {
+    return fs.openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw new Error(
+        "REVISION_CONFLICT: Another save owns this path, or a previous save left a lock requiring manual recovery",
+        { cause: error },
+      );
+    throw error;
+  }
+}
 
 export class FileWriteCleanupError extends AggregateError {
   readonly code = "FILE_WRITE_CLEANUP_FAILED";
@@ -175,33 +195,34 @@ export class LocalProjectExecutor implements AgentToolExecutor {
       throw new Error("REVISION_CONFLICT: Existing files require their current revision");
     }
     const parentRelative = path.relative(this.rootPath, path.dirname(target));
-    let parent = this.rootPath;
-    for (const part of parentRelative.split(path.sep).filter(Boolean)) {
-      parent = path.join(parent, part);
-      if (!exists(parent)) fs.mkdirSync(parent);
-      resolveInsideProject(this.rootPath, path.relative(this.rootPath, parent));
-    }
-    target = resolveInsideProject(this.rootPath, args.path);
     const temporary = path.join(path.dirname(target), `.epowork-${randomUUID()}.tmp`);
-    // Canonicalize existing aliases (including Windows short names) and case before
-    // deriving the shared lock. Missing files use their canonical existing parent.
-    const canonicalTarget = exists(target)
-      ? fs.realpathSync(target)
-      : path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
-    const lockIdentity =
-      process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
-    const lockPath = path.join(
-      path.dirname(target),
-      `.epowork-write-${revision(lockIdentity)}.lock`,
-    );
     const bytes = Buffer.from(args.content, "utf8");
+    const createdParents: string[] = [];
+    let lockPath: string | undefined;
     let handle: FileHandle | undefined;
     let lockFd: number | undefined;
     let ownsLock = false;
     let failure: unknown;
     let result!: FileWriteResult;
+    let committed = false;
     let ownsTemporary = false;
     try {
+      let parent = this.rootPath;
+      for (const part of parentRelative.split(path.sep).filter(Boolean)) {
+        signal?.throwIfAborted();
+        parent = path.join(parent, part);
+        if (!exists(parent)) {
+          try {
+            fs.mkdirSync(parent);
+            createdParents.push(parent);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          }
+        }
+        resolveInsideProject(this.rootPath, path.relative(this.rootPath, parent));
+      }
+      target = resolveInsideProject(this.rootPath, args.path);
+      lockPath = fileWriteLockPath(target);
       handle = await fs.promises.open(temporary, "wx", 0o600);
       ownsTemporary = true;
       for (let offset = 0; offset < bytes.length;) {
@@ -224,17 +245,8 @@ export class LocalProjectExecutor implements AgentToolExecutor {
       await setImmediate();
       signal?.throwIfAborted();
       resolveInsideProject(this.rootPath, args.path);
-      try {
-        lockFd = fs.openSync(lockPath, "wx", 0o600);
-        ownsLock = true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST")
-          throw new Error(
-            "REVISION_CONFLICT: Another save owns this path, or a previous save left a lock requiring manual recovery",
-            { cause: error },
-          );
-        throw error;
-      }
+      lockFd = acquireFileWriteLock(lockPath);
+      ownsLock = true;
       const current = exists(target) ? revision(this.readBuffer(args.path, signal)) : null;
       if (current !== prior) throw new Error("REVISION_CONFLICT: File changed while saving");
       signal?.throwIfAborted();
@@ -255,6 +267,7 @@ export class LocalProjectExecutor implements AgentToolExecutor {
         fs.renameSync(temporary, target);
         ownsTemporary = false;
       }
+      committed = true;
       result = { created, bytes: bytes.length, revision: revision(bytes) };
     } catch (error) {
       failure = error;
@@ -282,12 +295,23 @@ export class LocalProjectExecutor implements AgentToolExecutor {
         cleanupErrors.push(error);
       }
     }
-    if (ownsLock && lockFd === undefined) {
+    if (ownsLock && lockFd === undefined && lockPath !== undefined) {
       try {
         fs.unlinkSync(lockPath);
         ownsLock = false;
       } catch (error) {
         cleanupErrors.push(error);
+      }
+    }
+    if (!committed) {
+      // Only remove empty directories exclusively created by this save. Never
+      // recursively remove a parent that another editor may now be using.
+      for (const directory of createdParents.reverse()) {
+        try {
+          fs.rmdirSync(directory);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") cleanupErrors.push(error);
+        }
       }
     }
     if (cleanupErrors.length) {
@@ -309,8 +333,46 @@ export class LocalProjectExecutor implements AgentToolExecutor {
     const target = resolveInsideProject(this.rootPath, args.path);
     if (!exists(target)) return { deleted: false };
     if (!fs.lstatSync(target).isFile()) throw new Error("Only regular files may be deleted");
-    fs.unlinkSync(target);
-    return { deleted: true };
+    const lockPath = fileWriteLockPath(target);
+    const lockFd = acquireFileWriteLock(lockPath);
+    let failure: unknown;
+    let result!: { deleted: boolean };
+    try {
+      // Deletes must honor the same cross-process commit lock as saves. There is
+      // no await between validation, deletion and releasing this lock.
+      signal?.throwIfAborted();
+      resolveInsideProject(this.rootPath, args.path);
+      if (!exists(target)) result = { deleted: false };
+      else {
+        if (!fs.lstatSync(target).isFile()) throw new Error("Only regular files may be deleted");
+        fs.unlinkSync(target);
+        result = { deleted: true };
+      }
+    } catch (error) {
+      failure = error;
+    }
+    const cleanupErrors: unknown[] = [];
+    let closed = false;
+    try {
+      fs.closeSync(lockFd);
+      closed = true;
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    if (closed) {
+      try {
+        fs.unlinkSync(lockPath);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length) {
+      const error = new FileWriteCleanupError("", cleanupErrors, failure, lockPath);
+      this.fileCleanupFailures.push(error);
+      throw error;
+    }
+    if (failure !== undefined) throw failure;
+    return result;
   }
   async grepFiles(
     pattern: string,
