@@ -895,6 +895,10 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
   );
 
   it.sequential("fails closed when the native helper is missing or incompatible", async () => {
+    // run() spawns synchronously: a missing helper throws from statSync and an incompatible
+    // executable makes spawn itself throw (Windows loader rejects the image, reported as
+    // spawn UNKNOWN). The microtask wrapper turns that synchronous throw into the same
+    // rejection as an asynchronous spawn error/close event, so neither form is swallowed.
     await scenario("missing-job-helper", async (context) => {
       const sentinel = path.join(context.workDirectory, "missing-helper-sentinel.txt");
       const supervisor = new ProcessSupervisor({
@@ -909,8 +913,10 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
             { env: executableEnvironment() },
           ),
         ),
-      ).rejects.toThrow(/helper/i);
+      ).rejects.toMatchObject({ code: "ENOENT", syscall: "stat" });
       expect(fs.existsSync(sentinel)).toBe(false);
+      // No helper or target was ever created; confirm the failure left nothing behind.
+      await assertNoMarkerResiduals(context);
     });
     await scenario("incompatible-job-helper", async (context) => {
       const sentinel = path.join(context.workDirectory, "incompatible-helper-sentinel.txt");
@@ -926,8 +932,10 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
             { env: executableEnvironment() },
           ),
         ),
-      ).rejects.toThrow();
+        // The original spawn error reaches the caller unchanged; it is not replaced or hidden.
+      ).rejects.toMatchObject({ syscall: "spawn" });
       expect(fs.existsSync(sentinel)).toBe(false);
+      await assertNoMarkerResiduals(context);
     });
   });
 
