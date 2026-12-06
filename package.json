@@ -27,7 +27,7 @@
     "test:windows-job:smoke": "node scripts/test-windows-job-smoke.mjs",
     "test:unit": "vitest run packages/",
     "test:integration": "vitest run tests/integration",
-    "test:e2e": "playwright test",
+    "test:e2e": "node scripts/build-windows-job.mjs --test && playwright test",
     "test:watch": "vitest",
     "db:migrate:local": "pnpm --filter @ai-workspace/web exec wrangler d1 migrations apply ai-workspace-db --local"
   },

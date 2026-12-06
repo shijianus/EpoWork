@@ -1,7 +1,64 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { test, expect } from "./fixtures/desktop";
+import { createInterface } from "node:readline";
+import { test, expect, repositoryRoot } from "./fixtures/desktop";
+
+function independentObserver(pid: number) {
+  const records: Array<Record<string, unknown>> = [];
+  const child = spawn(
+    path.join(repositoryRoot, "apps/desktop/dist/native/epowork-job-probe.exe"),
+    ["--process", String(pid), "--watch", "30000"],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let resolveReady!: () => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", (line) => {
+    try {
+      const record = JSON.parse(line) as Record<string, unknown>;
+      records.push(record);
+      if (record.event === "watching" && record.pid === pid && record.heldHandle === true)
+        resolveReady();
+    } catch (error) {
+      rejectReady(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+  let diagnostic = "";
+  child.stderr.on("data", (chunk: Buffer) => (diagnostic += chunk.toString()));
+  const result = new Promise<{ code: number | null; records: typeof records; diagnostic: string }>(
+    (resolve) => {
+      child.once("error", (error) => {
+        rejectReady(error);
+        resolve({ code: null, records, diagnostic: error.message });
+      });
+      child.once("close", (code) => {
+        rejectReady(new Error(`Observer exited before acquiring process ${pid}: ${diagnostic}`));
+        resolve({ code, records, diagnostic });
+      });
+    },
+  );
+  return { pid, ready, result };
+}
+
+function cleanupMarkedProcess(pid: number, marker: string): void {
+  // Keep an OS handle open while checking identity; terminate that handle, never a reused PID.
+  const command = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class EpoFixtureCleanup { [DllImport("kernel32.dll", SetLastError=true)] public static extern bool TerminateProcess(IntPtr handle, uint code); }';
+$target = Get-Process -Id ${pid} -ErrorAction SilentlyContinue;
+if ($target) { try { $handle = $target.Handle; $entry = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($entry -and $entry.CommandLine.Contains('${marker}') -and [Math]::Abs(($target.StartTime.ToUniversalTime() - $entry.CreationDate.ToUniversalTime()).TotalMilliseconds) -lt 1) { if (-not $target.HasExited) { if (-not [EpoFixtureCleanup]::TerminateProcess($handle,137)) { throw 'Fixture handle termination failed' }; if (-not $target.WaitForExit(5000)) { throw 'Fixture remained alive after cleanup' } } } elseif (-not $target.HasExited) { throw 'Fixture identity no longer matches; refusing termination' } } finally { $target.Dispose() } }
+`;
+  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    windowsHide: true,
+    timeout: 15_000,
+    stdio: "pipe",
+  });
+}
 
 interface ProcessEvidence {
   pid: number;
@@ -35,6 +92,7 @@ for (const mode of ["graceful", "abrupt"] as const) {
     desktop,
   }, info) => {
     test.skip(process.platform !== "win32", "Requires real Windows Job Objects");
+    const marker = `epowork-lifecycle-${randomUUID()}`;
     fs.mkdirSync(desktop.projectDir, { recursive: true });
     fs.writeFileSync(
       path.join(desktop.projectDir, "package.json"),
@@ -43,19 +101,21 @@ for (const mode of ["graceful", "abrupt"] as const) {
     fs.writeFileSync(
       path.join(desktop.projectDir, "descendant.mjs"),
       `import fs from 'node:fs';
-fs.writeFileSync('descendant.json', JSON.stringify({pid:process.pid,ppid:process.ppid}));
+fs.writeFileSync('descendant.json', JSON.stringify({pid:process.pid,ppid:process.ppid,marker:${JSON.stringify(marker)}}));
 setInterval(() => {}, 1000);
 `,
     );
     fs.writeFileSync(
       path.join(desktop.projectDir, "parent.mjs"),
       `import fs from 'node:fs'; import {spawn} from 'node:child_process'; import path from 'node:path';
-fs.writeFileSync('parent.json', JSON.stringify({pid:process.pid,ppid:process.ppid}));
-spawn(process.execPath,[path.resolve('descendant.mjs')],{detached:true,stdio:'ignore'}).unref();
+fs.writeFileSync('parent.json', JSON.stringify({pid:process.pid,ppid:process.ppid,marker:${JSON.stringify(marker)}}));
+spawn(process.execPath,[path.resolve('descendant.mjs'),${JSON.stringify(marker)}],{detached:true,stdio:'ignore'}).unref();
 setInterval(() => {}, 1000);
 `,
     );
     const fixturePids = new Set<number>();
+    const observers: Array<ReturnType<typeof independentObserver>> = [];
+    let observations: Array<Awaited<ReturnType<typeof independentObserver>["result"]>> = [];
     const cleanupErrors: unknown[] = [];
     const pids: number[] = [];
     let before: ProcessEvidence[] = [];
@@ -71,8 +131,8 @@ setInterval(() => {}, 1000);
       );
       await desktop.setNativeBuildDecision(0);
       await desktop.page.evaluate(
-        async (id) => window.epocanvas.projects.startBuild(id, "node parent.mjs"),
-        project.id,
+        async ({ id, command }) => window.epocanvas.projects.startBuild(id, command),
+        { id: project.id, command: `node parent.mjs ${marker}` },
       );
       const descendantFile = path.join(desktop.projectDir, "descendant.json");
       await expect.poll(() => fs.existsSync(descendantFile)).toBe(true);
@@ -104,6 +164,8 @@ setInterval(() => {}, 1000);
       expect(before.find((entry) => entry.pid === parent.pid)?.jobMember).toBe(true);
       expect(before.find((entry) => entry.pid === descendant.pid)?.jobMember).toBe(true);
       expect(descendant.ppid).toBe(parent.pid);
+      observers.push(...pids.map(independentObserver));
+      await Promise.all(observers.map((observer) => observer.ready));
       await desktop.capture(`before-${mode}-exit`);
       if (mode === "graceful") await desktop.stop();
       else {
@@ -112,6 +174,19 @@ setInterval(() => {}, 1000);
         );
         expect(desktop.app.process().kill("SIGKILL")).toBe(true);
         await exited;
+      }
+      observations = await Promise.all(observers.map((observer) => observer.result));
+      for (const [index, observation] of observations.entries()) {
+        expect(observation.code).toBe(0);
+        expect(observation.records).toContainEqual(
+          expect.objectContaining({
+            event: "observed-exit",
+            pid: observers[index]!.pid,
+            alive: false,
+            heldHandle: true,
+            exitCode: expect.any(Number),
+          }),
+        );
       }
       await expect.poll(() => pids.filter(alive), { timeout: 15_000 }).toEqual([]);
       after = snapshot(pids);
@@ -122,9 +197,12 @@ setInterval(() => {}, 1000);
         const file = path.join(desktop.projectDir, name);
         try {
           if (!fs.existsSync(file)) continue;
-          const { pid } = JSON.parse(fs.readFileSync(file, "utf8")) as { pid: number };
-          if (!Number.isSafeInteger(pid) || pid <= 0) {
-            discoveryErrors.push(`Invalid fixture PID in ${name}`);
+          const { pid, marker: recordedMarker } = JSON.parse(fs.readFileSync(file, "utf8")) as {
+            pid: number;
+            marker: string;
+          };
+          if (!Number.isSafeInteger(pid) || pid <= 0 || recordedMarker !== marker) {
+            discoveryErrors.push(`Invalid fixture identity in ${name}`);
             continue;
           }
           fixturePids.add(pid);
@@ -139,6 +217,7 @@ setInterval(() => {}, 1000);
           platform: process.platform,
           before,
           after,
+          observers: observations,
           discoveryErrors,
           exitStatus: {
             electron: electronProcess?.exitCode ?? null,
@@ -160,7 +239,7 @@ setInterval(() => {}, 1000);
         // Failure cleanup is limited to the exact fixture PIDs retained by this test.
         for (const pid of fixturePids) {
           try {
-            if (alive(pid)) process.kill(pid, "SIGKILL");
+            if (alive(pid)) cleanupMarkedProcess(pid, marker);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ESRCH") cleanupErrors.push(error);
           }

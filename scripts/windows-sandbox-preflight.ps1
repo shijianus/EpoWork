@@ -75,11 +75,14 @@ try {
   }
 
   try {
-    $feature = Get-WindowsOptionalFeature -Online -FeatureName "Containers-DisposableClientVM" -ErrorAction Stop
+    $feature = Get-CimInstance -ClassName Win32_OptionalFeature -ErrorAction Stop | Where-Object Name -eq "Containers-DisposableClientVM"
+    if (-not $feature) { throw "Sandbox optional-feature status was not reported." }
+    $state = switch ($feature.InstallState) { 1 { "Enabled" } 2 { "Disabled" } 3 { "Absent" } default { "Unknown" } }
     $evidence.sandbox = [ordered]@{
       feature = "Containers-DisposableClientVM"
-      state = [string]$feature.State
-      available = ([string]$feature.State -eq "Enabled")
+      state = $state
+      available = ($feature.InstallState -eq 1)
+      source = "Win32_OptionalFeature"
       check = "READ_ONLY"
     }
   } catch {

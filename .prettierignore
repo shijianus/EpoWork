@@ -1,5 +1,6 @@
 dist/
 release/
+delivery/
 .wrangler/
 node_modules/
 coverage/

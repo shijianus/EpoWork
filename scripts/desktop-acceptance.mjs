@@ -91,37 +91,39 @@ function run(commandName, commandArgs, options = {}) {
   };
 }
 
-function git(...parameters) {
-  return execFileSync("git", ["-C", root, ...parameters], {
-    encoding: "utf8",
-    windowsHide: true,
-    maxBuffer: 32 * 1024 * 1024,
-  }).trim();
-}
-
-function currentSourceSnapshot() {
-  const trackedFiles = git("ls-files", "-z")
+export function currentSourceSnapshot(sourceRoot = root) {
+  const snapshotGit = (...parameters) =>
+    execFileSync("git", ["-C", sourceRoot, ...parameters], {
+      encoding: "utf8",
+      windowsHide: true,
+      maxBuffer: 32 * 1024 * 1024,
+    }).trim();
+  const trackedFiles = snapshotGit("ls-files", "-z")
     .split("\0")
     .filter(Boolean)
     .map((file) => {
-      const absolute = path.join(root, file);
+      const absolute = path.join(sourceRoot, file);
       return { path: file, ...fileMeta(absolute, file) };
     });
-  const statusText = git("status", "--porcelain=v1", "--untracked-files=all");
-  const packageJson = fileMeta(path.join(root, "package.json"));
-  const lockfile = fileMeta(path.join(root, "pnpm-lock.yaml"));
+  const statusText = snapshotGit("status", "--porcelain=v1", "--untracked-files=all");
+  const packageJson = fileMeta(path.join(sourceRoot, "package.json"), "package.json");
+  const lockfile = fileMeta(path.join(sourceRoot, "pnpm-lock.yaml"), "pnpm-lock.yaml");
   if (!packageJson.exists || !lockfile.exists)
     fail("Root package.json and pnpm-lock.yaml are required");
   const sourceTreeSha256 = crypto
     .createHash("sha256")
-    .update(JSON.stringify(trackedFiles))
+    .update(
+      JSON.stringify(
+        trackedFiles.map(({ path, exists, bytes, sha256 }) => ({ path, exists, bytes, sha256 })),
+      ),
+    )
     .digest("hex");
   return {
-    gitSha: git("rev-parse", "HEAD"),
+    gitSha: snapshotGit("rev-parse", "HEAD"),
     dirty: Boolean(statusText),
     status: statusText ? statusText.split(/\r?\n/) : [],
     sourceTreeSha256,
-    treeHashAlgorithm: "sha256(json(sorted git ls-files working-tree hashes))",
+    treeHashAlgorithm: "sha256(json(sorted git ls-files {path,exists,bytes,sha256}))",
     packageJson,
     lockfile,
     packageJsonSha256: packageJson.sha256,

@@ -8,6 +8,18 @@ Initial SHA `48ebbb812ac1df07eeb4e78b356415d3d24db498`, branch `desktop/stage1-r
 
 Fresh `pnpm typecheck` exited **0** across all workspace checks; raw output and real exit are captured in `test-results/closure-resume/r0-typecheck.log`. No test from earlier sections is claimed for this source. Original failed/interrupted containment run and protocol rerun logs remain intact. Product gates remain IN_PROGRESS/BLOCKED; no paid Provider request, install/uninstall, push or deployment was executed.
 
+Resumed R1 progress (not final source acceptance):
+
+| Command                                                                                                                                                        | Exit | Observed result                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------- |
+| `pnpm exec vitest run packages/local-executor/src/process-host.cancellation.test.ts --maxWorkers=1 --no-file-parallelism --retry=0`                            | 0    | 2/2 deterministic pre-start/repeated cancellation tests                                                             |
+| `pnpm exec vitest run tests/integration/desktop-executor-ipc.test.ts --maxWorkers=1 --no-file-parallelism --retry=0 --reporter=verbose`                        | 0    | 21/21 real bundled executor/IPC tests; original timeout assertion retained                                          |
+| `pnpm exec eslint tests/e2e/windows-lifecycle.spec.ts`                                                                                                         | 0    | Independent observer and handle-bound emergency cleanup static checks                                               |
+| PowerShell `Parser.ParseFile` on both acceptance/preflight scripts                                                                                             | 0    | Both scripts parse; no installer executed                                                                           |
+| `powershell.exe -NoProfile -NonInteractive -File scripts/windows-sandbox-preflight.ps1 -OutputDirectory test-results/closure-resume/sandbox-preflight-current` | 0    | BLOCKED_OR_UNKNOWN: feature Enabled, HypervisorPresent false; no elevation, VM modification, host install/uninstall |
+
+Raw logs are under `test-results/closure-resume/`. Native first complete rerun passed 20 containment + 13 protocol cases, exit 0; final native changes and a separate final rerun remain in progress. Data regressions reproduced four failures before repair; original logs are retained by the data suite and final results will follow. Electron lifecycle now opens independent process HANDLE observers before termination and identifies emergency cleanup targets using unique markers and held handles. Runtime validation of that change is pending. The source E2E command compiles the external native test observer before launching the zero-retry sandboxed windows; test/probe helpers remain excluded from the product.
+
 ## CLOSE-R1 current-source verification (2026-12-06)
 
 Entry: clean `desktop/stage1-readiness`, HEAD `48ebbb8`. Windows x64, Node v24.14.0, pnpm 10.34.5. Runs use one worker and zero retries. Commands and their observed exit codes are recorded here; raw logs are retained separately in `test-results/close-r1/`. No NSIS release, paid Provider calls or remote actions are part of R1.

@@ -99,19 +99,21 @@ The backup covers conversations, messages, task events, usage, model preferences
 
 ## 9. Windows internal candidate acceptance
 
-Build from a clean, reviewed local commit. No publishing or signing credential is needed for the internal unsigned installer:
+Build from a clean, reviewed local commit. No publishing or signing credential is needed for the internal unsigned installer. Before packaging, archive any historical `apps/desktop/release/` output outside the repository (for example, `../EpoWork-release-archive/<timestamp>/`), preserving its files and evidence. The package wrapper requires the release directory to be absent or empty. Keep that archive as historical recovery evidence.
+
+Use a new, empty evidence directory for each attempt. The sequence below uses `test-results/provenance/current/`; preserve any earlier evidence before choosing this path:
 
 ```powershell
 $sourceSha = git rev-parse HEAD
-node scripts/desktop-acceptance.mjs source --expect-source-sha $sourceSha --require-clean --output test-results/provenance/source-manifest.json
-pnpm package:win
-node scripts/desktop-acceptance.mjs artifacts --manifest test-results/provenance/source-manifest.json --expect-source-sha $sourceSha --require-clean --output test-results/provenance/artifact-manifest.json
+node scripts/desktop-acceptance.mjs source --expect-source-sha $sourceSha --require-clean --output test-results/provenance/current/source-manifest.json
+node scripts/desktop-acceptance.mjs package --source-manifest test-results/provenance/current/source-manifest.json --output test-results/provenance/current/artifact-manifest.json
+node scripts/desktop-acceptance.mjs verify --manifest test-results/provenance/current/artifact-manifest.json --expect-source-sha $sourceSha --installer "<absolute Setup.exe path>" --require-clean
 ```
 
 The manifest binds tracked source, lockfile, NSIS installer, packaged EXE and ASAR hashes. Keep the manifest with the installer. Run installed-product acceptance only on a disposable clean Windows host with no existing EpoCanvas install; a temporary install path alone does not isolate HKCU or shortcut effects.
 
 ```powershell
-./scripts/desktop-acceptance.ps1 -Installer "<absolute Setup.exe path>" -Manifest "<artifact-manifest.json path>" -ExpectedSourceSha $sourceSha -RequireCleanSource -AllowInstall -ConfirmIsolatedWindowsHost -AllowUninstall
+./scripts/desktop-acceptance.ps1 -Installer "<absolute Setup.exe path>" -Manifest "test-results/provenance/current/artifact-manifest.json" -ExpectedSourceSha $sourceSha -RequireCleanSource -AllowInstall -ConfirmIsolatedWindowsHost -ConfirmDisposableHost -AllowUninstall
 ```
 
 These switches are operator authorization, not a claim that the current computer is disposable. The script refuses an existing install, tests the actual installed executable with a separate data directory, and retains evidence and user data. Uninstall is separately gated. Installed builds deliberately skip the unpackaged loopback-provider suite; live AI workflows require their own explicit provider authorization. Windows 10/11, upgrade and abnormal-install cases still require separate recorded coverage. See [Stage 1 acceptance](docs/desktop-product-acceptance.md).
