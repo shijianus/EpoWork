@@ -268,6 +268,8 @@ export class NativeAgentLoop implements AgentAdapter {
           await emit("tool.completed", { toolCallId, toolName, output });
           return output;
         } catch (error) {
+          if (error instanceof Error && error.name === "WindowsJobInterruptedError")
+            cleanupFailed = true;
           await emit("tool.failed", {
             toolCallId,
             toolName,

@@ -28,6 +28,7 @@ interface BuildState {
   stdout: string;
   stderr: string;
   exitCode?: number;
+  timedOut?: boolean;
   terminal: boolean;
 }
 type BuildEvent = Parameters<Parameters<Window["epocanvas"]["projects"]["onBuildEvent"]>[0]>[0];
@@ -146,15 +147,16 @@ export function ProjectsView({
   const applyBuildEvent = useCallback(
     (event: BuildEvent) => {
       const current = buildRef.current;
-      if (!current || current.id !== event.buildId) return;
+      if (!current || current.id !== event.buildId || current.terminal) return;
       const next = { ...current };
       if (event.type === "stdout") next.stdout += event.text ?? "";
       if (event.type === "stderr") next.stderr += event.text ?? "";
       if (event.type === "started") next.phase = "Running";
-      if (["completed", "cancelled", "error"].includes(event.type)) {
+      if (["completed", "cancelled", "failed", "interrupted", "error"].includes(event.type)) {
         next.terminal = true;
         next.phase = event.type;
         next.exitCode = event.exitCode;
+        next.timedOut = event.timedOut;
         setCancelling(false);
         if (event.message) next.stderr += `${event.message}\n`;
         void loadGit(current.projectId);
@@ -672,10 +674,20 @@ export function ProjectsView({
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <Badge
                           tone={
-                            build.exitCode === 0 ? "success" : build.terminal ? "warning" : "accent"
+                            build.exitCode === 0
+                              ? "success"
+                              : ["failed", "interrupted", "error"].includes(build.phase)
+                                ? "danger"
+                                : build.terminal
+                                  ? "warning"
+                                  : "accent"
                           }
                         >
-                          {build.exitCode != null ? `Exit ${build.exitCode}` : build.phase}
+                          {build.timedOut
+                            ? "Timed out"
+                            : build.exitCode != null
+                              ? `Exit ${build.exitCode}`
+                              : build.phase}
                         </Badge>
                         <span className="font-mono">{build.command}</span>
                         <span>{projects.find((item) => item.id === build.projectId)?.name}</span>

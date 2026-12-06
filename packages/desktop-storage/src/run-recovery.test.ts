@@ -136,6 +136,105 @@ describe("desktop run integrity and recovery", () => {
     expect((await runs.listEvents(run.id)).map((item) => item.seq)).toEqual([1, 2]);
   });
 
+  it("rejects new events after a terminal transition while keeping exact duplicates idempotent", async () => {
+    const { runs } = fixture();
+    const run = await runs.create(runInput);
+    await runs.updateStatus(run.id, { status: "running" });
+    const started: AgentEvent = {
+      id: "evt-terminal-guard-start",
+      runId: run.id,
+      seq: 1,
+      timestamp: new Date().toISOString(),
+      type: "run.started",
+      payload: {},
+    };
+    const completed: AgentEvent = {
+      id: "evt-terminal-guard-complete",
+      runId: run.id,
+      seq: 2,
+      timestamp: new Date().toISOString(),
+      type: "run.completed",
+      payload: {},
+    };
+    await runs.appendEvent(started);
+    await runs.appendEventWithStatus(completed, { status: "completed" });
+    expect(await runs.appendEventWithStatus(completed, { status: "completed" })).toEqual({
+      inserted: false,
+      seq: 2,
+    });
+    await expect(
+      runs.appendEvent({
+        id: "evt-terminal-late",
+        runId: run.id,
+        seq: 3,
+        timestamp: new Date().toISOString(),
+        type: "run.failed",
+        payload: { error: "late failure" },
+      }),
+    ).rejects.toThrow("Run is terminal");
+    expect((await runs.findById(run.id))?.status).toBe("completed");
+    expect((await runs.listEvents(run.id)).map((event) => event.id)).toEqual([
+      started.id,
+      completed.id,
+    ]);
+  });
+
+  it("serializes cancellation and completion races without replacing a terminal event", async () => {
+    const { runs } = fixture();
+    for (const first of ["cancelled", "completed"] as const) {
+      const run = await runs.create(runInput);
+      await runs.updateStatus(run.id, { status: "running" });
+      const cancel = async () => {
+        await runs.transitionWithEvent(
+          run.id,
+          { status: "cancelling" },
+          { type: "run.cancelling", payload: { reason: "cancel requested" } },
+        );
+        return runs.transitionWithEvent(
+          run.id,
+          { status: "cancelled" },
+          { type: "run.cancelled", payload: { reason: "cancelled" } },
+        );
+      };
+      const complete = () =>
+        runs.transitionWithEvent(
+          run.id,
+          { status: "completed" },
+          { type: "run.completed", payload: { inputTokens: 1, outputTokens: 1 } },
+        );
+      const outcomes = await Promise.allSettled(
+        first === "cancelled" ? [cancel(), complete()] : [complete(), cancel()],
+      );
+      expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(outcomes.filter((result) => result.status === "rejected")).toHaveLength(1);
+      expect((await runs.findById(run.id))?.status).toBe(first);
+      const events = await runs.listEvents(run.id);
+      expect(events.map((event) => event.type)).toEqual(
+        first === "cancelled" ? ["run.cancelling", "run.cancelled"] : ["run.completed"],
+      );
+    }
+  });
+
+  it("rolls back the event when the run-state update fails", async () => {
+    const { raw, runs } = fixture();
+    const run = await runs.create(runInput);
+    await runs.updateStatus(run.id, { status: "running" });
+    raw.exec(
+      `CREATE TRIGGER fail_run_status BEFORE UPDATE ON runs
+       WHEN OLD.id = '${run.id}' AND NEW.status = 'interrupted'
+       BEGIN SELECT RAISE(ABORT, 'injected run status update failure'); END;`,
+    );
+    await expect(
+      runs.transitionWithEvent(
+        run.id,
+        { status: "interrupted", errorMessage: "interrupted" },
+        { type: "run.failed", payload: { interrupted: true } },
+      ),
+    ).rejects.toThrow("injected run status update failure");
+    expect((await runs.findById(run.id))?.status).toBe("running");
+    expect(await runs.listEvents(run.id)).toEqual([]);
+  });
+
   it("rolls back a failed second transition write and recovers exactly once after reopening SQLite", async () => {
     const { raw, runs, restart } = fixture();
     const run = await runs.create(runInput);

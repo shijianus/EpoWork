@@ -88,9 +88,9 @@ describe("agent-core policy and approval manager", () => {
     const readFileSnapshot = vi.fn(async () => snapshot);
     const executor = { readFileSnapshot } as unknown as AgentToolExecutor;
 
-    await expect(
-      dispatchAgentTool(executor, "read_file", { path: "src/a.ts" }),
-    ).resolves.toEqual(snapshot);
+    await expect(dispatchAgentTool(executor, "read_file", { path: "src/a.ts" })).resolves.toEqual(
+      snapshot,
+    );
     expect(readFileSnapshot).toHaveBeenCalledWith("src/a.ts", undefined);
     expect(
       parseAgentToolInput("write_file", {

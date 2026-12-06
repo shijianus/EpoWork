@@ -22,6 +22,150 @@ export interface WindowsJobCommandOptions {
   windowsVerbatimArguments?: boolean;
 }
 
+/** Constructed only after native cleanup and helper exit have both been verified. */
+export class WindowsJobAbortError extends DOMException {
+  constructor() {
+    super("Aborted after Windows Job cleanup", "AbortError");
+  }
+}
+
+export class WindowsJobInterruptedError extends Error {
+  constructor(readonly reason: string) {
+    super(`Windows Job execution interrupted (${reason})`);
+    this.name = "WindowsJobInterruptedError";
+  }
+}
+
+export interface WindowsJobProtocolIdentity {
+  token: string;
+  helperPid: number;
+  ownerPid: number;
+  ancestorPid: number;
+  onEvent?: (event: WindowsJobEvent) => void;
+}
+
+const PROTOCOL_VERSION = 1;
+const COMPLETION_REASONS = new Set([
+  "exited",
+  "cancel",
+  "timeout",
+  "cleanup",
+  "owner-exit",
+  "ancestor-exit",
+  "disconnect",
+]);
+const isUInt32 = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffff_ffff;
+const isPid = (value: unknown): value is number => isUInt32(value) && value > 0;
+
+/** Validates the dedicated helper-status stream; target stdout/stderr are not protocol input. */
+export class WindowsJobProtocol {
+  private readonly prefix: string;
+  private state: "start" | "ready" | "complete" | "error" = "start";
+  private readyEvent: WindowsJobEvent | undefined;
+  private completeEvent: WindowsJobEvent | undefined;
+  private nativeError: WindowsJobEvent | undefined;
+  private protocolError: Error | undefined;
+
+  constructor(private readonly identity: WindowsJobProtocolIdentity) {
+    this.prefix = `\x1eEPOJOB:${identity.token}:`;
+  }
+
+  acceptLine(line: string): void {
+    if (this.protocolError) throw this.protocolError;
+    try {
+      if (!line.startsWith(this.prefix))
+        throw new Error("Unauthenticated Windows Job status record");
+      const value: unknown = JSON.parse(line.slice(this.prefix.length));
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("Invalid Windows Job status object");
+      const event = value as WindowsJobEvent;
+      if (event.protocolVersion !== PROTOCOL_VERSION || typeof event.event !== "string")
+        throw new Error("Unsupported Windows Job protocol version or event");
+
+      if (event.event === "error") {
+        if (
+          this.state === "complete" ||
+          typeof event.operation !== "string" ||
+          !isUInt32(event.win32Error)
+        )
+          throw new Error("Invalid Windows Job error event");
+        this.state = "error";
+        this.nativeError ??= event;
+      } else if (this.state === "error" || this.state === "complete") {
+        throw new Error("Windows Job status followed a terminal event");
+      } else if (event.event === "ready") {
+        if (this.state !== "start")
+          throw new Error("Duplicate or out-of-order Windows Job ready event");
+        this.validateIdentity(event);
+        if (
+          !isPid(event.pid) ||
+          event.jobAssigned !== true ||
+          event.limitFlags !== 0x2000 ||
+          typeof event.ownerInJob !== "boolean" ||
+          typeof event.ancestorInJob !== "boolean"
+        )
+          throw new Error("Windows Job assignment was not confirmed");
+        this.readyEvent = event;
+        this.state = "ready";
+      } else if (event.event === "inspect") {
+        if (this.state !== "ready") throw new Error("Out-of-order Windows Job inspect event");
+        this.validateIdentity(event);
+        if (!Array.isArray(event.pids) || !event.pids.every(isPid))
+          throw new Error("Invalid Windows Job inspection PID list");
+      } else if (event.event === "complete") {
+        if (this.state !== "ready") throw new Error("Out-of-order Windows Job complete event");
+        this.validateIdentity(event);
+        if (
+          event.pid !== this.readyEvent?.pid ||
+          typeof event.reason !== "string" ||
+          !COMPLETION_REASONS.has(event.reason) ||
+          !isUInt32(event.exitCode) ||
+          (event.reason === "timeout" && event.exitCode !== 124) ||
+          (event.reason !== "exited" && event.reason !== "timeout" && event.exitCode !== 130) ||
+          event.activeProcesses !== 0 ||
+          !Array.isArray(event.pids) ||
+          event.pids.length !== 0
+        )
+          throw new Error("Windows Job cleanup or completion identity was not confirmed");
+        this.completeEvent = event;
+        this.state = "complete";
+      } else {
+        throw new Error(`Unknown Windows Job status event: ${event.event}`);
+      }
+      this.identity.onEvent?.(event);
+    } catch (error) {
+      this.protocolError = error instanceof Error ? error : new Error(String(error));
+      throw this.protocolError;
+    }
+  }
+
+  finish(helperCode: number | null, helperSignal: NodeJS.Signals | null): WindowsJobEvent {
+    if (this.protocolError) throw this.protocolError;
+    if (this.nativeError)
+      throw new Error(
+        `Windows Job containment failed (${String(this.nativeError.operation)}, Win32 ${String(this.nativeError.win32Error)}). Execution was not permitted outside a Job.`,
+      );
+    if (!this.completeEvent)
+      throw new Error("Windows Job cleanup was not confirmed; execution interrupted");
+    if (helperSignal || helperCode === null)
+      throw new Error("Windows Job helper exited unexpectedly; execution interrupted");
+    if (helperCode >>> 0 !== this.completeEvent.exitCode)
+      throw new Error("Windows Job completion exit code did not match the helper process");
+    return this.completeEvent;
+  }
+
+  private validateIdentity(event: WindowsJobEvent): void {
+    if (
+      event.helperPid !== this.identity.helperPid ||
+      event.ownerPid !== this.identity.ownerPid ||
+      event.ancestorPid !== this.identity.ancestorPid ||
+      !isPid(event.pid)
+    )
+      throw new Error("Windows Job status process identity mismatch");
+  }
+}
+
 export function windowsJobHelperPath(): string {
   const directory =
     typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
@@ -65,11 +209,12 @@ export function startWindowsJob(
     throw new Error("An absolute Windows Job helper executable is required");
   const executable = executablePath(file, options.env);
   const token = randomBytes(16).toString("hex");
-  const prefix = `\x1eEPOJOB:${token}:`;
   const timeoutMs = Math.min(300_000, Math.max(1, options.timeoutMs ?? 60_000));
   const child = spawn(
     helper,
     [
+      "--protocol",
+      String(PROTOCOL_VERSION),
       "--owner",
       String(process.pid),
       "--ancestor",
@@ -82,16 +227,26 @@ export function startWindowsJob(
       executable,
       ...args,
     ],
-    { cwd, env: options.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
+    { cwd, env: options.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "pipe"] },
   );
+  const statusStream = child.stdio[3]!;
+  const protocol = new WindowsJobProtocol({
+    token,
+    helperPid: child.pid ?? 0,
+    ownerPid: process.pid,
+    ancestorPid: process.ppid,
+    onEvent: (event) => {
+      supervisor.onEvent?.(event);
+      if (event.event === "ready" && !options.signal?.aborted && !stopPromise && !protocolError)
+        child.stdin.write("go\n");
+    },
+  });
   const maximumOutput = 256 * 1024;
+  const maximumStatusLine = 16 * 1024 * 1024;
   let stdout: Buffer = Buffer.alloc(0);
   let stderr: Buffer = Buffer.alloc(0);
-  let pending = "";
-  const decoder = new StringDecoder("utf8");
-  let ready: WindowsJobEvent | undefined;
-  let complete: WindowsJobEvent | undefined;
-  let nativeError: WindowsJobEvent | undefined;
+  let pendingStatus = "";
+  const statusDecoder = new StringDecoder("utf8");
   let protocolError: Error | undefined;
   let aborted = false;
   let timedOut = false;
@@ -101,62 +256,57 @@ export function startWindowsJob(
     current.length >= maximumOutput
       ? current
       : Buffer.concat([current, chunk.subarray(0, maximumOutput - current.length)]);
-  const line = (value: string) => {
-    if (!value.startsWith(prefix)) {
-      stderr = append(stderr, Buffer.from(value));
-      return;
+  const failProtocol = (error: unknown) => {
+    protocolError ??= error instanceof Error ? error : new Error(String(error));
+    void stop("cleanup").catch(() => undefined);
+  };
+  const statusChunk = (chunk: Buffer) => {
+    if (protocolError) return;
+    pendingStatus += statusDecoder.write(chunk);
+    let end: number;
+    while ((end = pendingStatus.indexOf("\n")) !== -1) {
+      if (end > maximumStatusLine) {
+        failProtocol(new Error("Windows Job status record exceeded its size limit"));
+        return;
+      }
+      let record = pendingStatus.slice(0, end);
+      pendingStatus = pendingStatus.slice(end + 1);
+      if (record.endsWith("\r")) record = record.slice(0, -1);
+      try {
+        protocol.acceptLine(record);
+      } catch (error) {
+        failProtocol(error);
+        return;
+      }
     }
-    try {
-      const event = JSON.parse(value.slice(prefix.length)) as WindowsJobEvent;
-      if (!event || typeof event.event !== "string") throw new Error("Invalid Job status");
-      if (event.event === "ready") ready = event;
-      else if (event.event === "complete") complete = event;
-      else if (event.event === "error") nativeError = event;
-      supervisor.onEvent?.(event);
-    } catch {
-      protocolError = new Error("Invalid Windows Job helper status");
-      child.stdin.end("cleanup\n");
+    if (pendingStatus.length > maximumStatusLine) {
+      failProtocol(new Error("Windows Job status record exceeded its size limit"));
     }
   };
   child.stdout.on("data", (chunk: Buffer) => {
     stdout = append(stdout, chunk);
   });
   child.stderr.on("data", (chunk: Buffer) => {
-    pending += decoder.write(chunk);
-    let end: number;
-    while ((end = pending.indexOf("\n")) !== -1) {
-      line(pending.slice(0, end + 1));
-      pending = pending.slice(end + 1);
-    }
-    // Keep memory bounded even for a hostile command that never writes a newline.
-    if (pending.length > maximumOutput) {
-      const keep = prefix.length;
-      stderr = append(stderr, Buffer.from(pending.slice(0, -keep)));
-      pending = pending.slice(-keep);
-    }
+    stderr = append(stderr, chunk);
   });
+  statusStream.on("data", statusChunk);
+  statusStream.on("error", failProtocol);
   // A closed control pipe is expected when the root exits just before a cancellation arrives.
   child.stdin.on("error", () => undefined);
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
     (resolve, reject) => {
       child.once("error", reject);
       child.once("close", (code, signal) => {
-        pending += decoder.end();
-        if (pending) line(pending);
+        pendingStatus += statusDecoder.end();
+        if (pendingStatus.length && !protocolError)
+          protocolError = new Error("Truncated Windows Job status record");
         resolve({ code, signal });
       });
     },
   );
-  const verifyCleanup = () => {
+  const verifyCleanup = (result: { code: number | null; signal: NodeJS.Signals | null }) => {
     if (protocolError) throw protocolError;
-    if (nativeError)
-      throw new Error(
-        `Windows Job containment failed (${String(nativeError.operation)}, Win32 ${String(nativeError.win32Error)}). Execution was not permitted outside a Job.`,
-      );
-    if (!ready || ready.jobAssigned !== true || ready.limitFlags !== 0x2000)
-      throw new Error("Windows Job assignment was not confirmed; command result rejected");
-    if (!complete || complete.activeProcesses !== 0)
-      throw new Error("Windows Job cleanup was not confirmed; execution interrupted");
+    return protocol.finish(result.code, result.signal);
   };
   const stop = (reason = "cleanup"): Promise<void> => {
     if (!stopPromise) {
@@ -168,10 +318,10 @@ export function startWindowsJob(
           child.kill("SIGKILL");
           reject(new Error("Windows Job cleanup acknowledgement timed out"));
         }, 12_000);
-        void closed.then(() => {
+        void closed.then((result) => {
           clearTimeout(stopTimer);
           try {
-            verifyCleanup();
+            verifyCleanup(result);
             resolve();
           } catch (error) {
             reject(error);
@@ -195,17 +345,24 @@ export function startWindowsJob(
     try {
       const result = await closed;
       await stopPromise;
-      verifyCleanup();
-      if (result.signal || result.code === null)
-        throw new Error("Windows Job helper exited unexpectedly; execution interrupted");
-      if (aborted || options.signal?.aborted)
-        throw new DOMException("Aborted after Windows Job cleanup", "AbortError");
+      const completion = verifyCleanup(result);
+      if (aborted || options.signal?.aborted) throw new WindowsJobAbortError();
+      if (completion.reason === "timeout") {
+        if (!timedOut) throw new Error("Windows Job timed out without a local timeout request");
+        return {
+          stdout: redactString(stdout.toString("utf8")),
+          stderr: redactString(
+            `${stderr.toString("utf8")}\n[Timed out after ${timeoutMs}ms; process tree terminated by Windows Job]`,
+          ).trim(),
+          exitCode: 124,
+        };
+      }
+      if (completion.reason !== "exited")
+        throw new WindowsJobInterruptedError(String(completion.reason));
       return {
         stdout: redactString(stdout.toString("utf8")),
-        stderr: redactString(
-          `${stderr.toString("utf8")}${timedOut ? `\n[Timed out after ${timeoutMs}ms; process tree terminated by Windows Job]` : ""}`,
-        ).trim(),
-        exitCode: timedOut ? 124 : result.code,
+        stderr: redactString(stderr.toString("utf8")).trim(),
+        exitCode: completion.exitCode as number,
       };
     } finally {
       clearTimeout(timer);

@@ -1,7 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { redactString } from "@ai-workspace/shared";
-import { startWindowsJob, type WindowsJobOptions } from "./windows-job.js";
+import {
+  WindowsJobAbortError,
+  WindowsJobInterruptedError,
+  startWindowsJob,
+  type WindowsJobOptions,
+} from "./windows-job.js";
 
 const ENV_ALLOWLIST = new Map([
   ["path", "PATH"],
@@ -35,6 +40,7 @@ export interface ProcessResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  timedOut?: boolean;
 }
 interface OwnedProcess {
   stop: () => Promise<void>;
@@ -77,23 +83,42 @@ export class ProcessSupervisor {
   ): Promise<ProcessResult> {
     options.signal?.throwIfAborted();
     if (process.platform === "win32") {
+      let timedOut = false;
       const native = startWindowsJob(
         file,
         args,
         cwd,
         { ...options, env: options.env ?? buildSafeChildEnv() },
-        this.windowsJob,
+        {
+          ...this.windowsJob,
+          onEvent: (event) => {
+            if (event.event === "complete" && event.reason === "timeout") timedOut = true;
+            this.windowsJob.onEvent?.(event);
+          },
+        },
       );
+      const done = native.done
+        .then((result) => (timedOut ? { ...result, timedOut: true } : result))
+        .catch((error: unknown) => {
+          // Only these two rejections prove an acknowledged empty Job. Keep all
+          // other failures after ownership is released so terminal cancellation fails closed.
+          if (
+            !(error instanceof WindowsJobAbortError) &&
+            !(error instanceof WindowsJobInterruptedError && error.reason === "cleanup")
+          )
+            this.cleanupFailure ??= error;
+          throw error;
+        });
       const owned: OwnedProcess = {
         stop: () =>
           native.stop().catch((error: unknown) => {
             this.cleanupFailure = error;
             throw error;
           }),
-        done: native.done,
+        done,
       };
       this.owned.add(owned);
-      return native.done.finally(() => this.owned.delete(owned));
+      return done.finally(() => this.owned.delete(owned));
     }
     const child = spawn(file, args, {
       cwd,
@@ -171,6 +196,7 @@ export class ProcessSupervisor {
           ? {
               ...output,
               exitCode: 124,
+              timedOut: true,
               stderr:
                 `${output.stderr}\n[Timed out after ${timeoutMs}ms; process tree terminated]`.trim(),
             }

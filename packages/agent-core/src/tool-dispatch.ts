@@ -48,7 +48,15 @@ export async function dispatchAgentTool(
     }
     case "run_command": {
       const args = parseAgentToolInput(name, raw);
-      return executor.execCommand(args.command, context?.timeoutMs ?? 60_000, signal);
+      const result = await executor.execCommand(args.command, context?.timeoutMs ?? 60_000, signal);
+      if (result.timedOut) {
+        const error = new Error(
+          result.stderr || "Command timed out and its process tree was terminated.",
+        );
+        error.name = "ProcessTimeoutError";
+        throw error;
+      }
+      return result;
     }
   }
 }

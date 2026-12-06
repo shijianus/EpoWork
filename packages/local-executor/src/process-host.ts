@@ -70,8 +70,17 @@ export type WorkerOutboundMessage =
   | { type: "event"; event: AgentEvent }
   | { type: "done"; result: AgentRunResult }
   | { type: "error"; runId: string; message: string }
+  | { type: "project.started"; requestId: string }
   | { type: "project.result"; requestId: string; ok: true; result: unknown }
-  | { type: "project.result"; requestId: string; ok: false; error: string; cancelled?: boolean };
+  | {
+      type: "project.result";
+      requestId: string;
+      ok: false;
+      error: string;
+      cancelled?: boolean;
+      interrupted?: boolean;
+      timedOut?: boolean;
+    };
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -170,6 +179,7 @@ interface ActiveWork {
   controller: AbortController;
   executor?: LocalProjectExecutor;
   completion?: Promise<void>;
+  cancelQueued?: () => void;
 }
 
 /** Trusted main IPC boundary. No renderer/network endpoint is exposed here. */
@@ -192,7 +202,8 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
     if (closing) return;
     closing = true;
     for (const [id, work] of active) {
-      work.controller.abort();
+      work.controller.abort(new DOMException("Executor is shutting down", "AbortError"));
+      work.cancelQueued?.();
       approvals.rejectAllForRun(id);
     }
     await Promise.allSettled([...active.values()].map((work) => work.completion));
@@ -215,6 +226,7 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
     let cleanupFailed = false;
     let timedOut = false;
     const timeoutMs = message.timeoutMs ?? 90_000;
+    send({ type: "project.started", requestId: message.requestId });
     const timer = setTimeout(() => {
       timedOut = true;
       work.controller.abort(new Error("Project operation timed out"));
@@ -257,7 +269,11 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
       }
       signal.throwIfAborted();
     } catch (caught) {
-      error = caught;
+      // Process cleanup may replace the abort cause; retain the host's timeout reason.
+      error =
+        timedOut && caught instanceof Error && caught.name === "AbortError"
+          ? signal.reason
+          : caught;
     } finally {
       clearTimeout(timer);
       try {
@@ -280,6 +296,9 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
           !cleanupFailed &&
           error instanceof Error &&
           error.name === "AbortError",
+        interrupted:
+          cleanupFailed || (error instanceof Error && error.name === "WindowsJobInterruptedError"),
+        timedOut: timedOut || (error instanceof Error && error.name === "ProcessTimeoutError"),
       });
     else send({ type: "project.result", requestId: message.requestId, ok: true, result });
   };
@@ -300,9 +319,9 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
       return;
     }
     if (message.type === "cancel") {
-      active
-        .get(message.runId)
-        ?.controller.abort(new DOMException("Cancelled by user", "AbortError"));
+      const work = active.get(message.runId);
+      work?.controller.abort(new DOMException("Cancelled by user", "AbortError"));
+      work?.cancelQueued?.();
       approvals.rejectAllForRun(message.runId);
       return;
     }
@@ -315,9 +334,25 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
       if (message.type === "project") {
         const key = path.resolve(message.projectRoot).toLowerCase();
         const previous = projectQueues.get(key) ?? Promise.resolve();
+        work.cancelQueued = () => {
+          work.cancelQueued = undefined;
+          active.delete(id);
+          send({
+            type: "project.result",
+            requestId: id,
+            ok: false,
+            error: "Cancelled before execution",
+            cancelled: true,
+          });
+        };
         const operation = previous
           .catch(() => undefined)
-          .then(() => projectOperation(message, work));
+          .then(() => {
+            work.cancelQueued = undefined;
+            // Preserve the queue slot, but never execute an already settled cancellation.
+            if (work.controller.signal.aborted) return;
+            return projectOperation(message, work);
+          });
         work.completion = operation;
         projectQueues.set(key, operation);
         void operation

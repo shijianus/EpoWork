@@ -6,7 +6,7 @@ const scriptPath = fileURLToPath(import.meta.url);
 const args = process.argv.slice(2);
 const value = (key, fallback = "") => {
   const index = args.indexOf(key);
-  return index < 0 ? fallback : args[index + 1] ?? fallback;
+  return index < 0 ? fallback : (args[index + 1] ?? fallback);
 };
 const marker = value("--marker");
 const journal = value("--journal");
@@ -22,11 +22,16 @@ const probe = value("--probe");
 const helper = value("--helper");
 
 function log(event) {
-  appendFileSync(journal, `${JSON.stringify({ at: new Date().toISOString(), marker, pid: process.pid, ppid: process.ppid, ...event })}\n`);
+  appendFileSync(
+    journal,
+    `${JSON.stringify({ at: new Date().toISOString(), marker, pid: process.pid, ppid: process.ppid, ...event })}\n`,
+  );
 }
 
 log({ type: "process", phase: "start", role, mode, depth, detached, breakaway: runBreakaway });
 process.on("exit", (code) => log({ type: "process", phase: "exit", role, exitCode: code }));
+if (typeof process.send === "function")
+  process.send({ type: "started", pid: process.pid }, () => process.disconnect());
 
 async function runBreakawayProbe() {
   if (!runBreakaway) return;
@@ -83,11 +88,17 @@ async function main() {
     env: process.env,
     detached,
     windowsHide: true,
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   if (!child.pid) throw new Error("Node fixture child did not receive a PID");
   log({ type: "process", phase: "spawned", childPid: child.pid, detached });
   if (exitEarly) {
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("message", (message) =>
+        message?.type === "started" ? resolve() : reject(new Error("Invalid child readiness")),
+      );
+    });
     process.exit(exitCode);
     return;
   }
@@ -99,6 +110,10 @@ async function main() {
 }
 
 main().catch((error) => {
-  log({ type: "process", phase: "error", message: error instanceof Error ? error.message : String(error) });
+  log({
+    type: "process",
+    phase: "error",
+    message: error instanceof Error ? error.message : String(error),
+  });
   process.exitCode = 97;
 });

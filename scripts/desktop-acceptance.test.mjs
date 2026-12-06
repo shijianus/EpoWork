@@ -5,9 +5,26 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { packagingProcesses } from "./desktop-acceptance.mjs";
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "desktop-acceptance.mjs");
 const node = process.execPath;
+
+test(
+  "Windows packaging inventory excludes its own query",
+  { skip: process.platform !== "win32" },
+  () => {
+    const entries = packagingProcesses();
+    assert.ok(
+      entries.every(
+        (entry) =>
+          entry.Name?.toLowerCase() !== "powershell.exe" ||
+          !entry.CommandLine?.includes("Get-CimInstance Win32_Process"),
+      ),
+      "Read-only inventory must not report its own PowerShell process as a packager",
+    );
+  },
+);
 
 function withTempDirectory(run) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "epowork-acceptance-test-"));

@@ -370,10 +370,10 @@ function packageRecord(
   };
 }
 
-function packagingProcesses() {
+export function packagingProcesses() {
   if (process.platform === "win32") {
     const script =
-      "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'electron-builder|package:win|electron-builder\\.cjs' } | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'electron-builder|package:win|electron-builder\\.cjs' } | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress";
     const result = run(powershellCommand(), ["-NoProfile", "-NonInteractive", "-Command", script]);
     if (result.exitCode !== 0)
       fail("Unable to check Windows packaging processes; refusing to start packaging");
@@ -415,7 +415,7 @@ function packageWindows() {
     fail(
       `Packaging process already running; refusing concurrent packaging: ${JSON.stringify(processes)}`,
     );
-  const lockPath = path.join(path.dirname(output), ".desktop-package.lock");
+  const lockPath = path.join(root, "test-results", ".desktop-package.lock");
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   let lockFd;
   try {
@@ -806,17 +806,19 @@ function recoveryCommand() {
   );
 }
 
-try {
-  if (command === "source") sourceCommand();
-  else if (command === "artifacts") artifactCommand();
-  else if (command === "package") packageWindows();
-  else if (command === "verify") verifyCommand();
-  else if (command === "recover") recoveryCommand();
-  else
-    fail(
-      "Usage: node scripts/desktop-acceptance.mjs source --output FILE [--expect-source-sha SHA] [--require-clean] | package --source-manifest FILE --output FILE | verify --manifest FILE --expect-source-sha SHA --installer EXE [--expect-installer-sha256 HASH] [--require-clean] | recover --output FILE [--release-dir DIR]",
-    );
-} catch (error) {
-  console.error(`desktop acceptance: ${error.message}`);
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    if (command === "source") sourceCommand();
+    else if (command === "artifacts") artifactCommand();
+    else if (command === "package") packageWindows();
+    else if (command === "verify") verifyCommand();
+    else if (command === "recover") recoveryCommand();
+    else
+      fail(
+        "Usage: node scripts/desktop-acceptance.mjs source --output FILE [--expect-source-sha SHA] [--require-clean] | package --source-manifest FILE --output FILE | verify --manifest FILE --expect-source-sha SHA --installer EXE [--expect-installer-sha256 HASH] [--require-clean] | recover --output FILE [--release-dir DIR]",
+      );
+  } catch (error) {
+    console.error(`desktop acceptance: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

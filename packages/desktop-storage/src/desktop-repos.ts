@@ -113,8 +113,7 @@ type StatusUpdate = {
   outputTokens?: number;
 };
 type EventInsertPlan =
-  | { inserted: false; seq: number }
-  | { inserted: true; seq: number; event: AgentEvent };
+  { inserted: false; seq: number } | { inserted: true; seq: number; event: AgentEvent };
 type EventRow = {
   id: string;
   run_id: string;
@@ -263,6 +262,7 @@ export class DesktopRunRepository {
         return { inserted: false, seq: event.seq };
       throw new Error("Conflicting run event identity or sequence.");
     }
+    if (TERMINAL.has(run.status)) throw new Error("Run is terminal; new events are not accepted.");
     const last = await this.db
       .prepare("SELECT MAX(seq) AS seq FROM run_events WHERE run_id = ?")
       .bind(event.runId)
@@ -410,7 +410,12 @@ export class DesktopRunRepository {
           `UPDATE runs SET input_tokens = COALESCE(?, input_tokens), output_tokens = COALESCE(?, output_tokens)
           WHERE id = ? AND user_id = ? AND status IN ('completed', 'failed', 'cancelled', 'interrupted')`,
         )
-        .bind(updates.inputTokens ?? null, updates.outputTokens ?? null, runId, LOCAL_DESKTOP_USER_ID)
+        .bind(
+          updates.inputTokens ?? null,
+          updates.outputTokens ?? null,
+          runId,
+          LOCAL_DESKTOP_USER_ID,
+        )
         .run();
     });
   }

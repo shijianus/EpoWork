@@ -55,39 +55,52 @@ spawn(process.execPath,[path.resolve('descendant.mjs')],{detached:true,stdio:'ig
 setInterval(() => {}, 1000);
 `,
     );
-    await desktop.start();
-    const { project } = await desktop.page.evaluate(
-      async (rootPath) => window.epocanvas.projects.open({ rootPath }),
-      desktop.projectDir,
-    );
-    await desktop.setNativeBuildDecision(0);
-    await desktop.page.evaluate(
-      async (id) => window.epocanvas.projects.startBuild(id, "node parent.mjs"),
-      project.id,
-    );
-    const descendantFile = path.join(desktop.projectDir, "descendant.json");
-    await expect.poll(() => fs.existsSync(descendantFile)).toBe(true);
-    const parent = JSON.parse(
-      fs.readFileSync(path.join(desktop.projectDir, "parent.json"), "utf8"),
-    ) as { pid: number; ppid: number };
-    const descendant = JSON.parse(fs.readFileSync(descendantFile, "utf8")) as {
-      pid: number;
-      ppid: number;
-    };
-    const executorPid = await desktop.app.evaluate(() => {
-      const children = (
-        process as unknown as { _getActiveHandles(): Array<{ pid?: number; spawnargs?: string[] }> }
-      )._getActiveHandles();
-      const executor = children.find((handle) =>
-        handle.spawnargs?.some((arg) => arg.includes("executor-host.cjs")),
-      );
-      if (!executor?.pid) throw new Error("Missing actual executor process");
-      return executor.pid;
-    });
-    const pids = [desktop.app.process().pid!, executorPid, parent.pid, descendant.pid];
-    const before = snapshot(pids);
+    const fixturePids = new Set<number>();
+    const cleanupErrors: unknown[] = [];
+    const pids: number[] = [];
+    let before: ProcessEvidence[] = [];
     let after: ProcessEvidence[] = [];
+    let electronProcess: ReturnType<typeof desktop.app.process> | undefined;
     try {
+      await desktop.start();
+      electronProcess = desktop.app.process();
+      pids.push(electronProcess.pid!);
+      const { project } = await desktop.page.evaluate(
+        async (rootPath) => window.epocanvas.projects.open({ rootPath }),
+        desktop.projectDir,
+      );
+      await desktop.setNativeBuildDecision(0);
+      await desktop.page.evaluate(
+        async (id) => window.epocanvas.projects.startBuild(id, "node parent.mjs"),
+        project.id,
+      );
+      const descendantFile = path.join(desktop.projectDir, "descendant.json");
+      await expect.poll(() => fs.existsSync(descendantFile)).toBe(true);
+      const parent = JSON.parse(
+        fs.readFileSync(path.join(desktop.projectDir, "parent.json"), "utf8"),
+      ) as { pid: number; ppid: number };
+      fixturePids.add(parent.pid);
+      pids.push(parent.pid);
+      const descendant = JSON.parse(fs.readFileSync(descendantFile, "utf8")) as {
+        pid: number;
+        ppid: number;
+      };
+      fixturePids.add(descendant.pid);
+      pids.push(descendant.pid);
+      const executorPid = await desktop.app.evaluate(() => {
+        const children = (
+          process as unknown as {
+            _getActiveHandles(): Array<{ pid?: number; spawnargs?: string[] }>;
+          }
+        )._getActiveHandles();
+        const executor = children.find((handle) =>
+          handle.spawnargs?.some((arg) => arg.includes("executor-host.cjs")),
+        );
+        if (!executor?.pid) throw new Error("Missing actual executor process");
+        return executor.pid;
+      });
+      pids.push(executorPid);
+      before = snapshot(pids);
       expect(before.find((entry) => entry.pid === parent.pid)?.jobMember).toBe(true);
       expect(before.find((entry) => entry.pid === descendant.pid)?.jobMember).toBe(true);
       expect(descendant.ppid).toBe(parent.pid);
@@ -104,24 +117,57 @@ setInterval(() => {}, 1000);
       after = snapshot(pids);
       expect(after.every((entry) => !entry.present)).toBe(true);
     } finally {
-      const evidence = {
-        scenario: `electron-${mode}-exit`,
-        platform: process.platform,
-        before,
-        after,
-        exitStatus: {
-          electron: desktop.app.process().exitCode,
-          signal: desktop.app.process().signalCode,
-        },
-        descendants:
-          "Observed absent after Job cleanup; individual descendant exit codes not retained",
-        residualPids: pids.filter(alive),
-      };
-      const output = info.outputPath("windows-job-processes.json");
-      fs.writeFileSync(output, JSON.stringify(evidence, null, 2));
-      await info.attach("windows-job-processes", { path: output, contentType: "application/json" });
-      // Failure cleanup is limited to the exact fixture PIDs retained by this test.
-      for (const pid of [parent.pid, descendant.pid]) if (alive(pid)) process.kill(pid, "SIGKILL");
+      const discoveryErrors: string[] = [];
+      for (const name of ["parent.json", "descendant.json"]) {
+        const file = path.join(desktop.projectDir, name);
+        try {
+          if (!fs.existsSync(file)) continue;
+          const { pid } = JSON.parse(fs.readFileSync(file, "utf8")) as { pid: number };
+          if (!Number.isSafeInteger(pid) || pid <= 0) {
+            discoveryErrors.push(`Invalid fixture PID in ${name}`);
+            continue;
+          }
+          fixturePids.add(pid);
+          if (!pids.includes(pid)) pids.push(pid);
+        } catch (error) {
+          discoveryErrors.push(String(error));
+        }
+      }
+      try {
+        const evidence = {
+          scenario: `electron-${mode}-exit`,
+          platform: process.platform,
+          before,
+          after,
+          discoveryErrors,
+          exitStatus: {
+            electron: electronProcess?.exitCode ?? null,
+            signal: electronProcess?.signalCode ?? null,
+          },
+          descendants:
+            after.length > 0 && after.every((entry) => !entry.present)
+              ? "Observed absent before emergency fixture cleanup"
+              : "Absence not confirmed before emergency fixture cleanup",
+          residualPids: pids.filter(alive),
+        };
+        const output = info.outputPath("windows-job-processes.json");
+        fs.writeFileSync(output, JSON.stringify(evidence, null, 2));
+        await info.attach("windows-job-processes", {
+          path: output,
+          contentType: "application/json",
+        });
+      } finally {
+        // Failure cleanup is limited to the exact fixture PIDs retained by this test.
+        for (const pid of fixturePids) {
+          try {
+            if (alive(pid)) process.kill(pid, "SIGKILL");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") cleanupErrors.push(error);
+          }
+        }
+      }
     }
+    if (cleanupErrors.length)
+      throw new AggregateError(cleanupErrors, "Fixture process cleanup failed");
   });
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test, expect } from "./fixtures/desktop";
@@ -71,11 +72,16 @@ test("G4/G8: opening existing files does not scaffold; optimistic edits reject c
     async (id) => window.epocanvas.projects.readFile(id, "keep.txt"),
     project.id,
   );
-  await desktop.page.evaluate(
+  const saved = await desktop.page.evaluate(
     async ({ id, revision }) =>
       window.epocanvas.projects.writeFile(id, "keep.txt", "explicit fresh edit\n", revision),
     { id: project.id, revision: refreshed.revision },
   );
+  expect(saved).toEqual({
+    created: false,
+    bytes: Buffer.byteLength("explicit fresh edit\n"),
+    revision: createHash("sha256").update("explicit fresh edit\n").digest("hex"),
+  });
   expect(fs.readFileSync(path.join(desktop.projectDir, "keep.txt"), "utf8")).toBe(
     "explicit fresh edit\n",
   );
@@ -85,6 +91,101 @@ test("G4/G8: opening existing files does not scaffold; optimistic edits reject c
       expect.objectContaining({ id: project.id, root_path: desktop.projectDir }),
     ]),
   );
+});
+
+test("G4/G8: authorized source reads and editor saves stay exact while command output and errors redact", async ({
+  desktop,
+}) => {
+  await seedProject(desktop.projectDir);
+  const token = "sk-fixture-source-must-stay-exact-123456789";
+  const original = `export const token = "${token}";\n`;
+  fs.writeFileSync(path.join(desktop.projectDir, "source.mjs"), original);
+  await desktop.start();
+  const { project } = await desktop.page.evaluate(
+    (rootPath) => window.epocanvas.projects.open({ rootPath }),
+    desktop.projectDir,
+  );
+  const snapshot = await desktop.page.evaluate(
+    (id) => window.epocanvas.projects.readFile(id, "source.mjs"),
+    project.id,
+  );
+  expect(snapshot).toEqual({
+    content: original,
+    revision: createHash("sha256").update(original).digest("hex"),
+  });
+  await desktop.restart();
+  await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
+  await desktop.page.getByRole("button", { name: "source.mjs", exact: true }).click();
+  const editor = desktop.page.getByRole("textbox", { name: "Edit source.mjs", exact: true });
+  await expect(editor).toHaveValue(original);
+  const edited = `${original}// unrelated editor change\n`;
+  await editor.fill(edited);
+  await desktop.page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(desktop.page.getByText("Saved source.mjs", { exact: true })).toBeVisible();
+  expect(fs.readFileSync(path.join(desktop.projectDir, "source.mjs"), "utf8")).toBe(edited);
+  await desktop.setNativeBuildDecision(0);
+  const output = await desktop.page.evaluate(
+    (id) =>
+      window.epocanvas.projects.execBuild(
+        id,
+        "node -e \"process.stdout.write(require('fs').readFileSync('source.mjs','utf8'))\"",
+      ),
+    project.id,
+  );
+  expect(output.exitCode).toBe(0);
+  expect(output.stdout).toContain("[REDACTED]");
+  expect(output.stdout).not.toContain(token);
+  await expect(
+    desktop.page.evaluate(({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath), {
+      id: project.id,
+      relPath: `missing-${token}.txt`,
+    }),
+  ).rejects.toThrow("[REDACTED]");
+  expect(desktop.logs.join("\n")).not.toContain(token);
+});
+
+test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard closes the app", async ({
+  desktop,
+}) => {
+  await seedProject(desktop.projectDir);
+  await desktop.start();
+  const { project } = await desktop.page.evaluate(
+    (rootPath) => window.epocanvas.projects.open({ rootPath }),
+    desktop.projectDir,
+  );
+  await desktop.restart();
+  await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
+  await desktop.page.getByRole("button", { name: "keep.txt", exact: true }).click();
+  const editor = desktop.page.getByRole("textbox", { name: "Edit keep.txt", exact: true });
+  await editor.fill("unsaved draft retained after quit veto\n");
+  await desktop.app.evaluate(({ app, dialog }) => {
+    const state = globalThis as unknown as { closePrompts: number };
+    state.closePrompts = 0;
+    dialog.showMessageBoxSync = () => {
+      state.closePrompts += 1;
+      return 0;
+    };
+    app.quit();
+  });
+  await expect
+    .poll(() =>
+      desktop.app.evaluate(() => (globalThis as unknown as { closePrompts: number }).closePrompts),
+    )
+    .toBe(1);
+  expect(desktop.page.isClosed()).toBe(false);
+  await expect(editor).toHaveValue("unsaved draft retained after quit veto\n");
+  const { projects } = await desktop.page.evaluate(() => window.epocanvas.projects.list());
+  expect(projects).toContainEqual(expect.objectContaining({ id: project.id }));
+  expect(fs.readFileSync(path.join(desktop.projectDir, "keep.txt"), "utf8")).toBe(
+    "existing project: preserve exactly\n",
+  );
+  const closed = desktop.app.waitForEvent("close");
+  await desktop.app.evaluate(({ app, dialog }) => {
+    dialog.showMessageBoxSync = () => 1;
+    setImmediate(() => app.quit());
+  });
+  await closed;
+  expect(desktop.page.isClosed()).toBe(true);
 });
 
 test("G4/G8: path traversal, absolute paths and junction escape cannot read/write outside project", async ({
@@ -188,6 +289,216 @@ test("G4: native rejection executes nothing; native approval runs real project b
   expect(fs.readFileSync(path.join(desktop.projectDir, "build-count.txt"), "utf8")).toBe("build\n");
 });
 
+test("G4: a real nonzero project command persists failed instead of completed", async ({
+  desktop,
+}) => {
+  await seedProject(desktop.projectDir);
+  await desktop.start();
+  const { project } = await desktop.page.evaluate(
+    async (rootPath) => window.epocanvas.projects.open({ rootPath }),
+    desktop.projectDir,
+  );
+  await desktop.setNativeBuildDecision(0);
+  await desktop.page.evaluate(() => {
+    (window as unknown as { failedBuildEvents: unknown[] }).failedBuildEvents = [];
+    window.epocanvas.projects.onBuildEvent((event) =>
+      (window as unknown as { failedBuildEvents: unknown[] }).failedBuildEvents.push(event),
+    );
+  });
+  const { buildId } = await desktop.page.evaluate(
+    async (id) => window.epocanvas.projects.startBuild(id, 'node -e "process.exit(9)"'),
+    project.id,
+  );
+  await expect
+    .poll(() =>
+      desktop.page.evaluate(
+        (id) =>
+          (
+            window as unknown as {
+              failedBuildEvents: Array<{ buildId: string; type: string; exitCode?: number }>;
+            }
+          ).failedBuildEvents.find((event) => event.buildId === id && event.type === "failed")
+            ?.exitCode,
+        buildId,
+      ),
+    )
+    .toBe(9);
+  const events = await desktop.page.evaluate(
+    () =>
+      (window as unknown as { failedBuildEvents: Array<{ buildId: string; type: string }> })
+        .failedBuildEvents,
+  );
+  expect(events.filter((event) => event.buildId === buildId && event.type === "completed")).toEqual(
+    [],
+  );
+});
+
+test("G4/G7: queued reads and cancelled commands do not interrupt a valid build longer than the read watchdog", async ({
+  desktop,
+}) => {
+  await seedProject(desktop.projectDir);
+  fs.writeFileSync(
+    path.join(desktop.projectDir, "long-build.mjs"),
+    "import fs from 'node:fs';fs.writeFileSync('long-running.txt',String(process.pid));setTimeout(()=>{fs.writeFileSync('long-completed.txt','completed');console.log('LONG_BUILD_COMPLETED');},45000);",
+  );
+  await desktop.start();
+  const { project } = await desktop.page.evaluate(
+    (rootPath) => window.epocanvas.projects.open({ rootPath }),
+    desktop.projectDir,
+  );
+  await desktop.setNativeBuildDecision(0);
+  await desktop.page.evaluate(() => {
+    const events: Array<{ buildId: string; type: string }> = [];
+    (window as unknown as { queuedBuildEvents: typeof events }).queuedBuildEvents = events;
+    window.epocanvas.projects.onBuildEvent((event) => events.push(event));
+  });
+  const { buildId } = await desktop.page.evaluate(
+    (id) => window.epocanvas.projects.startBuild(id, "node long-build.mjs"),
+    project.id,
+  );
+  await expect
+    .poll(() => fs.existsSync(path.join(desktop.projectDir, "long-running.txt")))
+    .toBe(true);
+  const read = desktop.page
+    .evaluate((id) => window.epocanvas.projects.readFile(id, "keep.txt"), project.id)
+    .then(
+      (snapshot) => ({ snapshot, error: null }),
+      (error: unknown) => ({ snapshot: null, error: String(error) }),
+    );
+  const cancelledId = await desktop.page.evaluate(async (id) => {
+    const { buildId } = await window.epocanvas.projects.startBuild(
+      id,
+      "node -e \"require('fs').writeFileSync('MUST_NOT_QUEUE_WRITE.txt','forbidden')\"",
+    );
+    await window.epocanvas.projects.cancelBuild(buildId);
+    return buildId;
+  }, project.id);
+  await expect
+    .poll(() =>
+      desktop.page.evaluate(
+        (id) =>
+          (
+            window as unknown as { queuedBuildEvents: Array<{ buildId: string; type: string }> }
+          ).queuedBuildEvents.filter((event) => event.buildId === id && event.type === "cancelled")
+            .length,
+        cancelledId,
+      ),
+    )
+    .toBe(1);
+  expect(fs.existsSync(path.join(desktop.projectDir, "long-completed.txt"))).toBe(false);
+  await expect
+    .poll(
+      () =>
+        desktop.page.evaluate(
+          (id) =>
+            (
+              window as unknown as { queuedBuildEvents: Array<{ buildId: string; type: string }> }
+            ).queuedBuildEvents.some((event) => event.buildId === id && event.type === "completed"),
+          buildId,
+        ),
+      { timeout: 65_000 },
+    )
+    .toBe(true);
+  expect(await read).toEqual({
+    snapshot: {
+      content: "existing project: preserve exactly\n",
+      revision: createHash("sha256").update("existing project: preserve exactly\n").digest("hex"),
+    },
+    error: null,
+  });
+  expect(fs.readFileSync(path.join(desktop.projectDir, "long-completed.txt"), "utf8")).toBe(
+    "completed",
+  );
+  expect(fs.existsSync(path.join(desktop.projectDir, "MUST_NOT_QUEUE_WRITE.txt"))).toBe(false);
+});
+
+for (const origin of ["executor", "watchdog"] as const) {
+  test(`G4/G7: ${origin} timeout reaches Projects as failed with Timed out UI`, async ({
+    desktop,
+  }) => {
+    await seedProject(desktop.projectDir);
+    fs.writeFileSync(
+      path.join(desktop.projectDir, "timeout.mjs"),
+      "import fs from 'node:fs';fs.writeFileSync('timeout-running.txt',String(process.pid));setTimeout(()=>fs.writeFileSync('MUST_NOT_TIMEOUT_WRITE.txt','forbidden'),15000);setInterval(()=>{},1000);",
+    );
+    await desktop.start();
+    await desktop.page.evaluate(
+      (rootPath) => window.epocanvas.projects.open({ rootPath }),
+      desktop.projectDir,
+    );
+    await desktop.restart();
+    await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
+    await desktop.page.getByRole("button", { name: "keep.txt", exact: true }).click();
+    await desktop.setNativeBuildDecision(0);
+    await desktop.app.evaluate((_electron, source) => {
+      if (source === "watchdog") {
+        const original = globalThis.setTimeout;
+        // Accelerate only Main's 100s watchdog; real host execution/cleanup still run.
+        globalThis.setTimeout = ((
+          callback: (...args: unknown[]) => void,
+          milliseconds?: number,
+          ...args: unknown[]
+        ) =>
+          original(
+            callback,
+            milliseconds && milliseconds >= 99_000 && milliseconds <= 100_000 ? 3000 : milliseconds,
+            ...args,
+          )) as typeof setTimeout;
+        return;
+      }
+      const child = (
+        process as unknown as {
+          _getActiveHandles(): Array<{
+            spawnargs?: string[];
+            send(message: Record<string, unknown>, ...args: unknown[]): boolean;
+          }>;
+        }
+      )
+        ._getActiveHandles()
+        .find((handle) => handle.spawnargs?.some((arg) => arg.includes("executor-host.cjs")));
+      if (!child) throw new Error("Missing actual executor process");
+      const send = child.send.bind(child);
+      // Reduce the real host's command budget, without injecting a terminal result.
+      child.send = (message, ...args) =>
+        send(
+          message.type === "project" && message.operation === "run_command"
+            ? { ...message, timeoutMs: 3000 }
+            : message,
+          ...args,
+        );
+    }, origin);
+    await desktop.page.evaluate(() => {
+      const events: Array<{ type: string; timedOut?: boolean }> = [];
+      (window as unknown as { timeoutBuildEvents: typeof events }).timeoutBuildEvents = events;
+      window.epocanvas.projects.onBuildEvent((event) => events.push(event));
+    });
+    await desktop.page
+      .getByRole("textbox", { name: "Build command", exact: true })
+      .fill("node timeout.mjs");
+    await desktop.page.getByRole("button", { name: "Run Build", exact: true }).click();
+    await desktop.page
+      .getByRole("button", { name: "Authorize and run build", exact: true })
+      .click();
+    await expect(desktop.page.getByText("Timed out", { exact: true })).toBeVisible();
+    const events = await desktop.page.evaluate(
+      () =>
+        (window as unknown as { timeoutBuildEvents: Array<{ type: string; timedOut?: boolean }> })
+          .timeoutBuildEvents,
+    );
+    expect(events.filter((event) => event.type === "failed")).toEqual([
+      expect.objectContaining({ type: "failed", timedOut: true }),
+    ]);
+    expect(
+      events.some((event) => ["cancelled", "completed", "interrupted"].includes(event.type)),
+    ).toBe(false);
+    const pid = Number(
+      fs.readFileSync(path.join(desktop.projectDir, "timeout-running.txt"), "utf8"),
+    );
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(fs.existsSync(path.join(desktop.projectDir, "MUST_NOT_TIMEOUT_WRITE.txt"))).toBe(false);
+  });
+}
+
 test("G4/G7: cancel build terminates the real child process before delayed side effects", async ({
   desktop,
 }) => {
@@ -243,7 +554,9 @@ setInterval(() => {}, 1000);
   expect(fs.existsSync(path.join(desktop.projectDir, "MUST_NOT_EXIST.txt"))).toBe(false);
 });
 
-test("G4/G7: an immediate and repeated build cancellation is never dropped", async ({ desktop }) => {
+test("G4/G7: an immediate and repeated build cancellation is never dropped", async ({
+  desktop,
+}) => {
   await seedProject(desktop.projectDir);
   fs.writeFileSync(
     path.join(desktop.projectDir, "immediate.mjs"),
@@ -269,18 +582,31 @@ setInterval(() => {}, 1000);
     return buildId;
   }, project.id);
   await expect
-    .poll(() => desktop.page.evaluate((id) =>
-      (window as unknown as { immediateBuildEvents: Array<{ buildId: string; type: string }> })
-        .immediateBuildEvents.filter((event) => event.buildId === id && event.type === "cancelled").length,
-      buildId,
-    ))
+    .poll(() =>
+      desktop.page.evaluate(
+        (id) =>
+          (
+            window as unknown as { immediateBuildEvents: Array<{ buildId: string; type: string }> }
+          ).immediateBuildEvents.filter(
+            (event) => event.buildId === id && event.type === "cancelled",
+          ).length,
+        buildId,
+      ),
+    )
     .toBe(1);
   const pidFile = path.join(desktop.projectDir, "immediate-pid.txt");
   if (fs.existsSync(pidFile)) {
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
-    await expect.poll(() => {
-      try { process.kill(pid, 0); return true; } catch { return false; }
-    }).toBe(false);
+    await expect
+      .poll(() => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .toBe(false);
   }
   expect(fs.existsSync(path.join(desktop.projectDir, "LATE_SIDE_EFFECT.txt"))).toBe(false);
 });

@@ -167,17 +167,26 @@ export interface DesktopBridge {
       relPath: string,
       content: string,
       expectedRevision?: string,
-    ): Promise<{ ok: boolean }>;
+    ): Promise<{ created: boolean; bytes: number; revision: string }>;
     startBuild(projectId: string, command: string): Promise<{ buildId: string }>;
     cancelBuild(buildId: string): Promise<{ ok: boolean }>;
     onBuildEvent(
       listener: (event: {
         buildId: string;
         projectId: string;
-        type: "started" | "stdout" | "stderr" | "completed" | "cancelled" | "error";
+        type:
+          | "started"
+          | "stdout"
+          | "stderr"
+          | "completed"
+          | "cancelled"
+          | "failed"
+          | "interrupted"
+          | "error";
         text?: string;
         exitCode?: number;
         message?: string;
+        timedOut?: boolean;
       }) => void,
     ): () => void;
     gitStatus(projectId: string): Promise<{ stdout: string; clean: boolean }>;

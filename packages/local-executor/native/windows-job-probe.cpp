@@ -157,6 +157,124 @@ DWORD Breakaway(int argc, wchar_t** argv) {
               terminated && waited == WAIT_OBJECT_0 ? "true" : "false");
   return 1;
 }
+DWORD LaunchInJob(int argc, wchar_t** argv) {
+  if (argc < 4 || wcscmp(argv[2], L"--") != 0 || !IsAbsolute(argv[3]) ||
+      std::wstring(argv[3]).find(L'"') != std::wstring::npos) {
+    Error("Arguments", ERROR_INVALID_PARAMETER);
+    return kFailure;
+  }
+  std::wstring commandLine = Quote(argv[3]);
+  for (int i = 4; i < argc; ++i) commandLine += L' ' + Quote(argv[i]);
+  if (commandLine.size() >= 32767) {
+    Error("Arguments", ERROR_BAD_LENGTH);
+    return kFailure;
+  }
+  Handle job{CreateJobObjectW(nullptr, nullptr)};
+  if (!job.value) {
+    Error("CreateJobObjectW", GetLastError());
+    return kFailure;
+  }
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits,
+                               sizeof(limits))) {
+    Error("SetInformationJobObject", GetLastError());
+    return kFailure;
+  }
+  SIZE_T attributeBytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !attributeBytes) {
+    Error("InitializeProcThreadAttributeList", GetLastError());
+    return kFailure;
+  }
+  void* attributeStorage = HeapAlloc(GetProcessHeap(), 0, attributeBytes);
+  if (!attributeStorage) {
+    Error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
+    return kFailure;
+  }
+  auto* attributes = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage);
+  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes)) {
+    const DWORD error = GetLastError();
+    HeapFree(GetProcessHeap(), 0, attributeStorage);
+    Error("InitializeProcThreadAttributeList", error);
+    return kFailure;
+  }
+  const auto destroyAttributes = [&]() {
+    DeleteProcThreadAttributeList(attributes);
+    HeapFree(GetProcessHeap(), 0, attributeStorage);
+  };
+  HANDLE jobs[] = {job.value};
+  if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs,
+                                 sizeof(jobs), nullptr, nullptr)) {
+    const DWORD error = GetLastError();
+    destroyAttributes();
+    Error("UpdateProcThreadAttribute(JOB_LIST)", error);
+    return kFailure;
+  }
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.lpAttributeList = attributes;
+  PROCESS_INFORMATION process{};
+  const BOOL created = CreateProcessW(argv[3], commandLine.data(), nullptr, nullptr, FALSE,
+                                      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
+                                          CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                                      nullptr, nullptr, &startup.StartupInfo, &process);
+  const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+  destroyAttributes();
+  if (!created) {
+    Error("CreateProcessW", createError);
+    return kFailure;
+  }
+  Handle target{process.hProcess};
+  Handle thread{process.hThread};
+  BOOL assigned = FALSE;
+  const BOOL membershipQueried = IsProcessInJob(target.value, job.value, &assigned);
+  if (!membershipQueried || !assigned) {
+    const DWORD error = membershipQueried ? ERROR_INVALID_DATA : GetLastError();
+    TerminateProcess(target.value, kFailure);
+    WaitForSingleObject(target.value, 10000);
+    Error("VerifyExternalJobMembership", error);
+    return kFailure;
+  }
+  const DWORD suspended = ResumeThread(thread.value);
+  if (suspended == MAXDWORD || suspended != 1) {
+    const DWORD error = suspended == MAXDWORD ? GetLastError() : ERROR_INVALID_STATE;
+    TerminateJobObject(job.value, kFailure);
+    WaitForSingleObject(target.value, 10000);
+    Error("ResumeThread", error);
+    return kFailure;
+  }
+  thread.value = nullptr;
+  const DWORD wait = WaitForSingleObject(target.value, 30000);
+  DWORD exitCode = kFailure;
+  bool completed = wait == WAIT_OBJECT_0 && GetExitCodeProcess(target.value, &exitCode);
+  if (!completed) {
+    const DWORD error = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+    TerminateJobObject(job.value, kFailure);
+    WaitForSingleObject(target.value, 10000);
+    Error("WaitForExternalJobOwner", error);
+    exitCode = kFailure;
+  }
+  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+  const ULONGLONG deadline = GetTickCount64() + 10000;
+  do {
+    if (!QueryInformationJobObject(job.value, JobObjectBasicAccountingInformation,
+                                   &accounting, sizeof(accounting), nullptr)) {
+      Error("QueryExternalJobAccounting", GetLastError());
+      return kFailure;
+    }
+    if (accounting.ActiveProcesses == 0) break;
+    TerminateJobObject(job.value, kFailure);
+    Sleep(10);
+  } while (GetTickCount64() < deadline);
+  if (accounting.ActiveProcesses != 0) {
+    Error("WaitForExternalJobEmpty", ERROR_TIMEOUT);
+    return kFailure;
+  }
+  std::printf("{\"event\":\"external-job-owner\",\"pid\":%lu,\"exitCode\":%lu,\"activeProcesses\":0}\n",
+              process.dwProcessId, exitCode);
+  return completed ? exitCode : kFailure;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -164,6 +282,8 @@ int wmain(int argc, wchar_t** argv) {
   DWORD exitCode = kFailure;
   if (argc >= 2 && wcscmp(argv[1], L"--process") == 0) exitCode = Process(argc, argv);
   else if (argc >= 2 && wcscmp(argv[1], L"--breakaway") == 0) exitCode = Breakaway(argc, argv);
+  else if (argc >= 2 && wcscmp(argv[1], L"--launch-in-job") == 0)
+    exitCode = LaunchInJob(argc, argv);
   else Error("Arguments", ERROR_INVALID_PARAMETER);
   if (std::fflush(stdout) != 0) exitCode = kFailure;
   ExitProcess(exitCode);

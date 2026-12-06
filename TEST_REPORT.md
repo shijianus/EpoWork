@@ -2,16 +2,93 @@
 
 Last updated: 2026-12-06 (Asia/Taipei)
 
-## CLOSE-R0 recovery checkpoint (WIP; no new tests claimed)
+## CLOSE-R0 integration stabilization (2026-12-06; WIP)
+
+- At entry after fetching origin, local HEAD and `origin/desktop/stage1-readiness` both equal `dc1ebe293b3171f3cc5de6850f319359f1d9dd7e`; parent `18a4e6c3cdc36d6a52574d2201fd8188ba0f0dc1`. Local and remote main both remain `02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`. `dc1ebe2` is an unverified WIP recovery checkpoint (35 files, 4,078 additions / 299 deletions).
+- Entry working tree: 20 modified tracked files, one untracked protocol test, no staged changes. Initial `git diff --check` exited 0. No user content was reset or discarded.
+- Previous recovery `../EpoWork-recovery-20261206-030923`: all 18 SHA256 entries verified, including 11 untracked files; recorded base is `18a4e6c`. New entry-state snapshot `../EpoWork-recovery-close-r0-20261206-081914`: all 30 entries verified, including metadata, binary patches and byte copies of all 21 dirty files. SHA256 of its `SHA256SUMS.txt`: `c76053fbcae8abd468368ae23c35aa276da499a48cb225888a5c4759b839cfa7`.
+- Current checks and integration findings are recorded below after execution. Full native Job product acceptance, current Electron E2E, NSIS build/installation, and real Provider calls have not been completed by R0. No remote CI passing record corresponds to these changes; no push or workflow dispatch was performed.
+- Historical **205 PASS / 18 E2E** below belong to the previous source checkpoint and are not inherited by this WIP source. DPR-04/05/07/08 remain `IN_PROGRESS`.
+
+| R0 command / observation                                                                                                                                                                                                        | Exit   | Observed output                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `git fetch origin`                                                                                                                                                                                                              | 0      | Branch refs fetched; baseline SHAs match                                                                                        |
+| `git status --short`; `git branch --show-current`; `git rev-parse HEAD`; `git rev-parse origin/desktop/stage1-readiness`; `git rev-parse origin/main`; `git log -6 --oneline --decorate`; `git diff --check`; `git diff --stat` | 0 each | Correct branch and exact SHAs; 20 tracked dirty files + 1 untracked; no staged diff; no whitespace errors                       |
+| `git read-tree <recorded-head>` then `git apply --cached --check --binary --whitespace=nowarn <recovery>/tracked-vs-head.patch` with independent temporary `GIT_INDEX_FILE`                                                     | 0      | Both old/new recovery patches apply to their recorded bases (`18a4e6c` / `dc1ebe2`); actual repository index/worktree untouched |
+| `pnpm install --frozen-lockfile`                                                                                                                                                                                                | 0      | 14 workspace projects; lockfile up to date; already up to date; pnpm 10.34.5                                                    |
+| `pnpm typecheck` (attempt 1)                                                                                                                                                                                                    | 0      | All 13 package/app checks passed                                                                                                |
+| `pnpm lint` (attempt 1)                                                                                                                                                                                                         | 1      | 57 errors: missing Node globals in native/fixture mjs, unnecessary quote escapes, unused supervisor binding                     |
+| `pnpm format:check` (attempt 1)                                                                                                                                                                                                 | 1      | 14 files need formatting; original list retained                                                                                |
+| `node --test scripts/desktop-acceptance.test.mjs`                                                                                                                                                                               | 0      | 4 passed; actual read-only Windows inventory excludes self; three legacy provenance rejection paths pass; no NSIS executed      |
+| Windows PowerShell `Parser.ParseFile` on `scripts/desktop-acceptance.ps1`                                                                                                                                                       | 0      | `desktop-acceptance.ps1 syntax PASS; installer not executed`                                                                    |
+
+Additional observed R0 checks:
+
+- `node scripts/build-windows-job.mjs --test` exited 0: MSVC compiled production `epowork-job.exe`, test helper and native probe. This is native compilation, not NSIS packaging.
+- `pnpm exec vitest run packages/agent-core/src/agent-core.test.ts packages/desktop-storage/src/run-recovery.test.ts` exited 0: 2 files, **39 passed** (Agent 28, Run/SQLite recovery 11). Node emitted its SQLite experimental warning; no test failed.
+- `pnpm exec vitest run tests/integration/desktop-executor-ipc.test.ts` (attempt 1) exited 1: **18 passed / 1 failed**. The new real Projects timeout assertion expected `/timed out|timeout/i` but received `Aborted after Windows Job cleanup`. The original timeout assertion is preserved; the host's timeout-origin classification requires repair and rerun. Queue cancellation/skip, revision/exactly-once, real Work approvals/cancellation and crash handling passed in this attempt.
+
+- `node packages/local-executor/native/smoke-windows-job.mjs` exited 0: **20 passed**, including mandatory protocol versions, suspended-before-go, pre-go cancellation, detached cleanup, helper death, assignment failure, breakaway rejection and nested Jobs. This is isolated helper evidence, not complete native product acceptance.
+- `pnpm exec vitest run packages/local-executor/src/windows-job.protocol.test.ts packages/local-executor/src/local-executor.test.ts tests/integration/desktop-executor-ipc.test.ts` exited 0 after the timeout-origin repair: **42 passed** (protocol 10, local executor 13, actual product-entry IPC 19). Together with Agent/storage this is **81 passing targeted Vitest cases**, not a full `pnpm test` run.
+- `pnpm typecheck` (attempt 2) exited 0 after production integration edits. `pnpm lint` (attempt 2) exited 1 on two `no-unsafe-finally` throws in lifecycle test cleanup; recorded cleanup errors outside finally and attempt 3 exited 0. `pnpm format:check` (attempt 2) exited 1 on containment test formatting; normalized that file and attempt 3 exited 0 (`All matched files use Prettier code style!`). All original failures are retained.
+- `pnpm exec playwright test --list tests/e2e/projects.spec.ts tests/e2e/offline.spec.ts tests/e2e/windows-lifecycle.spec.ts` exited 0: **20 tests discovered in 3 files**. Listing does not execute Electron scenarios. Full containment integration, full default tests, source Electron execution, NSIS build/install and real Provider acceptance remain unexecuted in R0.
+
+Final recovery directory: `../EpoWork-recovery-close-r0-final-20261206-085733`. The local breakpoint SHA, repository bundle, final ref/status record, raw check logs and their SHA256 manifest are sealed there during handoff. No old release output is deleted or rebound to this source. The breakpoint is `wip: stabilize CLOSE-R0 integration recovery`; it is local WIP, not product verification or a remote CI result.
+
+Raw first-attempt output is retained without replacement in `test-results/close-r0-20261206-081914/`: `install-attempt-1.log`, `typecheck-attempt-1.log`, `lint-attempt-1.log`, `format-attempt-1.log`, `provenance-attempt-1.log`, and `powershell-parse-attempt-1.log`. Commands use `set -o pipefail` and `tee`; recorded exit codes are command outcomes, not only `tee` outcomes. Subsequent attempts use distinct filenames.
+
+Checkpoint integration review covered all 35 files in `git diff 18a4e6c dc1ebe2 --name-only`: six architecture/security/ledger documents; desktop main/build configuration and both package manifests; five Agent contracts/dispatch/schema/loop/test files; Run repository/recovery; three native sources/smoke; executor/supervisor/helper adapter and local tests; five native-build/provenance/PowerShell scripts; Projects and Windows lifecycle E2E; two Windows process fixtures; real-entry IPC and containment integration. The additional current dirty files were also included. Review traced runtime protocols, all production batch callers, raw revision identity, cancellation/terminal state, helper packaging paths and shutdown; a TypeScript pass alone was not treated as runtime evidence.
+
+Local breakpoint file set (35 files, including all 21 dirty entry-state files):
+
+```text
+.github/workflows/ci.yml
+CHECKLIST.log
+IMPLEMENTATION_LOG.md
+TEST_REPORT.md
+apps/desktop/electron/main.ts
+apps/desktop/electron/preload.ts
+apps/desktop/src/views/ProjectsView.tsx
+docs/desktop-product-acceptance.md
+eslint.config.mjs
+packages/agent-core/src/agent-core.test.ts
+packages/agent-core/src/native-loop.ts
+packages/agent-core/src/tool-dispatch.ts
+packages/agent-core/src/tool-schemas.ts
+packages/agent-core/src/types.ts
+packages/desktop-storage/src/desktop-repos.ts
+packages/desktop-storage/src/run-recovery.test.ts
+packages/local-executor/native/smoke-windows-job.mjs
+packages/local-executor/native/windows-job-probe.cpp
+packages/local-executor/native/windows-job.cpp
+packages/local-executor/src/executor.ts
+packages/local-executor/src/local-executor.test.ts
+packages/local-executor/src/process-host.ts
+packages/local-executor/src/process-utils.ts
+packages/local-executor/src/windows-job.ts
+packages/local-executor/src/windows-job.protocol.test.ts
+scripts/desktop-acceptance.mjs
+scripts/desktop-acceptance.ps1
+scripts/desktop-acceptance.test.mjs
+tests/e2e/offline.spec.ts
+tests/e2e/projects.spec.ts
+tests/e2e/windows-lifecycle.spec.ts
+tests/fixtures/windows-job/host.mjs
+tests/fixtures/windows-job/worker.mjs
+tests/integration/desktop-executor-ipc.test.ts
+tests/integration/windows-job-containment.test.ts
+```
+
+## Earlier CLOSE-R0 recovery checkpoint (WIP; no new tests claimed)
 
 - Initial HEAD: `18a4e6c3cdc36d6a52574d2201fd8188ba0f0dc1`; branch: `desktop/stage1-readiness`; staged changes: none.
 - `git diff --check` exited 0. Initial tracked changes: 21 files, 1,423 insertions and 298 deletions; 11 untracked source/test files. Recovery snapshot at `../EpoWork-recovery-20261206-030923` includes tracked patches, status/ref metadata, untracked files, and a SHA256 manifest; every listed hash verified successfully.
 - Existing ignored release output (`apps/desktop/release/win-unpacked`) and generated test evidence were observed but not included in the backup. Process inventory showed no EpoWork build/Electron/NSIS/MSVC process; unrelated Node host services were not stopped.
 - DPR-04/05/07/08 definitions were read; all remain `IN_PROGRESS`. Historical verification tables above are not evidence for this resumed source state.
 
-## Desktop Stage 1 source acceptance (2026-12-06)
+## Historical Desktop Stage 1 source acceptance (2026-12-06; before recovery edits)
 
-Overall **IN_PROGRESS; RC release BLOCKED**. No live model requests were made. Installed-product acceptance is separate from these source results.
+Overall **IN_PROGRESS; RC release BLOCKED**. This table records the earlier source state, including 205 PASS / 18 E2E, and is not evidence for `dc1ebe2` plus current recovery changes. No live model requests were made. Installed-product acceptance is separate from these source results.
 
 | Command/check after implementation                                                                               | Exit | Observed result                                                                             |
 | ---------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------- |

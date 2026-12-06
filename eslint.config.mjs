@@ -21,7 +21,11 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["scripts/**/*.mjs"],
+    files: [
+      "scripts/**/*.mjs",
+      "packages/local-executor/native/**/*.mjs",
+      "tests/fixtures/**/*.mjs",
+    ],
     languageOptions: { globals: globals.node },
   },
   {

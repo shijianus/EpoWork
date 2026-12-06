@@ -105,10 +105,7 @@ export class LocalProjectExecutor implements AgentToolExecutor {
   async readFile(relPath: string, signal?: AbortSignal): Promise<string> {
     return this.readBuffer(relPath, signal).toString("utf8");
   }
-  async readFileSnapshot(
-    relPath: string,
-    signal?: AbortSignal,
-  ): Promise<FileReadSnapshot> {
+  async readFileSnapshot(relPath: string, signal?: AbortSignal): Promise<FileReadSnapshot> {
     const buffer = this.readBuffer(relPath, signal);
     return { path: relPath, content: buffer.toString("utf8"), revision: revision(buffer) };
   }
@@ -130,11 +127,7 @@ export class LocalProjectExecutor implements AgentToolExecutor {
     const prior = created ? null : revision(this.readBuffer(args.path, options.signal));
     const expectedRevision = args.expectedRevision;
     if (created) {
-      if (
-        expectedRevision !== undefined &&
-        expectedRevision !== null &&
-        expectedRevision !== ""
-      )
+      if (expectedRevision !== undefined && expectedRevision !== null && expectedRevision !== "")
         throw new Error("REVISION_CONFLICT: New files require a create-only revision");
     } else if (
       typeof expectedRevision !== "string" ||

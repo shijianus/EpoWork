@@ -59,7 +59,7 @@ export interface AgentToolExecutor {
     command: string,
     timeoutMs?: number,
     signal?: AbortSignal,
-  ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  ): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut?: boolean }>;
   /** Resolves only after all owned command process trees have been terminated. */
   cleanup?(reason?: string): Promise<void>;
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test, expect, installedArtifact, type DesktopSession } from "./fixtures/desktop";
@@ -212,9 +213,21 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
   try {
     await initialize(desktop, provider);
     const expected = 'console.log("OFFLINE_AGENT_REAL_EDIT");\n';
+    const initialSource = [
+      'export function greet(target = "World") {',
+      "  return `Hello, ${target}!`;",
+      "}",
+      "",
+      "console.log(greet());",
+      "",
+    ].join("\n");
+    const expectedRevision = createHash("sha256").update(initialSource).digest("hex");
     const marker = provider.plan([
       { tool: "read_file", input: { path: "src/index.mjs" } },
-      { tool: "write_file", input: { path: "src/index.mjs", content: expected } },
+      {
+        tool: "write_file",
+        input: { path: "src/index.mjs", content: expected, expectedRevision },
+      },
       { tool: "run_command", input: { command: "npm run build" } },
       { text: "Offline fixture completed: real file edit and build." },
     ]);
@@ -361,6 +374,52 @@ test("G7/G9: renderer survives a real executor crash; restart keeps interrupted 
     expect((await runDetail(desktop, runId)).run.status).toBe("interrupted");
     expect(provider.requests).toHaveLength(1);
     expect(provider.errors).toEqual([]);
+  } finally {
+    await provider.close();
+  }
+});
+
+test("G7/G9: a matching nonterminal done message cannot release an active Work run", async ({
+  desktop,
+}) => {
+  const provider = new OfflineProvider();
+  try {
+    await initialize(desktop, provider);
+    const marker = provider.plan([{ text: "held nonterminal response", hold: true }]);
+    const runId = await startUiRun(desktop, `${marker} reject nonterminal completion`);
+    await expect.poll(async () => (await runDetail(desktop, runId)).run.status).toBe("running");
+    await desktop.app.evaluate((_electron, id) => {
+      const child = (
+        process as unknown as {
+          _getActiveHandles(): Array<{
+            spawnargs?: string[];
+            emit(type: string, message: unknown): boolean;
+          }>;
+        }
+      )
+        ._getActiveHandles()
+        .find((handle) => handle.spawnargs?.some((arg) => arg.includes("executor-host.cjs")));
+      if (!child) throw new Error("Missing actual executor process");
+      // Malformed IPC input exercises Main's terminal-event validation directly.
+      child.emit("message", {
+        type: "done",
+        result: {
+          runId: id,
+          status: "running",
+          finalMessage: "",
+          inputTokens: 0,
+          outputTokens: 0,
+        },
+      });
+    }, runId);
+    await expect.poll(async () => (await runDetail(desktop, runId)).run.status).toBe("interrupted");
+    const detail = await runDetail(desktop, runId);
+    expect(detail.events.some((event) => event.type === "run.completed")).toBe(false);
+    expect(detail.events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { interrupted: true },
+    });
+    expectOrdered(detail);
   } finally {
     await provider.close();
   }

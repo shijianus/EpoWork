@@ -167,6 +167,9 @@ try {
   } else {
     $evidence.installedExeTests = "PASS"
     $evidence.scenarios[2].status = "PASS_AS_PLAYWRIGHT_SUITE"
+    $evidence.scenarios[3].status = "PASS_AS_PLAYWRIGHT_SUITE"
+    $evidence.scenarios[4].status = "PASS_AS_PLAYWRIGHT_SUITE"
+    $evidence.scenarios[5].status = "PASS_AS_PLAYWRIGHT_SUITE"
   }
 
   # Bind retention to the actual databases and system ciphertext created by the tests.
@@ -175,9 +178,6 @@ try {
   $dataBeforeUninstall = @{}
   foreach ($file in $actualDataFiles) { $dataBeforeUninstall[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
   $evidence.retainedDataFiles = @($dataBeforeUninstall.Keys)
-  $evidence.scenarios[4].status = "PASS_AS_PLAYWRIGHT_SUITE"
-  $evidence.scenarios[3].status = "PASS_AS_PLAYWRIGHT_SUITE"
-  $evidence.scenarios[5].status = "PASS_AS_PLAYWRIGHT_SUITE"
   # Upgrade and failure recovery are intentionally not inferred from a single install.
   # Uninstall is independently gated. Never delete application user data as cleanup.
   if ($AllowUninstall) {

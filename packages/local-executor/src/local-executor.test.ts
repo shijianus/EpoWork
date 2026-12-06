@@ -334,6 +334,7 @@ describe("local-executor real project filesystem, git and shell", () => {
     );
     const result = await executor.execCommand(`"${process.execPath}" wait.cjs`, 1200);
     expect(result.exitCode).toBe(124);
+    expect(result.timedOut).toBe(true);
     expect(result.stderr).toContain("process tree terminated");
     const pids = JSON.parse(fs.readFileSync(path.join(root, "pids.json"), "utf8")) as number[];
     await waitFor(() => pids.every((pid) => !alive(pid)));

@@ -4,7 +4,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <aclapi.h>
 #include <process.h>
+#include <io.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -64,23 +66,24 @@ class Status {
  public:
   explicit Status(std::string token) : token_(std::move(token)) {}
   bool Emit(const std::string& json) const {
-    // A preceding LF keeps the record on its own line even if target stderr
-    // ended mid-line. Target bytes otherwise pass through without rewriting.
-    const std::string line = "\n\x1e" "EPOJOB:" + token_ + ':' + json + '\n';
+    const intptr_t raw = _get_osfhandle(3);
+    if (raw == -1) return false;
+    const HANDLE output = reinterpret_cast<HANDLE>(raw);
+    const std::string line = "\x1e" "EPOJOB:" + token_ + ':' + json + '\n';
     size_t offset = 0;
     while (offset < line.size()) {
       DWORD written = 0;
       const DWORD length = static_cast<DWORD>((std::min)(
           line.size() - offset, static_cast<size_t>(MAXDWORD)));
-      if (!WriteFile(GetStdHandle(STD_ERROR_HANDLE), line.data() + offset,
-                     length, &written, nullptr) || written == 0) return false;
+      if (!WriteFile(output, line.data() + offset, length, &written, nullptr) || written == 0)
+        return false;
       offset += written;
     }
     return true;
   }
   void Error(const char* operation, DWORD error) const {
     // operation is always an ASCII constant, never untrusted argv or output.
-    Emit(std::string("{\"event\":\"error\",\"operation\":\"") + operation +
+    Emit(std::string("{\"protocolVersion\":1,\"event\":\"error\",\"operation\":\"") + operation +
          "\",\"win32Error\":" + Number(error) + '}');
   }
  private:
@@ -145,7 +148,11 @@ struct Options {
   DWORD owner = 0;
   DWORD ancestor = 0;
   bool verbatim = false;
+#ifdef EPO_JOB_TEST
   bool failAssignment = false;
+  bool omitJobList = false;
+  bool crashBeforeResume = false;
+#endif
   std::wstring file;
   std::wstring commandLine;
 };
@@ -160,6 +167,16 @@ Options ParseOptions(int argc, wchar_t** argv) {
       options.failAssignment = true;
       continue;
     }
+    if (wcscmp(argv[i], L"--omit-job-list") == 0) {
+      if (options.omitJobList) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.omitJobList = true;
+      continue;
+    }
+    if (wcscmp(argv[i], L"--crash-before-resume") == 0) {
+      if (options.crashBeforeResume) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.crashBeforeResume = true;
+      continue;
+    }
 #endif
     const std::wstring flag = argv[i];
     unsigned bit = 0;
@@ -167,6 +184,7 @@ Options ParseOptions(int argc, wchar_t** argv) {
     else if (flag == L"--ancestor") bit = 2;
     else if (flag == L"--token") bit = 4;
     else if (flag == L"--verbatim") bit = 8;
+    else if (flag == L"--protocol") bit = 16;
     else Fail("Arguments", ERROR_INVALID_PARAMETER);
     if ((seen & bit) || ++i >= argc) Fail("Arguments", ERROR_INVALID_PARAMETER);
     seen |= bit;
@@ -174,13 +192,15 @@ Options ParseOptions(int argc, wchar_t** argv) {
     else if (bit == 2) options.ancestor = ParsePid(argv[i]);
     else if (bit == 4) {
       if (!IsToken(argv[i])) Fail("Arguments", ERROR_INVALID_PARAMETER);
+    } else if (bit == 16) {
+      if (wcscmp(argv[i], L"1") != 0) Fail("ProtocolVersion", ERROR_REVISION_MISMATCH);
     } else {
       if (wcscmp(argv[i], L"0") != 0 && wcscmp(argv[i], L"1") != 0)
         Fail("Arguments", ERROR_INVALID_PARAMETER);
       options.verbatim = wcscmp(argv[i], L"1") == 0;
     }
   }
-  if (seen != 15 || i >= argc || ++i >= argc) Fail("Arguments", ERROR_INVALID_PARAMETER);
+  if (seen != 31 || i >= argc || ++i >= argc) Fail("Arguments", ERROR_INVALID_PARAMETER);
   options.file = argv[i++];
   if (!IsAbsolute(options.file) || options.file.find(L'"') != std::wstring::npos)
     Fail("Arguments", ERROR_INVALID_PARAMETER);
@@ -290,6 +310,7 @@ struct ControlBatch {
   Reason reason = Reason::None;
   DWORD error = 0;
   unsigned inspections = 0;
+  bool go = false;
 };
 class ControlReader {
  public:
@@ -343,13 +364,21 @@ class ControlReader {
     HANDLE event = nullptr;
     SRWLOCK lock = SRWLOCK_INIT;
     volatile LONG stopping = 0;
+    bool goReceived = false;
     ControlBatch batch;
   };
-  static bool Post(State* state, Reason reason, DWORD error, bool inspect) {
+  static bool Post(State* state, Reason reason, DWORD error, bool inspect, bool go = false) {
     AcquireSRWLockExclusive(&state->lock);
     if (reason != Reason::None && state->batch.reason == Reason::None)
       state->batch.reason = reason;
     if (error) state->batch.error = error;
+    if (go) {
+      if (state->goReceived) state->batch.error = ERROR_INVALID_DATA;
+      else {
+        state->goReceived = true;
+        state->batch.go = true;
+      }
+    }
     if (inspect) {
       if (state->batch.inspections < 1024) ++state->batch.inspections;
       else state->batch.error = ERROR_NOT_ENOUGH_QUOTA;
@@ -384,16 +413,18 @@ class ControlReader {
           if (!length) continue;
           Reason reason = Reason::None;
           bool inspect = false;
+          bool go = false;
           if (std::strcmp(line, "cancel") == 0) reason = Reason::Cancel;
           else if (std::strcmp(line, "timeout") == 0) reason = Reason::Timeout;
           else if (std::strcmp(line, "cleanup") == 0) reason = Reason::Cleanup;
           else if (std::strcmp(line, "inspect") == 0) inspect = true;
+          else if (std::strcmp(line, "go") == 0) go = true;
           else {
             Post(state, Reason::None, ERROR_INVALID_DATA, false);
             return 0;
           }
           length = 0;
-          if (!Post(state, reason, 0, inspect)) return 0;
+          if (!Post(state, reason, 0, inspect, go)) return 0;
         } else {
           if (length == sizeof(line) - 1 || (c < 0x20 && c != '\r') || c > 0x7e) {
             Post(state, Reason::None, ERROR_INVALID_DATA, false);
@@ -479,7 +510,10 @@ class Session {
     Attributes attributes;
     attributes.Initialize();
     attributes.Set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles));
-    attributes.Set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs));
+#ifdef EPO_JOB_TEST
+    if (!options_.omitJobList)
+#endif
+      attributes.Set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs));
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -503,6 +537,12 @@ class Session {
     root_.Reset(process.hProcess);
     thread_.Reset(process.hThread);
     rootPid_ = process.dwProcessId;
+#ifdef EPO_JOB_TEST
+    if (options_.omitJobList &&
+        !status_.Emit("{\"protocolVersion\":1,\"event\":\"test-created\"," +
+                      IdentityFields(rootPid_) + '}'))
+      Fail("WriteFile(status)");
+#endif
     // An explicit same-job membership check confirms the atomic assignment;
     // do not attempt a second assignment (which has nested-job constraints).
     if (!InJob(root_.Get(), job_.Get())) Fail("IsProcessInJob", ERROR_INVALID_DATA);
@@ -516,15 +556,22 @@ class Session {
       Fail("AssignProcessToJobObject", GetLastError());
     }
 #endif
-    if (!status_.Emit("{\"event\":\"ready\",\"helperPid\":" + Number(GetCurrentProcessId()) +
-                      ",\"ownerPid\":" + Number(options_.owner) +
-                      ",\"ancestorPid\":" + Number(options_.ancestor) +
-                      ",\"pid\":" + Number(rootPid_) + ",\"jobAssigned\":true,\"ownerInJob\":" +
+    if (!status_.Emit(std::string("{\"protocolVersion\":1,\"event\":\"ready\",") +
+                      IdentityFields(rootPid_) + ",\"jobAssigned\":true,\"ownerInJob\":" +
                       (ownerInJob ? "true" : "false") + ",\"ancestorInJob\":" +
-                      (ancestorInJob ? "true" : "false") + ",\"limitFlags\":" + Number(kLimitFlags) + '}'))
+                      (ancestorInJob ? "true" : "false") + ",\"limitFlags\":" +
+                      Number(kLimitFlags) + '}'))
       Fail("WriteFile(status)");
+#ifdef EPO_JOB_TEST
+    if (options_.crashBeforeResume) {
+      TerminateProcess(GetCurrentProcess(), kFailure);
+      Fail("TerminateProcess(test-crash)");
+    }
+#endif
 
-    Reason reason = CheckBeforeResume();
+    // Stay suspended until the owner validates ready and explicitly permits execution.
+    // Cancellation/owner death/disconnect can finish the Job without any target code running.
+    Reason reason = Wait(true);
     if (reason == Reason::None) {
       const DWORD suspended = ResumeThread(thread_.Get());
       if (suspended == MAXDWORD) Fail("ResumeThread");
@@ -539,34 +586,67 @@ class Session {
     // Terminate the entire job even on a successful root exit, then observe it.
     if (!Drain(exitCode)) return kFailure;
     if (!control_.Stop()) Fail("ControlReaderShutdown", ERROR_TIMEOUT);
-    if (!status_.Emit(std::string("{\"event\":\"complete\",\"reason\":\"") + ReasonName(reason) +
+    if (!status_.Emit(std::string("{\"protocolVersion\":1,\"event\":\"complete\",") +
+                      IdentityFields(rootPid_) + ",\"reason\":\"" + ReasonName(reason) +
                       "\",\"exitCode\":" + Number(exitCode) +
-                      ",\"activeProcesses\":0,\"pids\":[]}")) Fail("WriteFile(status)");
+                      ",\"activeProcesses\":0,\"pids\":[]}"))
+      Fail("WriteFile(status)");
     return exitCode;
   }
   DWORD Error(const char* operation, DWORD error) {
     status_.Error(operation, error);
+    TerminateUnresumedRoot();
     Drain(kFailure);
     if (!control_.Stop()) status_.Error("ControlReaderShutdown", ERROR_TIMEOUT);
     return kFailure;
   }
  private:
+  std::string IdentityFields(DWORD pid) const {
+    return "\"helperPid\":" + Number(GetCurrentProcessId()) +
+           ",\"ownerPid\":" + Number(options_.owner) +
+           ",\"ancestorPid\":" + Number(options_.ancestor) +
+           ",\"pid\":" + Number(pid);
+  }
+  bool TerminateUnresumedRoot() {
+    if (!root_ || !thread_) return true;
+    const DWORD initial = WaitForSingleObject(root_.Get(), 0);
+    if (initial == WAIT_FAILED) {
+      status_.Error("WaitForSingleObject(root)", GetLastError());
+      return false;
+    }
+    if (initial == WAIT_TIMEOUT) {
+      if (!TerminateProcess(root_.Get(), kFailure)) {
+        const DWORD error = GetLastError();
+        const DWORD waited = WaitForSingleObject(root_.Get(), kDrainTimeoutMs);
+        if (waited != WAIT_OBJECT_0) {
+          status_.Error("TerminateProcess(root)",
+                        waited == WAIT_FAILED ? GetLastError() : error);
+          return false;
+        }
+      } else {
+        const DWORD waited = WaitForSingleObject(root_.Get(), kDrainTimeoutMs);
+        if (waited != WAIT_OBJECT_0) {
+          status_.Error("WaitForUnresumedRoot",
+                        waited == WAIT_FAILED ? GetLastError() : ERROR_TIMEOUT);
+          return false;
+        }
+      }
+    } else if (initial != WAIT_OBJECT_0) {
+      status_.Error("WaitForSingleObject(root)", ERROR_INVALID_DATA);
+      return false;
+    }
+    thread_.Reset();
+    return true;
+  }
   void Inspections(unsigned count) {
     for (unsigned i = 0; i < count; ++i) {
       const Observation observation = Observe(job_.Get());
-      if (!status_.Emit("{\"event\":\"inspect\",\"pids\":" + PidsJson(observation.pids) + '}'))
+      if (!status_.Emit("{\"protocolVersion\":1,\"event\":\"inspect\"," +
+                        IdentityFields(rootPid_) + ",\"pids\":" + PidsJson(observation.pids) + '}'))
         Fail("WriteFile(status)");
     }
   }
-  Reason CheckBeforeResume() {
-    if (WaitForSingleObject(owner_.Get(), 0) == WAIT_OBJECT_0) return Reason::OwnerExit;
-    if (WaitForSingleObject(ancestor_.Get(), 0) == WAIT_OBJECT_0) return Reason::AncestorExit;
-    const ControlBatch batch = control_.Take();
-    if (batch.error) Fail("ReadFile(control)", batch.error);
-    Inspections(batch.inspections);
-    return batch.reason;
-  }
-  Reason Wait() {
+  Reason Wait(bool awaitingGo = false) {
     HANDLE events[] = {owner_.Get(), ancestor_.Get(), control_.Event(), root_.Get()};
     for (;;) {
       const DWORD wait = WaitForMultipleObjects(4, events, FALSE, INFINITE);
@@ -577,6 +657,12 @@ class Session {
         if (batch.error) Fail("ReadFile(control)", batch.error);
         Inspections(batch.inspections);
         if (batch.reason != Reason::None) return batch.reason;
+        if (batch.go) {
+          if (!awaitingGo) Fail("ControlProtocol(go)", ERROR_INVALID_DATA);
+          RequireAlive(owner_.Get(), "ValidateOwner");
+          RequireAlive(ancestor_.Get(), "ValidateAncestor");
+          return Reason::None;
+        }
       } else if (wait == WAIT_OBJECT_0 + 3) return Reason::Exited;
       else Fail("WaitForMultipleObjects", wait == WAIT_FAILED ? GetLastError() : ERROR_INVALID_DATA);
     }

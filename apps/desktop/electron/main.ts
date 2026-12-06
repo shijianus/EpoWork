@@ -216,6 +216,7 @@ app
     }
 
     const activeRuns = new Set<string>();
+    const cancellationRequests = new Set<string>();
     const workTextFilters = new Map<string, ReturnType<typeof createStreamingRedactor>>();
     const approvals = new Map<string, { runId: string; projectId: string; toolCallId?: string }>();
     const pendingProjects = new Map<
@@ -224,13 +225,21 @@ app
         resolve: (value: unknown) => void;
         reject: (error: Error) => void;
         projectId: string;
+        projectRoot: string;
+        operation: ProjectOperation;
         build: boolean;
         cancelling: boolean;
+        timedOut: boolean;
+        deadline: number;
+        watchdogMs: number;
+        onStart?: () => void;
         timer: ReturnType<typeof setTimeout>;
       }
     >();
     let messageQueue = Promise.resolve();
     let quitting = false;
+    let quitRequested = false;
+    let shutdownComplete = false;
 
     const send = (channel: string, payload: unknown) => {
       if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -251,9 +260,11 @@ app
     async function failActiveRuns(message: string) {
       for (const runId of activeRuns) {
         clearApprovals(runId);
+        cancellationRequests.delete(runId);
         workTextFilters.delete(runId);
         const run = await runRepo.findById(runId);
-        if (run && ["completed", "failed", "cancelled", "interrupted"].includes(run.status)) continue;
+        if (run && ["completed", "failed", "cancelled", "interrupted"].includes(run.status))
+          continue;
         const event = await runRepo.transitionWithEvent(
           runId,
           { status: "interrupted", errorMessage: message },
@@ -262,24 +273,52 @@ app
         send("work:event", event);
       }
       activeRuns.clear();
+      cancellationRequests.clear();
       for (const [id, pending] of pendingProjects) {
         clearTimeout(pending.timer);
-        pending.reject(new Error(message));
+        const error = new Error(message);
+        error.name = "InterruptedError";
+        pending.reject(error);
         pendingProjects.delete(id);
       }
     }
 
     async function onExecutorMessage(msg: WorkerOutboundMessage) {
       if (!msg || typeof msg !== "object") return;
+      if (msg.type === "project.started") {
+        const pending = pendingProjects.get(msg.requestId);
+        if (!pending || pending.cancelling) return;
+        clearTimeout(pending.timer);
+        pending.deadline = Date.now() + pending.watchdogMs;
+        pending.timer = setTimeout(
+          () => cancelProjectRequest(msg.requestId, true),
+          pending.watchdogMs,
+        );
+        pending.onStart?.();
+        pending.onStart = undefined;
+        return;
+      }
       if (msg.type === "project.result") {
         const pending = pendingProjects.get(msg.requestId);
         if (!pending) return;
         clearTimeout(pending.timer);
         pendingProjects.delete(msg.requestId);
-        if (msg.ok) pending.resolve(safePayload(msg.result));
-        else {
+        if (msg.ok) {
+          // Editable source is an authorized local file read, not a log or model output.
+          // Its content must match the revision used by the optimistic-save contract.
+          if (pending.operation === "read_file") {
+            const snapshot = z
+              .object({ content: z.string(), revision: z.string().regex(/^[a-f0-9]{64}$/) })
+              .safeParse(msg.result);
+            if (snapshot.success)
+              pending.resolve({ content: snapshot.data.content, revision: snapshot.data.revision });
+            else pending.reject(new Error("Invalid project file snapshot."));
+          } else pending.resolve(safePayload(msg.result));
+        } else {
           const error = new Error(safeText(msg.error));
-          if (msg.cancelled === true) error.name = "AbortError";
+          if (msg.interrupted === true) error.name = "InterruptedError";
+          else if (msg.timedOut === true || pending.timedOut) error.name = "TimeoutError";
+          else if (msg.cancelled === true) error.name = "AbortError";
           pending.reject(error);
         }
         return;
@@ -287,6 +326,12 @@ app
       if (msg.type === "event") {
         const original = msg.event;
         if (!activeRuns.has(original.runId)) return;
+        const persistedRun = await runRepo.findById(original.runId);
+        if (
+          !persistedRun ||
+          ["completed", "failed", "cancelled", "interrupted"].includes(persistedRun.status)
+        )
+          return;
         let event = safePayload(original) as AgentEvent;
         if (original.type === "message.delta" && typeof original.payload.delta === "string") {
           let filter = workTextFilters.get(original.runId);
@@ -306,13 +351,18 @@ app
         )
           workTextFilters.delete(original.runId);
         let updates: Parameters<DesktopRunRepository["updateStatus"]>[1] | undefined;
-        if (event.type === "run.started") updates = { status: "running" };
+        if (event.type === "run.started")
+          updates = persistedRun.status === "cancelling" ? undefined : { status: "running" };
         else if (event.type === "run.cancelling") updates = { status: "cancelling" };
         else if (event.type === "run.completed")
           updates = {
             status: "completed",
-            inputTokens: typeof event.payload.inputTokens === "number" ? event.payload.inputTokens : undefined,
-            outputTokens: typeof event.payload.outputTokens === "number" ? event.payload.outputTokens : undefined,
+            inputTokens:
+              typeof event.payload.inputTokens === "number" ? event.payload.inputTokens : undefined,
+            outputTokens:
+              typeof event.payload.outputTokens === "number"
+                ? event.payload.outputTokens
+                : undefined,
           };
         else if (event.type === "run.cancelled") updates = { status: "cancelled" };
         else if (event.type === "run.failed")
@@ -340,22 +390,46 @@ app
               toolCallId:
                 typeof event.payload.toolCallId === "string" ? event.payload.toolCallId : undefined,
             });
-        } else if (event.type === "approval.resolved" && typeof event.payload.approvalId === "string")
+        } else if (
+          event.type === "approval.resolved" &&
+          typeof event.payload.approvalId === "string"
+        )
           approvals.delete(event.payload.approvalId);
         send("work:event", event);
       } else if (msg.type === "done") {
         if (!activeRuns.has(msg.result.runId)) return;
         const run = await runRepo.findById(msg.result.runId);
-        if (run?.status !== msg.result.status)
+        if (!run) throw new Error("Executor completion refers to a missing Run.");
+        const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(run.status);
+        if (!terminal)
           throw new Error("Executor completion has no matching persisted terminal event.");
-        await runRepo.recordFinalUsage(msg.result.runId, {
-          inputTokens: msg.result.inputTokens,
-          outputTokens: msg.result.outputTokens,
-        });
+        if (run.status !== msg.result.status) {
+          logger.warn("Late executor completion ignored after terminal Run state", {
+            runId: msg.result.runId,
+            persistedStatus: run.status,
+            executorStatus: msg.result.status,
+          });
+        } else {
+          await runRepo.recordFinalUsage(msg.result.runId, {
+            inputTokens: msg.result.inputTokens,
+            outputTokens: msg.result.outputTokens,
+          });
+        }
         clearApprovals(msg.result.runId);
+        cancellationRequests.delete(msg.result.runId);
         activeRuns.delete(msg.result.runId);
       } else if (msg.type === "error") {
         if (!activeRuns.has(msg.runId)) return;
+        const current = await runRepo.findById(msg.runId);
+        if (
+          !current ||
+          ["completed", "failed", "cancelled", "interrupted"].includes(current.status)
+        ) {
+          clearApprovals(msg.runId);
+          cancellationRequests.delete(msg.runId);
+          activeRuns.delete(msg.runId);
+          return;
+        }
         const event = await runRepo.transitionWithEvent(
           msg.runId,
           { status: "failed", errorMessage: safeText(msg.message) },
@@ -363,6 +437,7 @@ app
         );
         send("work:event", event);
         clearApprovals(msg.runId);
+        cancellationRequests.delete(msg.runId);
         activeRuns.delete(msg.runId);
       }
     }
@@ -420,6 +495,21 @@ app
       return child;
     }
 
+    function cancelProjectRequest(requestId: string, timedOut = false) {
+      const pending = pendingProjects.get(requestId);
+      if (!pending || pending.cancelling) return;
+      pending.cancelling = true;
+      pending.timedOut = timedOut;
+      clearTimeout(pending.timer);
+      const child = executorChild;
+      if (child?.connected)
+        child.send({ type: "cancel", runId: requestId } satisfies WorkerInboundMessage);
+      pending.timer = setTimeout(() => {
+        if (pendingProjects.get(requestId) === pending) child?.kill();
+      }, 10_000);
+      pending.timer.unref();
+    }
+
     function projectRequest(
       projectId: string,
       root: string,
@@ -435,27 +525,31 @@ app
     ) {
       const requestId = options.requestId ?? createId("rpc");
       return new Promise<unknown>((resolve, reject) => {
+        const projectRoot = path.resolve(root).toLowerCase();
+        const watchdogMs = operation === "run_command" ? 100_000 : 30_000;
+        // The host serializes project RPCs. Queue wait consumes the predecessors'
+        // budgets; this request gets its own execution budget after project.started.
+        let queueDeadline = Date.now();
+        for (const pending of pendingProjects.values())
+          if (pending.projectRoot === projectRoot)
+            queueDeadline = Math.max(queueDeadline, pending.deadline);
+        const deadline = queueDeadline + watchdogMs;
         const timer = setTimeout(
-          () => {
-            const pending = pendingProjects.get(requestId);
-            if (!pending) return;
-            pending.cancelling = true;
-            executorChild?.send({
-              type: "cancel",
-              runId: requestId,
-            } satisfies WorkerInboundMessage);
-            setTimeout(() => {
-              if (pendingProjects.has(requestId)) executorChild?.kill();
-            }, 10_000).unref();
-          },
-          operation === "run_command" ? 100_000 : 30_000,
+          () => cancelProjectRequest(requestId, true),
+          deadline - Date.now(),
         );
         pendingProjects.set(requestId, {
           resolve,
           reject,
           projectId,
+          projectRoot,
+          operation,
           build: options.build ?? false,
           cancelling: false,
+          timedOut: false,
+          deadline,
+          watchdogMs,
+          onStart: options.onStart,
           timer,
         });
         const start = () => {
@@ -464,7 +558,6 @@ app
             if (!pending) return;
             if (pending.cancelling || quitting)
               throw new DOMException("Cancelled before execution", "AbortError");
-            options.onStart?.();
             sendChild({
               type: "project",
               requestId,
@@ -480,7 +573,8 @@ app
               timeoutMs: operation === "run_command" ? 90_000 : 25_000,
             });
           } catch (error) {
-            clearTimeout(timer);
+            const pending = pendingProjects.get(requestId);
+            clearTimeout(pending?.timer);
             pendingProjects.delete(requestId);
             reject(error);
           }
@@ -1102,6 +1196,7 @@ app
             stderr: string;
             exitCode: number;
             cancelled?: boolean;
+            timedOut?: boolean;
           };
           if (result.stdout)
             send("projects:build", {
@@ -1120,8 +1215,9 @@ app
           send("projects:build", {
             buildId,
             projectId,
-            type: result.cancelled ? "cancelled" : "completed",
+            type: result.cancelled ? "cancelled" : result.exitCode === 0 ? "completed" : "failed",
             exitCode: result.exitCode,
+            timedOut: result.timedOut,
           });
         })
         .catch((error: unknown) => {
@@ -1129,8 +1225,14 @@ app
           send("projects:build", {
             buildId,
             projectId,
-            type: error instanceof Error && error.name === "AbortError" ? "cancelled" : "error",
+            type:
+              error instanceof Error && error.name === "AbortError"
+                ? "cancelled"
+                : error instanceof Error && error.name === "InterruptedError"
+                  ? "interrupted"
+                  : "failed",
             message,
+            timedOut: error instanceof Error && error.name === "TimeoutError",
           });
         });
       return { buildId };
@@ -1141,10 +1243,7 @@ app
         .strict()
         .parse(raw);
       const pending = pendingProjects.get(buildId);
-      if (pending?.build && !pending.cancelling) {
-        pending.cancelling = true;
-        executorChild?.send({ type: "cancel", runId: buildId } satisfies WorkerInboundMessage);
-      }
+      if (pending?.build) cancelProjectRequest(buildId);
       return { ok: true };
     });
 
@@ -1210,7 +1309,6 @@ app
         prompt,
       });
       activeRuns.add(run.id);
-      await runRepo.updateStatus(run.id, { status: "starting" });
       try {
         sendChild({
           type: "start",
@@ -1230,6 +1328,7 @@ app
         });
       } catch (error) {
         activeRuns.delete(run.id);
+        cancellationRequests.delete(run.id);
         await runRepo.transitionWithEvent(
           run.id,
           { status: "failed", errorMessage: publicError(error) },
@@ -1269,12 +1368,26 @@ app
         .object({ runId: z.string().min(1).max(200) })
         .strict()
         .parse(raw);
-      if (!activeRuns.has(runId)) return { ok: true };
+      if (!activeRuns.has(runId) || cancellationRequests.has(runId)) return { ok: true };
       const run = await runRepo.findById(runId);
-      if (run?.status === "cancelling") return { ok: true };
-      await runRepo.updateStatus(runId, { status: "cancelling" });
+      if (!run || ["completed", "failed", "cancelled", "interrupted"].includes(run.status))
+        return { ok: true };
+      cancellationRequests.add(runId);
       clearApprovals(runId);
-      executorChild?.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
+      if (!executorChild?.connected) {
+        const error =
+          "Executor disconnected while cancellation was requested; cleanup is unconfirmed.";
+        const event = await runRepo.transitionWithEvent(
+          runId,
+          { status: "interrupted", errorMessage: error },
+          { type: "run.failed", payload: { error, interrupted: true } },
+        );
+        send("work:event", event);
+        cancellationRequests.delete(runId);
+        activeRuns.delete(runId);
+        return { ok: true };
+      }
+      executorChild.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
       setTimeout(() => {
         if (activeRuns.has(runId)) executorChild?.kill();
       }, 15_000).unref();
@@ -1336,9 +1449,36 @@ app
     });
 
     mainWindow = createWindow();
+    mainWindow.webContents.on("will-prevent-unload", (event) => {
+      const response = dialog.showMessageBoxSync(mainWindow!, {
+        type: "warning",
+        buttons: ["Keep editing", "Discard and close"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: "Close project workspace?",
+        message: "There are unsaved editor changes or a project command is still running.",
+        detail: "Closing discards unsaved editor buffers and stops active tasks.",
+      });
+      if (response === 1) event.preventDefault();
+    });
     app.on("before-quit", (event) => {
-      if (quitting) return;
+      if (shutdownComplete) return;
       event.preventDefault();
+      if (quitting) return;
+      // Let the renderer's dirty-buffer guard and native approval run while the DB
+      // is still open. A veto leaves the whole application usable.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (!quitRequested) {
+          quitRequested = true;
+          mainWindow.once("closed", () => {
+            quitRequested = false;
+            app.quit();
+          });
+        }
+        mainWindow.close();
+        return;
+      }
       quitting = true;
       for (const controller of chatAborts.values()) controller.abort();
       for (const runId of activeRuns)
@@ -1358,6 +1498,7 @@ app
           "Application closed before execution could be confirmed stopped. Review prior changes before retrying.",
         );
         closeDb();
+        shutdownComplete = true;
         app.quit();
       })().catch(() => app.exit(1));
     });

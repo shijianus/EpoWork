@@ -5,8 +5,11 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ProcessSupervisor } from "../../packages/local-executor/src/process-utils.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  buildSafeChildEnv,
+  ProcessSupervisor,
+} from "../../packages/local-executor/src/process-utils.js";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const nativeDirectory = path.join(repositoryRoot, "apps/desktop/dist/native");
@@ -31,7 +34,12 @@ type ProcessProbe = {
   exitCode?: number | null;
   error?: number;
 };
-type MarkerProcess = { ProcessId: number; ParentProcessId?: number; Name?: string; CommandLine?: string };
+type MarkerProcess = {
+  ProcessId: number;
+  ParentProcessId?: number;
+  Name?: string;
+  CommandLine?: string;
+};
 
 type ScenarioContext = {
   name: string;
@@ -52,12 +60,21 @@ const isWindows = process.platform === "win32";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function executableEnvironment() {
-  return { ...process.env };
+  return buildSafeChildEnv();
 }
 
 function spawnFixtureArgs(
   context: ScenarioContext,
-  options: { mode?: "single" | "tree"; role?: string; depth?: number; holdMs?: number; exitCode?: number; exitEarly?: boolean; detached?: boolean; breakaway?: boolean } = {},
+  options: {
+    mode?: "single" | "tree";
+    role?: string;
+    depth?: number;
+    holdMs?: number;
+    exitCode?: number;
+    exitEarly?: boolean;
+    detached?: boolean;
+    breakaway?: boolean;
+  } = {},
 ): string[] {
   const args = [
     fixturePath,
@@ -88,7 +105,10 @@ async function createScenario(name: string): Promise<ScenarioContext> {
   await fsp.mkdir(reportDirectory, { recursive: true });
   const marker = `EPOJOB_${name.replace(/[^a-z0-9]/gi, "_")}_${randomUUID().replaceAll("-", "")}`;
   const workDirectory = await fsp.mkdtemp(path.join(os.tmpdir(), `${marker}_`));
-  const safeName = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const safeName = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
   const context: ScenarioContext = {
     name,
     marker,
@@ -130,14 +150,19 @@ async function waitFor(
     if (await condition()) return;
     await sleep(40);
   }
-  throw new Error(`Timed out waiting for ${label}; journal=${JSON.stringify(await readJournal(context))}; helperEvents=${JSON.stringify(context.helperEvents)}`);
+  throw new Error(
+    `Timed out waiting for ${label}; journal=${JSON.stringify(await readJournal(context))}; helperEvents=${JSON.stringify(context.helperEvents)}`,
+  );
 }
 
 function startSupervisor(
   context: ScenarioContext,
   options: { timeoutMs?: number; signal?: AbortSignal },
   fixture: string[],
-): { supervisor: ProcessSupervisor; done: Promise<{ stdout: string; stderr: string; exitCode: number }> } {
+): {
+  supervisor: ProcessSupervisor;
+  done: Promise<{ stdout: string; stderr: string; exitCode: number }>;
+} {
   const supervisor = new ProcessSupervisor({
     helperPath,
     onEvent: (event) => context.helperEvents.push(event),
@@ -151,22 +176,30 @@ function startSupervisor(
   };
 }
 
-function parseHelperProtocol(stderr: string, token: string): JobEvent[] {
+function parseHelperProtocol(status: string, token: string): JobEvent[] {
   const prefix = `\x1eEPOJOB:${token}:`;
-  return stderr
+  return status
     .split(/\r?\n/)
     .filter((line) => line.startsWith(prefix))
     .map((line) => JSON.parse(line.slice(prefix.length)) as JobEvent);
 }
 
-function waitForChildClose(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }> {
+function waitForChildClose(child: ChildProcess): Promise<{
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  status: string;
+}> {
   let stdout = "";
   let stderr = "";
+  let status = "";
   child.stdout?.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
   child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+  child.stdio[3]?.on("data", (chunk: Buffer) => (status += chunk.toString("utf8")));
   return new Promise((resolve, reject) => {
     child.once("error", reject);
-    child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+    child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr, status }));
   });
 }
 
@@ -179,6 +212,8 @@ function startDirectHelper(
   const token = randomBytes(16).toString("hex");
   const selectedHelper = opts.testBinary ? testHelperPath : helperPath;
   const args = [
+    "--protocol",
+    "1",
     "--owner",
     String(process.pid),
     "--ancestor",
@@ -194,8 +229,9 @@ function startDirectHelper(
     cwd: repositoryRoot,
     env: executableEnvironment(),
     windowsHide: true,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["pipe", "ignore", "pipe", "pipe"],
   });
+  child.stdin.on("error", () => undefined);
   context.directChildren.push(child);
   return { child, done: waitForChildClose(child), token };
 }
@@ -236,22 +272,30 @@ function nativeProbe(pid: number, waitMs = 0): ProcessProbe {
     timeout: 20_000,
   });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`Native process probe failed (${result.status}): ${result.stdout}\n${result.stderr}`);
+  if (result.status !== 0)
+    throw new Error(
+      `Native process probe failed (${result.status}): ${result.stdout}\n${result.stderr}`,
+    );
   return JSON.parse(result.stdout.trim()) as ProcessProbe;
 }
 
 function markerScan(context: ScenarioContext): MarkerProcess[] {
   const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
   const powershell = path.join(systemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
-  const command = `$ErrorActionPreference='Stop'; $m='${context.marker}'; $rows=@(Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%$m%'\"); if ($rows.Count -eq 0) { '[]' } else { $rows | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress }`;
-  const result = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
-    cwd: repositoryRoot,
-    windowsHide: true,
-    encoding: "utf8",
-    timeout: 30_000,
-  });
+  const command = `$ErrorActionPreference='Stop'; $m='${context.marker}'; $self=$PID; $rows=@(Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%$m%'" | Where-Object { $_.ProcessId -ne $self }); if ($rows.Count -eq 0) { '[]' } else { $rows | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress }`;
+  const result = spawnSync(
+    powershell,
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+    {
+      cwd: repositoryRoot,
+      windowsHide: true,
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`Read-only marker scan failed (${result.status}): ${result.stderr}`);
+  if (result.status !== 0)
+    throw new Error(`Read-only marker scan failed (${result.status}): ${result.stderr}`);
   const output = result.stdout.trim();
   if (!output || output === "[]") return [];
   const parsed = JSON.parse(output) as MarkerProcess | MarkerProcess[];
@@ -263,7 +307,8 @@ function knownOwnedPids(context: ScenarioContext, journal: FixtureEvent[]): numb
   for (const child of context.directChildren) if (child.pid) pids.add(child.pid);
   for (const event of journal) {
     for (const candidate of [event.pid, event.childPid, event.helperPid])
-      if (typeof candidate === "number" && Number.isInteger(candidate) && candidate > 0) pids.add(candidate);
+      if (typeof candidate === "number" && Number.isInteger(candidate) && candidate > 0)
+        pids.add(candidate);
     const inner = event.event;
     if (inner && typeof inner === "object") {
       const helperPid = (inner as Record<string, unknown>).helperPid;
@@ -274,7 +319,8 @@ function knownOwnedPids(context: ScenarioContext, journal: FixtureEvent[]): numb
   }
   for (const event of context.helperEvents)
     for (const key of ["helperPid", "pid"])
-      if (typeof event[key] === "number" && (event[key] as number) > 0) pids.add(event[key] as number);
+      if (typeof event[key] === "number" && (event[key] as number) > 0)
+        pids.add(event[key] as number);
   return [...pids];
 }
 
@@ -314,7 +360,8 @@ async function cleanupOwned(context: ScenarioContext): Promise<void> {
 
 async function processSnapshots(context: ScenarioContext, journal: FixtureEvent[]) {
   const pids = knownOwnedPids(context, journal);
-  const snapshots: Array<{ pid: number; probe: ProcessProbe | { error: string }; source: string }> = [];
+  const snapshots: Array<{ pid: number; probe: ProcessProbe | { error: string }; source: string }> =
+    [];
   for (const pid of pids) {
     try {
       snapshots.push({ pid, probe: nativeProbe(pid, 0), source: "known-owned-pid" });
@@ -328,6 +375,14 @@ async function processSnapshots(context: ScenarioContext, journal: FixtureEvent[
 async function finalizeScenario(context: ScenarioContext): Promise<void> {
   if (context.finalized) return;
   context.finalized = true;
+  const beforeCleanupJournal = await readJournal(context);
+  const beforeCleanupSnapshots = await processSnapshots(context, beforeCleanupJournal);
+  let beforeCleanupResiduals: MarkerProcess[] = [];
+  try {
+    beforeCleanupResiduals = markerScan(context);
+  } catch (error) {
+    context.cleanupErrors.push(`pre-emergency marker scan: ${String(error)}`);
+  }
   await cleanupOwned(context);
   const journal = await readJournal(context);
   let residuals: MarkerProcess[] = [];
@@ -349,6 +404,11 @@ async function finalizeScenario(context: ScenarioContext): Promise<void> {
     testHelperPath,
     probePath,
     helperEvents: context.helperEvents,
+    beforeEmergencyCleanup: {
+      fixtureAndHostEvents: beforeCleanupJournal,
+      processSnapshots: beforeCleanupSnapshots,
+      residualMarkerProcesses: beforeCleanupResiduals,
+    },
     fixtureAndHostEvents: journal,
     processSnapshots: await processSnapshots(context, journal),
     residualMarkerProcesses: residuals,
@@ -358,27 +418,47 @@ async function finalizeScenario(context: ScenarioContext): Promise<void> {
   await fsp.rm(context.workDirectory, { recursive: true, force: true });
 }
 
-async function scenario(name: string, run: (context: ScenarioContext) => Promise<void>): Promise<void> {
+async function scenario(
+  name: string,
+  run: (context: ScenarioContext) => Promise<void>,
+): Promise<void> {
   const context = await createScenario(name);
   try {
     await run(context);
     context.status = "passed";
   } catch (error) {
     context.status = "failed";
-    context.failure = error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ""}` : String(error);
+    context.failure =
+      error instanceof Error
+        ? `${error.name}: ${error.message}\n${error.stack ?? ""}`
+        : String(error);
     throw error;
   } finally {
     await finalizeScenario(context);
   }
 }
 
-async function waitForStartedCount(context: ScenarioContext, count: number): Promise<FixtureEvent[]> {
-  await waitFor(context, async () => (await readJournal(context)).filter((event) => event.type === "process" && event.phase === "start").length >= count, `${count} fixture processes`);
+async function waitForStartedCount(
+  context: ScenarioContext,
+  count: number,
+): Promise<FixtureEvent[]> {
+  await waitFor(
+    context,
+    async () =>
+      (await readJournal(context)).filter(
+        (event) => event.type === "process" && event.phase === "start",
+      ).length >= count,
+    `${count} fixture processes`,
+  );
   return readJournal(context);
 }
 
 async function assertReady(context: ScenarioContext) {
-  await waitFor(context, () => context.helperEvents.some((event) => event.event === "ready"), "native ready event");
+  await waitFor(
+    context,
+    () => context.helperEvents.some((event) => event.event === "ready"),
+    "native ready event",
+  );
   const ready = context.helperEvents.find((event) => event.event === "ready")!;
   expect(ready.jobAssigned).toBe(true);
   expect(ready.limitFlags).toBe(0x2000);
@@ -391,12 +471,19 @@ async function assertReady(context: ScenarioContext) {
 }
 
 async function assertNoMarkerResiduals(context: ScenarioContext): Promise<void> {
-  await cleanupOwned(context);
+  // Observe containment before the finally block performs emergency cleanup.
+  await waitFor(context, () => markerScan(context).length === 0, "no residual marker processes");
   const residuals = markerScan(context);
-  expect(residuals, `processes with unique test marker remain: ${JSON.stringify(residuals)}`).toEqual([]);
+  expect(
+    residuals,
+    `processes with unique test marker remain: ${JSON.stringify(residuals)}`,
+  ).toEqual([]);
 }
 
-async function awaitKnownProcessesGone(context: ScenarioContext, timeoutMs = 15_000): Promise<void> {
+async function awaitKnownProcessesGone(
+  context: ScenarioContext,
+  timeoutMs = 15_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const events = await readJournal(context);
@@ -406,7 +493,9 @@ async function awaitKnownProcessesGone(context: ScenarioContext, timeoutMs = 15_
     if (aliveOwned.length === 0) return;
     await sleep(80);
   }
-  throw new Error(`owned marker processes survived containment cleanup: ${JSON.stringify(markerScan(context))}`);
+  throw new Error(
+    `owned marker processes survived containment cleanup: ${JSON.stringify(markerScan(context))}`,
+  );
 }
 
 beforeAll(async () => {
@@ -423,14 +512,20 @@ afterAll(async () => {
 });
 
 describe.skipIf(!isWindows)("real Windows Job containment", () => {
-  describe.configure({ timeout: 60_000, retry: 0 });
+  vi.setConfig({ testTimeout: 60_000 });
 
   it.sequential("assigns an ordinary Node child and observes real Job membership", async () =>
     scenario("ordinary-child", async (context) => {
-      const { supervisor, done } = startSupervisor(context, {}, spawnFixtureArgs(context, { holdMs: 1800, exitCode: 23 }));
+      const { done } = startSupervisor(
+        context,
+        {},
+        spawnFixtureArgs(context, { holdMs: 1800, exitCode: 23 }),
+      );
       const ready = await assertReady(context);
       const journal = await waitForStartedCount(context, 1);
-      const processStart = journal.find((event) => event.type === "process" && event.phase === "start")!;
+      const processStart = journal.find(
+        (event) => event.type === "process" && event.phase === "start",
+      )!;
       const pid = Number(processStart.pid);
       const snapshot = nativeProbe(pid, 0);
       expect(snapshot.exists).toBe(true);
@@ -439,16 +534,23 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
       expect(processStart.ppid).toBe(ready.helperPid);
       const result = await done;
       expect(result.exitCode).toBe(23);
-      const exit = (await readJournal(context)).find((event) => event.type === "process" && event.phase === "exit");
+      const exit = (await readJournal(context)).find(
+        (event) => event.type === "process" && event.phase === "exit",
+      );
       expect(exit?.exitCode).toBe(23);
       const complete = context.helperEvents.find((event) => event.event === "complete");
       expect(complete?.activeProcesses).toBe(0);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("contains an ordinary parent-child tree", async () =>
     scenario("parent-child", async (context) => {
-      const { done } = startSupervisor(context, {}, spawnFixtureArgs(context, { mode: "tree", depth: 1, holdMs: 250 }));
+      const { done } = startSupervisor(
+        context,
+        {},
+        spawnFixtureArgs(context, { mode: "tree", depth: 1, holdMs: 250 }),
+      );
       await assertReady(context);
       const journal = await waitForStartedCount(context, 2);
       const starts = journal.filter((event) => event.type === "process" && event.phase === "start");
@@ -458,64 +560,139 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
       expect(nativeProbe(Number(parent.pid)).inJob).toBe(true);
       expect(nativeProbe(Number(child.pid)).inJob).toBe(true);
       expect((await done).exitCode).toBe(0);
-      expect(context.helperEvents.find((event) => event.event === "complete")?.activeProcesses).toBe(0);
+      expect(
+        context.helperEvents.find((event) => event.event === "complete")?.activeProcesses,
+      ).toBe(0);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("contains a multi-level grandchild tree", async () =>
     scenario("grandchild-tree", async (context) => {
-      const { done } = startSupervisor(context, {}, spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 250 }));
+      const { done } = startSupervisor(
+        context,
+        {},
+        spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 250 }),
+      );
       await assertReady(context);
       const journal = await waitForStartedCount(context, 3);
       const starts = journal.filter((event) => event.type === "process" && event.phase === "start");
       expect(starts).toHaveLength(3);
       for (const entry of starts) expect(nativeProbe(Number(entry.pid)).inJob).toBe(true);
       const byPid = new Map(starts.map((entry) => [Number(entry.pid), entry]));
-      for (const event of journal.filter((entry) => entry.type === "process" && entry.phase === "spawned"))
+      for (const event of journal.filter(
+        (entry) => entry.type === "process" && entry.phase === "spawned",
+      ))
         expect(byPid.get(Number(event.childPid))?.ppid).toBe(event.pid);
       expect((await done).exitCode).toBe(0);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("keeps descendants contained after the root exits first", async () =>
     scenario("parent-exits-first", async (context) => {
-      const { done } = startSupervisor(context, {}, spawnFixtureArgs(context, { mode: "tree", depth: 1, holdMs: 900, exitCode: 19, exitEarly: true }));
+      const { done } = startSupervisor(
+        context,
+        {},
+        spawnFixtureArgs(context, {
+          mode: "tree",
+          depth: 1,
+          holdMs: 900,
+          exitCode: 19,
+          exitEarly: true,
+        }),
+      );
       await assertReady(context);
-      await waitFor(context, async () => {
-        const events = await readJournal(context);
-        const rootEvent = events.find((event) => event.type === "process" && event.phase === "start" && event.depth === 1);
-        return !!rootEvent && events.some((event) => event.type === "process" && event.phase === "exit" && event.pid === rootEvent.pid && event.exitCode === 19);
-      }, "early root exit record");
+      await waitFor(
+        context,
+        async () => {
+          const events = await readJournal(context);
+          const rootEvent = events.find(
+            (event) => event.type === "process" && event.phase === "start" && event.depth === 1,
+          );
+          return (
+            !!rootEvent &&
+            events.some(
+              (event) =>
+                event.type === "process" &&
+                event.phase === "exit" &&
+                event.pid === rootEvent.pid &&
+                event.exitCode === 19,
+            )
+          );
+        },
+        "early root exit record",
+      );
       const journal = await readJournal(context);
-      const root = journal.find((event) => event.type === "process" && event.phase === "start" && event.depth === 1)!;
-      expect(journal.some((event) => event.type === "process" && event.phase === "exit" && event.pid === root.pid && event.exitCode === 19)).toBe(true);
+      const root = journal.find(
+        (event) => event.type === "process" && event.phase === "start" && event.depth === 1,
+      )!;
+      expect(
+        journal.some(
+          (event) =>
+            event.type === "process" &&
+            event.phase === "exit" &&
+            event.pid === root.pid &&
+            event.exitCode === 19,
+        ),
+      ).toBe(true);
       const result = await done;
       expect(result.exitCode).toBe(19);
-      expect(context.helperEvents.find((event) => event.event === "complete")?.activeProcesses).toBe(0);
-      const child = journal.find((event) => event.type === "process" && event.phase === "start" && event.depth === 0)!;
+      const complete = context.helperEvents.find((event) => event.event === "complete");
+      expect(complete?.activeProcesses).toBe(0);
+      const finalJournal = await readJournal(context);
+      const child = finalJournal.find(
+        (event) => event.type === "process" && event.phase === "start" && event.depth === 0,
+      )!;
       const finalState = nativeProbe(Number(child.pid));
       expect(finalState.exists).toBe(false);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("terminates detached descendants on timeout", async () =>
     scenario("detached-timeout", async (context) => {
-      const { done } = startSupervisor(context, { timeoutMs: 1800 }, spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 30_000, exitCode: 0, exitEarly: true, detached: true }));
+      const { done } = startSupervisor(
+        context,
+        { timeoutMs: 1800 },
+        spawnFixtureArgs(context, {
+          mode: "tree",
+          depth: 2,
+          holdMs: 30_000,
+          exitCode: 0,
+          detached: true,
+        }),
+      );
       await assertReady(context);
       await waitForStartedCount(context, 3);
       const result = await done;
       expect(result.exitCode).toBe(124);
       expect(result.stderr).toContain("Timed out");
-      expect(context.helperEvents.find((event) => event.event === "complete")?.activeProcesses).toBe(0);
+      expect(
+        context.helperEvents.find((event) => event.event === "complete")?.activeProcesses,
+      ).toBe(0);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("closes the Job after executor-host crash", async () =>
     scenario("executor-crash", async (context) => {
       const executor = startHost(context, "executor", 2);
       const journal = await waitForStartedCount(context, 3);
-      await waitFor(context, async () => (await readJournal(context)).some((event) => event.type === "helper-event" && (event.event as JobEvent | undefined)?.event === "ready"), "executor native ready event");
-      const helperReady = (await readJournal(context)).find((event) => event.type === "helper-event" && (event.event as JobEvent | undefined)?.event === "ready")!;
+      await waitFor(
+        context,
+        async () =>
+          (await readJournal(context)).some(
+            (event) =>
+              event.type === "helper-event" &&
+              (event.event as JobEvent | undefined)?.event === "ready",
+          ),
+        "executor native ready event",
+      );
+      const helperReady = (await readJournal(context)).find(
+        (event) =>
+          event.type === "helper-event" && (event.event as JobEvent | undefined)?.event === "ready",
+      )!;
       const helperPid = Number(helperReady.helperPid);
       expect(helperPid).toBeGreaterThan(0);
       if (!executor.pid) throw new Error("Executor host did not receive a PID");
@@ -524,18 +701,35 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
       const final = await readJournal(context);
       const pids = knownOwnedPids(context, final);
       for (const pid of pids) expect(nativeProbe(pid).exists).toBe(false);
-      expect(journal.some((event) => event.type === "process" && event.phase === "start")).toBe(true);
+      expect(journal.some((event) => event.type === "process" && event.phase === "start")).toBe(
+        true,
+      );
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("closes the Job when its simulated main ancestor exits", async () =>
     scenario("ancestor-exit", async (context) => {
       const main = startHost(context, "main", 2);
       await waitForStartedCount(context, 3);
-      await waitFor(context, async () => (await readJournal(context)).some((event) => event.type === "helper-event" && (event.event as JobEvent | undefined)?.event === "ready"), "main-child helper ready event");
+      await waitFor(
+        context,
+        async () =>
+          (await readJournal(context)).some(
+            (event) =>
+              event.type === "helper-event" &&
+              (event.event as JobEvent | undefined)?.event === "ready",
+          ),
+        "main-child helper ready event",
+      );
       const journal = await readJournal(context);
-      const executor = journal.find((event) => event.type === "host" && event.role === "executor" && event.phase === "start");
-      const helperReady = journal.find((event) => event.type === "helper-event" && (event.event as JobEvent | undefined)?.event === "ready")!;
+      const executor = journal.find(
+        (event) => event.type === "host" && event.role === "executor" && event.phase === "start",
+      );
+      const helperReady = journal.find(
+        (event) =>
+          event.type === "helper-event" && (event.event as JobEvent | undefined)?.event === "ready",
+      )!;
       expect((helperReady.event as JobEvent).ownerPid).toBe(executor?.pid);
       expect((helperReady.event as JobEvent).ancestorPid).toBe(main.pid);
       if (!main.pid) throw new Error("Simulated main host did not receive a PID");
@@ -544,100 +738,315 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
       const final = await readJournal(context);
       for (const pid of knownOwnedPids(context, final)) expect(nativeProbe(pid).exists).toBe(false);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("honors user cancellation and waits for Job cleanup", async () =>
     scenario("user-cancel", async (context) => {
       const controller = new AbortController();
-      const { supervisor, done } = startSupervisor(context, { signal: controller.signal }, spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 30_000 }));
+      const { supervisor, done } = startSupervisor(
+        context,
+        { signal: controller.signal },
+        spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 30_000 }),
+      );
       await assertReady(context);
       await waitForStartedCount(context, 3);
       controller.abort();
       await expect(done).rejects.toMatchObject({ name: "AbortError" });
-      expect(context.helperEvents.find((event) => event.event === "complete")?.activeProcesses).toBe(0);
+      expect(
+        context.helperEvents.find((event) => event.event === "complete")?.activeProcesses,
+      ).toBe(0);
       await supervisor.cleanup();
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("makes repeated cancel and cleanup idempotent", async () =>
     scenario("repeated-cancel", async (context) => {
       const controller = new AbortController();
-      const { supervisor, done } = startSupervisor(context, { signal: controller.signal }, spawnFixtureArgs(context, { mode: "tree", depth: 1, holdMs: 30_000 }));
+      const { supervisor, done } = startSupervisor(
+        context,
+        { signal: controller.signal },
+        spawnFixtureArgs(context, { mode: "tree", depth: 1, holdMs: 30_000 }),
+      );
       await assertReady(context);
       await waitForStartedCount(context, 2);
       controller.abort();
       controller.abort();
       await expect(done).rejects.toMatchObject({ name: "AbortError" });
       await Promise.all([supervisor.cleanup(), supervisor.cleanup()]);
-      expect(context.helperEvents.find((event) => event.event === "complete")?.activeProcesses).toBe(0);
+      expect(
+        context.helperEvents.find((event) => event.event === "complete")?.activeProcesses,
+      ).toBe(0);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
+
+  it.sequential("handles cancellation before the native target starts", async () =>
+    scenario("immediate-cancel", async (context) => {
+      const controller = new AbortController();
+      const sentinel = path.join(context.workDirectory, "must-not-start.txt");
+      const { supervisor, done } = startSupervisor(context, { signal: controller.signal }, [
+        "-e",
+        `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`,
+      ]);
+      controller.abort();
+      await expect(done).rejects.toMatchObject({ name: "AbortError" });
+      await supervisor.cleanup();
+      expect(fs.existsSync(sentinel)).toBe(false);
+      const completion = context.helperEvents.find((event) => event.event === "complete");
+      expect(completion).toMatchObject({ reason: "cancel", activeProcesses: 0, pids: [] });
+      expect(
+        (await readJournal(context)).some(
+          (event) => event.type === "process" && event.phase === "start",
+        ),
+      ).toBe(false);
+      await assertNoMarkerResiduals(context);
+    }),
+  );
+
+  it.sequential("fails closed when the native helper is missing or incompatible", async () => {
+    await scenario("missing-job-helper", async (context) => {
+      const sentinel = path.join(context.workDirectory, "missing-helper-sentinel.txt");
+      const supervisor = new ProcessSupervisor({
+        helperPath: path.join(context.workDirectory, "missing-epowork-job.exe"),
+      });
+      await expect(
+        Promise.resolve().then(() =>
+          supervisor.run(
+            process.execPath,
+            ["-e", `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`],
+            context.workDirectory,
+            { env: executableEnvironment() },
+          ),
+        ),
+      ).rejects.toThrow(/helper/i);
+      expect(fs.existsSync(sentinel)).toBe(false);
+    });
+    await scenario("incompatible-job-helper", async (context) => {
+      const sentinel = path.join(context.workDirectory, "incompatible-helper-sentinel.txt");
+      const incompatible = path.join(context.workDirectory, "incompatible-epowork-job.exe");
+      await fsp.writeFile(incompatible, "not a Windows executable", "utf8");
+      const supervisor = new ProcessSupervisor({ helperPath: incompatible });
+      await expect(
+        supervisor.run(
+          process.execPath,
+          ["-e", `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`],
+          context.workDirectory,
+          { env: executableEnvironment() },
+        ),
+      ).rejects.toThrow();
+      expect(fs.existsSync(sentinel)).toBe(false);
+    });
+  });
+
+  it.sequential("keeps concurrent Tasks isolated when one Job is cancelled", async () => {
+    const first = await createScenario("parallel-job-a");
+    const second = await createScenario("parallel-job-b");
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+    try {
+      const firstRun = startSupervisor(
+        first,
+        { signal: firstAbort.signal },
+        spawnFixtureArgs(first, { holdMs: 30_000 }),
+      );
+      const secondRun = startSupervisor(
+        second,
+        { signal: secondAbort.signal },
+        spawnFixtureArgs(second, { holdMs: 30_000 }),
+      );
+      await assertReady(first);
+      await assertReady(second);
+      const [firstProcesses, secondProcesses] = await Promise.all([
+        waitForStartedCount(first, 1),
+        waitForStartedCount(second, 1),
+      ]);
+      const firstPid = Number(
+        firstProcesses.find((event) => event.type === "process" && event.phase === "start")!.pid,
+      );
+      const secondPid = Number(
+        secondProcesses.find((event) => event.type === "process" && event.phase === "start")!.pid,
+      );
+      expect(firstPid).not.toBe(secondPid);
+      expect(nativeProbe(firstPid).inJob).toBe(true);
+      expect(nativeProbe(secondPid).inJob).toBe(true);
+
+      firstAbort.abort();
+      await expect(firstRun.done).rejects.toMatchObject({ name: "AbortError" });
+      expect(nativeProbe(secondPid).alive).toBe(true);
+      expect(nativeProbe(secondPid).inJob).toBe(true);
+      secondAbort.abort();
+      await expect(secondRun.done).rejects.toMatchObject({ name: "AbortError" });
+      await Promise.all([firstRun.supervisor.cleanup(), secondRun.supervisor.cleanup()]);
+      for (const context of [first, second]) {
+        expect(context.helperEvents.find((event) => event.event === "complete")).toMatchObject({
+          reason: "cancel",
+          activeProcesses: 0,
+          pids: [],
+        });
+        await assertNoMarkerResiduals(context);
+        context.status = "passed";
+      }
+    } catch (error) {
+      for (const context of [first, second]) {
+        context.status = "failed";
+        context.failure =
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      }
+      throw error;
+    } finally {
+      await finalizeScenario(first);
+      await finalizeScenario(second);
+    }
+  });
 
   it.sequential("closes the Job handle when the native helper is killed", async () =>
     scenario("helper-killed", async (context) => {
-      const { done } = startSupervisor(context, {}, spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 30_000 }));
+      const controller = new AbortController();
+      const { supervisor, done } = startSupervisor(
+        context,
+        { signal: controller.signal },
+        spawnFixtureArgs(context, { mode: "tree", depth: 2, holdMs: 30_000 }),
+      );
       const ready = await assertReady(context);
       await waitForStartedCount(context, 3);
       const helperPid = Number(ready.helperPid);
       process.kill(helperPid, "SIGKILL");
+      controller.abort();
       await expect(done).rejects.toThrow(/cleanup|interrupted|acknowledgement/i);
+      await expect(supervisor.cleanup()).rejects.toThrow(/cleanup|interrupted|acknowledgement/i);
       await awaitKnownProcessesGone(context);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("rejects a real Job assignment failure without running the root", async () =>
     scenario("assignment-failure", async (context) => {
-      const direct = startDirectHelper(context, process.execPath, spawnFixtureArgs(context, { mode: "single", holdMs: 50 }), { testBinary: true, failAssignment: true });
+      const direct = startDirectHelper(
+        context,
+        process.execPath,
+        spawnFixtureArgs(context, { mode: "single", holdMs: 50 }),
+        { testBinary: true, failAssignment: true },
+      );
       const closed = await direct.done;
       expect(closed.code).not.toBe(0);
-      const protocol = parseHelperProtocol(closed.stderr, direct.token);
-      expect(protocol.some((event) => event.event === "error" && typeof event.operation === "string" && typeof event.win32Error === "number")).toBe(true);
-      expect((await readJournal(context)).some((event) => event.type === "process" && event.phase === "start")).toBe(false);
+      const protocol = parseHelperProtocol(closed.status, direct.token);
+      expect(
+        protocol.some(
+          (event) =>
+            event.event === "error" &&
+            typeof event.operation === "string" &&
+            typeof event.win32Error === "number",
+        ),
+      ).toBe(true);
+      expect(
+        (await readJournal(context)).some(
+          (event) => event.type === "process" && event.phase === "start",
+        ),
+      ).toBe(false);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 
   it.sequential("supports nested external Jobs and rejects breakaway", async () =>
     scenario("nested-job-no-breakaway", async (context) => {
-      const direct = startDirectHelper(context, process.execPath, [
-        hostPath,
-        "--role",
-        "nested",
-        "--marker",
-        context.marker,
-        "--journal",
-        context.journalPath,
-        "--helper",
-        helperPath,
-        "--fixture",
-        fixturePath,
-        "--probe",
+      const child = spawn(
         probePath,
-        "--depth",
-        "0",
-        "--hold-ms",
-        "250",
-      ]);
-      const outerEvents: JobEvent[] = [];
-      const closedPromise = direct.done.then((closed) => ({ closed, outerEvents: parseHelperProtocol(closed.stderr, direct.token) }));
-      await waitFor(context, async () => (await readJournal(context)).some((event) => event.type === "helper-event" && event.label === "nested-inner" && (event.event as JobEvent | undefined)?.event === "ready"), "inner nested-Job ready event");
+        [
+          "--launch-in-job",
+          "--",
+          process.execPath,
+          hostPath,
+          "--role",
+          "nested",
+          "--marker",
+          context.marker,
+          "--journal",
+          context.journalPath,
+          "--helper",
+          helperPath,
+          "--fixture",
+          fixturePath,
+          "--probe",
+          probePath,
+          "--depth",
+          "0",
+          "--hold-ms",
+          "250",
+        ],
+        {
+          cwd: repositoryRoot,
+          env: executableEnvironment(),
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      context.directChildren.push(child);
+      const closedPromise = waitForChildClose(child);
+      await waitFor(
+        context,
+        async () =>
+          (await readJournal(context)).some(
+            (event) =>
+              event.type === "helper-event" &&
+              event.label === "nested-inner" &&
+              (event.event as JobEvent | undefined)?.event === "ready",
+          ),
+        "inner nested-Job ready event",
+      );
       const journal = await waitForStartedCount(context, 1);
       const root = journal.find((event) => event.type === "process" && event.phase === "start")!;
-      const innerReadyRecord = journal.find((event) => event.type === "helper-event" && event.label === "nested-inner" && (event.event as JobEvent | undefined)?.event === "ready")!;
+      const innerReadyRecord = journal.find(
+        (event) =>
+          event.type === "helper-event" &&
+          event.label === "nested-inner" &&
+          (event.event as JobEvent | undefined)?.event === "ready",
+      )!;
       const innerReady = innerReadyRecord.event as JobEvent;
+      expect(innerReady.jobAssigned).toBe(true);
       expect(innerReady.ownerInJob).toBe(true);
+      expect(innerReady.ancestorInJob).toBe(true);
       expect(nativeProbe(Number(root.pid)).inJob).toBe(true);
-      const breakaway = await waitFor(context, async () => (await readJournal(context)).some((event) => event.type === "breakaway-probe"), "breakaway refusal");
-      void breakaway;
-      const breakawayEvent = (await readJournal(context)).find((event) => event.type === "breakaway-probe")!;
+      await waitFor(
+        context,
+        async () => (await readJournal(context)).some((event) => event.type === "breakaway-probe"),
+        "breakaway refusal",
+      );
+      const breakawayEvent = (await readJournal(context)).find(
+        (event) => event.type === "breakaway-probe",
+      )!;
       const probeResult = breakawayEvent.result as { code: number; stdout: string };
       expect(probeResult.code).toBe(0);
-      const refusal = JSON.parse(probeResult.stdout.trim()) as { event: string; inJob: boolean; denied: boolean; win32Error: number; targetResumed: boolean };
-      expect(refusal).toMatchObject({ event: "breakaway", inJob: true, denied: true, win32Error: 5, targetResumed: false });
-      const result = await closedPromise;
-      outerEvents.push(...result.outerEvents);
-      expect(result.closed.code).toBe(0);
-      expect(outerEvents.some((event) => event.event === "ready" && event.jobAssigned === true)).toBe(true);
-      expect(outerEvents.some((event) => event.event === "complete" && event.activeProcesses === 0)).toBe(true);
+      const refusal = JSON.parse(probeResult.stdout.trim()) as {
+        event: string;
+        inJob: boolean;
+        denied: boolean;
+        win32Error: number;
+        targetResumed: boolean;
+      };
+      expect(refusal).toMatchObject({
+        event: "breakaway",
+        inJob: true,
+        denied: true,
+        win32Error: 5,
+        targetResumed: false,
+      });
+      const closed = await closedPromise;
+      expect(closed.code).toBe(0);
+      expect(JSON.parse(closed.stdout.trim())).toMatchObject({
+        event: "external-job-owner",
+        exitCode: 0,
+        activeProcesses: 0,
+      });
+      const completed = (await readJournal(context)).find(
+        (event) =>
+          event.type === "helper-event" &&
+          event.label === "nested-inner" &&
+          (event.event as JobEvent | undefined)?.event === "complete",
+      );
+      expect((completed?.event as JobEvent | undefined)?.activeProcesses).toBe(0);
       await assertNoMarkerResiduals(context);
-    }));
+    }),
+  );
 });

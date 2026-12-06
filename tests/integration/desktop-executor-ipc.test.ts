@@ -1,5 +1,5 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -367,6 +367,130 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
       ),
     ).toBe(false);
   }, 20_000);
+  it("serializes two revision-bound editor saves so only one stale tab can win", async () => {
+    const host = new Host();
+    const root = temp();
+    fs.writeFileSync(path.join(root, "shared.txt"), "base\n");
+    const first = (await host.project(root, "read_file", { path: "shared.txt" })) as {
+      content: string;
+      revision: string;
+    };
+    const second = (await host.project(root, "read_file", { path: "shared.txt" })) as {
+      content: string;
+      revision: string;
+    };
+    expect(second.revision).toBe(first.revision);
+    const saves = await Promise.allSettled([
+      host.project(root, "write_file", {
+        path: "shared.txt",
+        content: "first tab\n",
+        expectedRevision: first.revision,
+      }),
+      host.project(root, "write_file", {
+        path: "shared.txt",
+        content: "second tab\n",
+        expectedRevision: second.revision,
+      }),
+    ]);
+    expect(saves.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(saves.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toMatch(
+      /^(first|second) tab\n$/,
+    );
+  });
+  it("settles queued cancellation immediately, skips its write, and starts read timeout after dequeue", async () => {
+    const host = new Host();
+    const root = temp();
+    const buildId = randomUUID();
+    const readId = randomUUID();
+    const cancelledId = randomUUID();
+    fs.writeFileSync(path.join(root, "read.txt"), "queued snapshot\n");
+    fs.writeFileSync(
+      path.join(root, "queue.cjs"),
+      "const fs=require('node:fs');fs.writeFileSync('running.txt',String(process.pid));const timer=setInterval(()=>{if(fs.existsSync('release.txt')){clearInterval(timer);process.stdout.write('queue released');}},20);",
+    );
+    const running = host.project(
+      root,
+      "run_command",
+      { command: `"${process.execPath}" queue.cjs` },
+      {
+        requestId: buildId,
+        executionMode: "trusted_project",
+        trustedExecution: { runId: buildId, projectId: "project_1", confirmedByUser: true },
+      },
+    );
+    await waitFor(() => fs.existsSync(path.join(root, "running.txt")));
+    const queuedRead = host.project(
+      root,
+      "read_file",
+      { path: "read.txt" },
+      { requestId: readId, timeoutMs: 50 },
+    );
+    const controller = new AbortController();
+    const queuedWrite = host.project(
+      root,
+      "write_file",
+      { path: "MUST_NOT_WRITE.txt", content: "cancelled queue slot" },
+      { requestId: cancelledId },
+      controller.signal,
+    );
+    const cancelled = expect(queuedWrite).rejects.toMatchObject({ name: "AbortError" });
+    controller.abort();
+    await cancelled;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(host.child.connected).toBe(true);
+    expect(fs.existsSync(path.join(root, "release.txt"))).toBe(false);
+    expect(host.messages).not.toContainEqual({ type: "project.started", requestId: readId });
+    fs.writeFileSync(path.join(root, "release.txt"), "release");
+    expect(await running).toMatchObject({ stdout: "queue released", exitCode: 0 });
+    expect(await queuedRead).toMatchObject({ content: "queued snapshot\n" });
+    // A later request proves the cancelled slot was traversed without executing it.
+    await host.project(root, "list_files");
+    expect(host.messages).toContainEqual({ type: "project.started", requestId: readId });
+    expect(host.messages).not.toContainEqual({ type: "project.started", requestId: cancelledId });
+    expect(
+      host.messages.filter(
+        (message) => message.type === "project.result" && message.requestId === cancelledId,
+      ),
+    ).toHaveLength(1);
+    expect(fs.existsSync(path.join(root, "MUST_NOT_WRITE.txt"))).toBe(false);
+  }, 20_000);
+  it("reports a real Projects command timeout separately from user cancellation", async () => {
+    const host = new Host();
+    const root = temp();
+    const requestId = randomUUID();
+    fs.writeFileSync(
+      path.join(root, "timeout.cjs"),
+      "const fs=require('node:fs');fs.writeFileSync('timeout-pid.txt',String(process.pid));setTimeout(()=>fs.writeFileSync('LATE_TIMEOUT_WRITE.txt','forbidden'),15000);setInterval(()=>{},1000);",
+    );
+    const running = host.project(
+      root,
+      "run_command",
+      { command: `"${process.execPath}" timeout.cjs` },
+      {
+        requestId,
+        timeoutMs: 3000,
+        executionMode: "trusted_project",
+        trustedExecution: { runId: requestId, projectId: "project_1", confirmedByUser: true },
+      },
+    );
+    const timedOut = expect(running).rejects.toThrow(/timed out|timeout/i);
+    await waitFor(() => fs.existsSync(path.join(root, "timeout-pid.txt")));
+    const pid = Number(fs.readFileSync(path.join(root, "timeout-pid.txt"), "utf8"));
+    await timedOut;
+    expect(host.messages).toContainEqual(
+      expect.objectContaining({
+        type: "project.result",
+        requestId,
+        ok: false,
+        timedOut: true,
+        cancelled: false,
+        interrupted: false,
+      }),
+    );
+    await waitFor(() => !alive(pid));
+    expect(fs.existsSync(path.join(root, "LATE_TIMEOUT_WRITE.txt"))).toBe(false);
+  }, 20_000);
   it("denies malformed, protected, unknown, non-user and controlled shell project RPCs", async () => {
     const host = new Host();
     const root = temp();
@@ -459,6 +583,48 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
     expect(events.filter((event) => event.type === "file.created")).toHaveLength(1);
     expect(provider.failures).toEqual([]);
   }, 20_000);
+  it("rejects an approved agent write if the file revision changes while approval is pending", async () => {
+    const root = temp();
+    const host = new Host();
+    const original = "before approval\\n";
+    const revision = createHash("sha256").update(original).digest("hex");
+    const file = path.join(root, "approval-revision.txt");
+    fs.writeFileSync(file, original);
+    const provider = await new OfflineProvider([
+      {
+        tool: "write_file",
+        input: {
+          path: "approval-revision.txt",
+          content: "agent overwrite\\n",
+          expectedRevision: revision,
+        },
+      },
+      { text: "The write was rejected because the file changed." },
+    ]).start();
+    const runId = host.start(root, provider);
+    const approval = await host.approval(runId);
+    expect(approval.payload.payload).toMatchObject({
+      path: "approval-revision.txt",
+      content: "agent overwrite\\n",
+      expectedRevision: revision,
+    });
+    fs.writeFileSync(file, "external edit\\n");
+    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    expect((await host.done(runId)).status).toBe("failed");
+    expect(fs.readFileSync(file, "utf8")).toBe("external edit\\n");
+    expect(host.messages).toContainEqual(
+      expect.objectContaining({
+        type: "event",
+        event: expect.objectContaining({
+          type: "tool.failed",
+          payload: expect.objectContaining({
+            toolName: "write_file",
+            error: expect.stringContaining("REVISION_CONFLICT"),
+          }),
+        }),
+      }),
+    );
+  });
   it("rejects ordinary Work write without any side effect", async () => {
     const root = temp();
     const host = new Host();
