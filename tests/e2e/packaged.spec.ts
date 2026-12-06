@@ -150,7 +150,7 @@ async function authorizeBuild(
   });
   await expect(confirmation).toContainText(rootPath);
   await expect(confirmation).toContainText(command);
-  const pid = desktop.app.process().pid!;
+  const pid = await desktop.app.evaluate(() => process.pid);
   // Start the external state poll before clicking the renderer confirmation.
   const native = clickNativeExecutionButton(pid, rootPath, command);
   const [clicked, observed] = await Promise.allSettled([
