@@ -61,18 +61,34 @@ function main() {
   const cmd =
     process.env.ComSpec ||
     path.join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+  const setupEnv = { ...process.env, EPOWORK_JOB_VCVARS: vcvars };
+  const compilerOverrides = new Set(["cl", "_cl_", "link", "_link_"]);
+  // MSVC consumes these after argv parsing and can override /MT or enable
+  // EPO_JOB_TEST. Exclude them before vcvars and from its resulting environment.
+  for (const key of Object.keys(setupEnv))
+    if (compilerOverrides.has(key.toLowerCase())) delete setupEnv[key];
   const setup = run(cmd, ["/d", "/u", "/s", "/c", '"call "%EPOWORK_JOB_VCVARS%" >nul && set"'], {
-    env: { ...process.env, EPOWORK_JOB_VCVARS: vcvars },
+    env: setupEnv,
     windowsVerbatimArguments: true,
     encoding: "utf16le",
   });
   const env = {};
   for (const line of setup.stdout.split(/\r?\n/)) {
     const equals = line.indexOf("=");
-    if (equals > 0) env[line.slice(0, equals)] = line.slice(equals + 1);
+    const key = line.slice(0, equals);
+    if (equals > 0 && !compilerOverrides.has(key.toLowerCase())) env[key] = line.slice(equals + 1);
   }
   if (!env.VCToolsInstallDir) throw new Error("vcvars64 did not provide VCToolsInstallDir.");
   const compiler = path.join(env.VCToolsInstallDir, "bin", "Hostx64", "x64", "cl.exe");
+  console.log(
+    `Windows Job native toolchain: ${JSON.stringify({
+      compiler,
+      msvcToolsVersion: env.VCToolsVersion,
+      windowsSdkVersion: env.WindowsSDKVersion,
+      windowsSdkDirectory: env.WindowsSdkDir,
+      compilerOverridesFiltered: [...compilerOverrides],
+    })}`,
+  );
   fs.mkdirSync(output, { recursive: true });
   // Keep linker/compiler intermediates out of the directory shipped as native/.
   const tempRoot = path.join(root, "test-results", "windows-job-build");
@@ -86,6 +102,7 @@ function main() {
         compiler,
         [
           "/nologo",
+          ...(name === "epowork-job" ? ["/Bv"] : []),
           "/std:c++17",
           "/permissive-",
           "/O2",

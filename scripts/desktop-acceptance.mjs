@@ -71,22 +71,42 @@ function fileMeta(file, label = relativeToRoot(file)) {
 }
 
 function run(commandName, commandArgs, options = {}) {
-  const result = spawnSync(commandName, commandArgs, {
-    cwd: options.cwd ?? root,
-    encoding: "utf8",
-    windowsHide: true,
-    shell:
-      options.shell ?? (process.platform === "win32" && commandName.toLowerCase().endsWith(".cmd")),
-    input: options.input,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  let stdoutFd;
+  let stderrFd;
+  let stdoutPath;
+  let stderrPath;
+  let result;
+  try {
+    if (options.logDirectory) {
+      fs.mkdirSync(options.logDirectory, { recursive: true });
+      stdoutPath = path.join(options.logDirectory, "package.stdout.log");
+      stderrPath = path.join(options.logDirectory, "package.stderr.log");
+      stdoutFd = fs.openSync(stdoutPath, "wx");
+      stderrFd = fs.openSync(stderrPath, "wx");
+    }
+    result = spawnSync(commandName, commandArgs, {
+      cwd: options.cwd ?? root,
+      encoding: "utf8",
+      windowsHide: true,
+      shell:
+        options.shell ??
+        (process.platform === "win32" && commandName.toLowerCase().endsWith(".cmd")),
+      input: options.input,
+      ...(stdoutFd === undefined ? {} : { stdio: ["ignore", stdoutFd, stderrFd] }),
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } finally {
+    if (stdoutFd !== undefined) fs.closeSync(stdoutFd);
+    if (stderrFd !== undefined) fs.closeSync(stderrFd);
+  }
   const exitCode = typeof result.status === "number" ? result.status : null;
   return {
     command: [commandName, ...commandArgs].join(" "),
     argv: [commandName, ...commandArgs],
     exitCode,
-    stdout: truncate(result.stdout),
-    stderr: truncate(result.stderr),
+    stdout: truncate(stdoutPath ? fs.readFileSync(stdoutPath, "utf8") : result.stdout),
+    stderr: truncate(stderrPath ? fs.readFileSync(stderrPath, "utf8") : result.stderr),
+    ...(stdoutPath ? { logs: { stdout: fileMeta(stdoutPath), stderr: fileMeta(stderrPath) } } : {}),
     error: result.error ? String(result.error.message ?? result.error) : null,
   };
 }
@@ -347,6 +367,7 @@ function packageRecord(
       finishedAt,
       stdout: packageResult.stdout,
       stderr: packageResult.stderr,
+      logs: packageResult.logs,
       releaseBefore,
       releaseAfter,
     },
@@ -446,7 +467,9 @@ function packageWindows() {
     },
   };
   writeJson(output, pending, { overwrite: false });
-  const packageResult = run(pnpmCommand(), ["package:win"]);
+  const packageResult = run(pnpmCommand(), ["package:win"], {
+    logDirectory: path.dirname(output),
+  });
   const finishedAt = utc();
   try {
     const sourceAfter = currentSourceSnapshot();
@@ -468,6 +491,7 @@ function packageWindows() {
         finishedAt,
         stdout: packageResult.stdout,
         stderr: packageResult.stderr,
+        logs: packageResult.logs,
         releaseBefore,
         releaseAfter,
       },

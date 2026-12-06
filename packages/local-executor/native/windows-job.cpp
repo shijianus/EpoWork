@@ -700,6 +700,11 @@ class Session {
     // The root exiting does not release ownership of detached descendants.
     // Terminate the entire job even on a successful root exit, then observe it.
     if (!Drain(exitCode)) return kFailure;
+    // Job accounting is independent of the process object we already own.
+    // Confirm this exact root HANDLE is signalled; never reopen it by PID.
+    const DWORD rootWait = WaitForSingleObject(root_.Get(), 0);
+    if (rootWait != WAIT_OBJECT_0)
+      Fail("VerifyTrackedRootExited", rootWait == WAIT_FAILED ? GetLastError() : ERROR_PROCESS_ABORTED);
     if (!control_.Stop()) Fail("ControlReaderShutdown", ERROR_TIMEOUT);
     if (!status_.Emit(std::string("{\"protocolVersion\":1,\"event\":\"complete\",") +
                       IdentityFields(rootPid_) + ",\"reason\":\"" + ReasonName(reason) +

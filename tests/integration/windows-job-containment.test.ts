@@ -637,23 +637,43 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
   it.sequential("contains a multi-level grandchild tree", async () =>
     scenario("grandchild-tree", async (context) => {
       const releaseFile = path.join(context.workDirectory, "release-membership");
-      const { done } = startSupervisor(
+      const direct = startDirectHelper(
         context,
-        {},
+        process.execPath,
         spawnFixtureArgs(context, { mode: "tree", depth: 2, releaseFile }),
+        { autoGo: true },
       );
       await assertReady(context);
       const journal = await waitForStartedCount(context, 3);
       const starts = journal.filter((event) => event.type === "process" && event.phase === "start");
       expect(starts).toHaveLength(3);
       for (const entry of starts) expect(nativeProbe(Number(entry.pid)).inJob).toBe(true);
+      const observers = await Promise.all(
+        starts.map((entry) => independentObserver(context, Number(entry.pid))),
+      );
+      direct.child.stdin!.write("inspect\n");
+      await waitFor(
+        context,
+        () => context.helperEvents.some((event) => event.event === "inspect"),
+        "actual multi-level Job membership",
+      );
+      const inspection = context.helperEvents.find((event) => event.event === "inspect")!;
+      expect(inspection.pids).toEqual(expect.arrayContaining(starts.map((entry) => entry.pid)));
+      expect(inspection.activeProcesses).toBe((inspection.pids as number[]).length);
       const byPid = new Map(starts.map((entry) => [Number(entry.pid), entry]));
       for (const event of journal.filter(
         (entry) => entry.type === "process" && entry.phase === "spawned",
       ))
         expect(byPid.get(Number(event.childPid))?.ppid).toBe(event.pid);
       await fsp.writeFile(releaseFile, "release");
-      expect((await done).exitCode).toBe(0);
+      expect((await direct.done).code).toBe(0);
+      await Promise.all(observers.map((observeExit) => observeExit()));
+      expect(context.helperEvents.find((event) => event.event === "complete")).toMatchObject({
+        reason: "exited",
+        activeProcesses: 0,
+        pids: [],
+        emptyObservations: 3,
+      });
       await assertNoMarkerResiduals(context);
     }),
   );
@@ -898,12 +918,14 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
       await fsp.writeFile(incompatible, "not a Windows executable", "utf8");
       const supervisor = new ProcessSupervisor({ helperPath: incompatible });
       await expect(
-        Promise.resolve().then(() => supervisor.run(
-          process.execPath,
-          ["-e", `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`],
-          context.workDirectory,
-          { env: executableEnvironment() },
-        )),
+        Promise.resolve().then(() =>
+          supervisor.run(
+            process.execPath,
+            ["-e", `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`],
+            context.workDirectory,
+            { env: executableEnvironment() },
+          ),
+        ),
       ).rejects.toThrow();
       expect(fs.existsSync(sentinel)).toBe(false);
     });
@@ -1267,13 +1289,57 @@ describe.skipIf(!isWindows)("real Windows Job containment", () => {
         exitCode: 0,
         activeProcesses: 0,
       });
-      const completed = (await readJournal(context)).find(
-        (event) =>
-          event.type === "helper-event" &&
-          event.label === "nested-inner" &&
-          (event.event as JobEvent | undefined)?.event === "complete",
+      const finalJournal = await readJournal(context);
+      expect(
+        finalJournal.filter((event) =>
+          ["breakaway-membership-error", "helper-protocol-error", "helper-error"].includes(
+            String(event.type),
+          ),
+        ),
+      ).toEqual([]);
+      // A libuv Job may allow an inner breakaway. The held, never-resumed
+      // child must still occur in the owning EpoWork Job's actual PID list.
+      const created = finalJournal.find((event) => event.type === "breakaway-created")!;
+      expect(created).toMatchObject({
+        pid: root.pid,
+        event: { targetResumed: false, heldHandle: true },
+      });
+      const proof = finalJournal.find((event) => event.type === "breakaway-membership-proof")!;
+      expect(proof).toMatchObject({
+        helperPid: innerReady.helperPid,
+        childPid: created.childPid,
+        probePid: created.probePid,
+        event: { event: "inspect", pid: root.pid },
+      });
+      const accounting = proof.event as JobEvent;
+      expect(accounting.pids).toEqual(
+        expect.arrayContaining([root.pid, created.probePid, created.childPid]),
       );
-      expect((completed?.event as JobEvent | undefined)?.activeProcesses).toBe(0);
+      expect(accounting.activeProcesses).toBe((accounting.pids as number[]).length);
+      const layer = finalJournal.find((event) => event.type === "breakaway-layer-probe")!;
+      const layerResult = layer.result as { code: number; signal: string | null; stdout: string };
+      expect(layerResult).toMatchObject({ code: 1, signal: null });
+      expect(JSON.parse(layerResult.stdout.trim().split(/\r?\n/).at(-1)!)).toMatchObject({
+        event: "breakaway",
+        pid: created.childPid,
+        denied: false,
+        targetResumed: false,
+        terminated: true,
+      });
+      for (const label of ["nested-inner", "nested-breakaway"]) {
+        const completed = finalJournal.find(
+          (event) =>
+            event.type === "helper-event" &&
+            event.label === label &&
+            (event.event as JobEvent | undefined)?.event === "complete",
+        );
+        expect(completed?.event).toMatchObject({
+          reason: "exited",
+          activeProcesses: 0,
+          pids: [],
+          emptyObservations: 3,
+        });
+      }
       await assertNoMarkerResiduals(context);
     }),
   );

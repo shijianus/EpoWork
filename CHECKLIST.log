@@ -2284,6 +2284,7 @@ CI：main及desktop/** push、PR至main、workflow_dispatch；source→package�
 优先级：P0
 状态：IN_PROGRESS
 接管基线：48ebbb8（CLOSE-R0本地稳定化断点）；入口工作区干净，当前分支desktop/stage1-readiness。
+本次原生最终验证：25/25 smoke、20/20 containment、13/13 protocol，命令exit0；23个当前场景应急前后marker残留0、cleanupErrors空。实际JOB_LIST初始失败/第二次分配失败、owner/ancestor身份错误、Query/Terminate Win32 5、helper死亡独立HANDLE退出、nested/breakaway、并发隔离均通过；Electron真实退出另验。MSVC19.44.35217/SDK10.0.26100.0；x64仅KERNEL32依赖；生产不含故障注入宏。
 范围：初始CreateProcess Job assignment真实失败注入、Job稳定清理证明、Run终态/事务真实changes、revision/审批绑定、立即取消屏障、Windows smoke接入默认测试和CI。按A原生Job→B Run Repository→C revision/取消→D集成→E Electron顺序验收并本地提交。
 当前证据：初始注入build0、r1-a smoke3 PASS、containment筛选3 PASS/14未选；全仓实现期typecheck0。完整A及B–E/最终全量检查尚未确认，不以此提升DPR-04/05状态。
 边界：Job Objects不等于OS沙箱；普通revision不防御同账户恶意进程全部TOCTOU。P1-15及P3–P10规划保留；禁止push、merge main、部署、真实付费API；未通过P0不得进入安装包放行。

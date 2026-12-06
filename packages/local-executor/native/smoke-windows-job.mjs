@@ -34,6 +34,8 @@ function launch({
   flags = [],
   verbatim = "0",
   protocolVersion = "1",
+  owner = process.pid,
+  ancestor = process.ppid,
   autoGo = true,
   env,
 } = {}) {
@@ -45,9 +47,9 @@ function launch({
     [
       ...(protocolVersion === null ? [] : ["--protocol", protocolVersion]),
       "--owner",
-      String(process.pid),
+      String(owner),
       "--ancestor",
-      String(process.ppid),
+      String(ancestor),
       "--token",
       token,
       "--verbatim",
@@ -367,6 +369,24 @@ try {
   }
   const sentinel = path.join(temporary, "must-not-execute");
   const sentinelCode = `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'executed')`;
+  await test("unrelated live owner and ancestor identities fail before target creation", async () => {
+    for (const identity of [{ owner: process.ppid }, { ancestor: process.pid }]) {
+      const state = await launch({ ...identity, args: ["-e", sentinelCode] }).done;
+      assert.equal(state.code, 125, state.stderr);
+      assert.deepEqual(state.events, [
+        {
+          protocolVersion: 1,
+          event: "error",
+          operation: "ValidateParentIdentity",
+          win32Error: 87,
+        },
+      ]);
+      assert.equal(fs.existsSync(sentinel), false);
+      console.log(
+        `EVIDENCE rejected process identity ${JSON.stringify({ ...identity, events: state.events })}`,
+      );
+    }
+  });
   await test("required launch protocol rejects missing and unsupported versions before target creation", async () => {
     for (const protocolVersion of [null, "2"]) {
       const state = await launch({ protocolVersion, args: ["-e", sentinelCode] }).done;
