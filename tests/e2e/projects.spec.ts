@@ -52,6 +52,26 @@ test("G4/G8: opening existing files does not scaffold; optimistic edits reject c
   expect(fs.readFileSync(path.join(desktop.projectDir, "keep.txt"), "utf8")).toBe(
     "existing project: preserve exactly\n",
   );
+  await expect(
+    desktop.page.evaluate(
+      (id) => window.epocanvas.projects.writeFile(id, "keep.txt", "revision-free overwrite"),
+      project.id,
+    ),
+  ).rejects.toThrow(/conflict|changed|revision/i);
+  const created = await desktop.page.evaluate(
+    (id) => window.epocanvas.projects.writeFile(id, "new-file.txt", "new contents\n"),
+    project.id,
+  );
+  expect(created.created).toBe(true);
+  await expect(
+    desktop.page.evaluate(
+      (id) => window.epocanvas.projects.writeFile(id, "new-file.txt", "second create overwrite"),
+      project.id,
+    ),
+  ).rejects.toThrow(/conflict|changed|revision/i);
+  expect(fs.readFileSync(path.join(desktop.projectDir, "new-file.txt"), "utf8")).toBe(
+    "new contents\n",
+  );
   const file = await desktop.page.evaluate(
     async (id) => window.epocanvas.projects.readFile(id, "keep.txt"),
     project.id,
@@ -287,6 +307,90 @@ test("G4: native rejection executes nothing; native approval runs real project b
       .join(""),
   ).toContain("REAL_FIXTURE_BUILD_OK");
   expect(fs.readFileSync(path.join(desktop.projectDir, "build-count.txt"), "utf8")).toBe("build\n");
+});
+
+test("R1: cancellation before Main's deferred start never sends a command and is idempotent", async ({
+  desktop,
+}) => {
+  await seedProject(desktop.projectDir);
+  await desktop.start();
+  const { project } = await desktop.page.evaluate(
+    (rootPath) => window.epocanvas.projects.open({ rootPath }),
+    desktop.projectDir,
+  );
+  await desktop.setNativeBuildDecision(0);
+  await desktop.page.evaluate(() => {
+    const events: Array<{ buildId: string; type: string }> = [];
+    (window as unknown as { immediateCancelEvents: typeof events }).immediateCancelEvents = events;
+    window.epocanvas.projects.onBuildEvent((event) => events.push(event));
+  });
+  await desktop.app.evaluate(() => {
+    const state = globalThis as unknown as {
+      deferredStarts: Array<() => void>;
+      restoreImmediate: () => void;
+    };
+    const original = globalThis.setImmediate;
+    state.deferredStarts = [];
+    state.restoreImmediate = () => {
+      globalThis.setImmediate = original;
+    };
+    globalThis.setImmediate = ((callback: (...args: unknown[]) => void, ...args: unknown[]) => {
+      if (callback.name === "start") {
+        state.deferredStarts.push(() => callback(...args));
+        return original(() => undefined);
+      }
+      return original(callback, ...args);
+    }) as typeof setImmediate;
+  });
+  try {
+    const { buildId } = await desktop.page.evaluate(
+      (id) =>
+        window.epocanvas.projects.startBuild(
+          id,
+          "node -e \"require('fs').writeFileSync('MUST_NOT_START.txt','forbidden')\"",
+        ),
+      project.id,
+    );
+    expect(
+      await desktop.app.evaluate(
+        () => (globalThis as unknown as { deferredStarts: unknown[] }).deferredStarts.length,
+      ),
+    ).toBe(1);
+    const cancelled = await desktop.page.evaluate(
+      async (id) =>
+        Promise.all([
+          window.epocanvas.projects.cancelBuild(id),
+          window.epocanvas.projects.cancelBuild(id),
+        ]),
+      buildId,
+    );
+    expect(cancelled).toEqual([{ ok: true }, { ok: true }]);
+    await desktop.app.evaluate(async () => {
+      const state = globalThis as unknown as {
+        deferredStarts: Array<() => void>;
+        restoreImmediate: () => void;
+      };
+      state.restoreImmediate();
+      for (const start of state.deferredStarts.splice(0)) start();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    const events = await desktop.page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            immediateCancelEvents: Array<{ buildId: string; type: string }>;
+          }
+        ).immediateCancelEvents,
+    );
+    expect(events.filter((event) => event.buildId === buildId).map((event) => event.type)).toEqual([
+      "cancelled",
+    ]);
+    expect(fs.existsSync(path.join(desktop.projectDir, "MUST_NOT_START.txt"))).toBe(false);
+  } finally {
+    await desktop.app.evaluate(() =>
+      (globalThis as unknown as { restoreImmediate: () => void }).restoreImmediate(),
+    );
+  }
 });
 
 test("G4: a real nonzero project command persists failed instead of completed", async ({
@@ -530,6 +634,7 @@ setInterval(() => {}, 1000);
   await expect.poll(() => fs.existsSync(path.join(desktop.projectDir, "running.txt"))).toBe(true);
   const pid = Number(fs.readFileSync(path.join(desktop.projectDir, "running.txt"), "utf8"));
   await desktop.page.evaluate((id) => window.epocanvas.projects.cancelBuild(id), buildId);
+  expect(() => process.kill(pid, 0)).toThrow();
   await expect
     .poll(() =>
       desktop.page.evaluate(

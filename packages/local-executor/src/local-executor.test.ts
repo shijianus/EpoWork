@@ -1,9 +1,15 @@
-import { spawn } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
+import { createRequire } from "node:module";
+import { createConnection } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ApprovalManager, dispatchAgentTool, type ApprovalBinding } from "@ai-workspace/agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  FileWriteCleanupError,
   LocalProjectExecutor,
   buildSafeChildEnv,
   resolveInsideProject,
@@ -38,7 +44,217 @@ function alive(pid: number): boolean {
     throw error;
   }
 }
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+function writeBarrier(root: string, expectedWrites = 1) {
+  const arrived = deferred<string[]>();
+  const released = deferred<void>();
+  const open = fs.promises.open.bind(fs.promises);
+  const temporaryPaths: string[] = [];
+  const spy = vi.spyOn(fs.promises, "open").mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    const temporary = String(file);
+    if (path.dirname(temporary) === root && /^\.epowork-.*\.tmp$/.test(path.basename(temporary))) {
+      const write = handle.write.bind(handle);
+      let paused = false;
+      vi.spyOn(handle, "write").mockImplementation(async (...args) => {
+        // Pause after real partial I/O, rather than delaying on a timer or exposing a
+        // production test knob. The actual executor still performs all writes/checks.
+        const result = await write(...args);
+        if (!paused) {
+          paused = true;
+          temporaryPaths.push(temporary);
+          if (temporaryPaths.length >= expectedWrites) arrived.resolve([...temporaryPaths]);
+          await released.promise;
+        }
+        return result;
+      });
+    }
+    return handle;
+  });
+  return {
+    waitFor: (...writes: Promise<unknown>[]) =>
+      Promise.race([
+        arrived.promise,
+        ...writes.map((write) =>
+          write.then(() => {
+            throw new Error("Write completed before reaching the deterministic I/O barrier");
+          }),
+        ),
+      ]),
+    release: () => released.resolve(),
+    restore: () => spy.mockRestore(),
+  };
+}
+function temporaryFiles(root: string): string[] {
+  return fs.readdirSync(root).filter((file) => /^\.epowork-.*\.tmp$/.test(file));
+}
+function writeLocks(root: string): string[] {
+  return fs.readdirSync(root).filter((file) => /^\.epowork-write-[a-f0-9]{64}\.lock$/.test(file));
+}
+async function makeRevisionProcessFixture(): Promise<string> {
+  const scripts = makeTempDir("epowork-revision-scripts-");
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const desktopRequire = createRequire(path.join(repo, "apps/desktop/package.json"));
+  const bundlerRequire = createRequire(desktopRequire.resolve("tsup"));
+  const esbuild = bundlerRequire("esbuild") as {
+    build: (options: Record<string, unknown>) => Promise<unknown>;
+  };
+  await esbuild.build({
+    entryPoints: [fileURLToPath(new URL("./executor.ts", import.meta.url))],
+    outfile: path.join(scripts, "executor.cjs"),
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    logLevel: "silent",
+  });
+  const fixture = path.join(scripts, "revision-process.cjs");
+  // The barrier is entirely in this generated fixture. No production constructor,
+  // RPC message, argument or environment variable accepts test synchronization.
+  fs.writeFileSync(
+    fixture,
+    `
+const fs = require("node:fs");
+const net = require("node:net");
+const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
+if (!isMainThread) {
+  const gate = new Int32Array(workerData);
+  const server = net.createServer((socket) => {
+    socket.once("data", () => {
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
+      socket.end();
+      server.close();
+    });
+  });
+  server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
+} else {
+  const [root, relPath, content, expectedRevision] = process.argv.slice(2);
+  const { LocalProjectExecutor } = require("./executor.cjs");
+  const shared = new SharedArrayBuffer(4);
+  const gate = new Int32Array(shared);
+  const control = new Worker(__filename, { workerData: shared });
+  const send = (message) => new Promise((resolve) => process.send({ ...message, pid: process.pid }, resolve));
+  const rename = fs.renameSync.bind(fs);
+  fs.renameSync = (...args) => {
+    // The real final revision check has run, and a correct implementation owns
+    // the real exclusive sidecar lock. The separate control thread releases us.
+    fs.writeSync(1, JSON.stringify({ type: "beforeCommit", pid: process.pid }) + "\\n");
+    if (Atomics.wait(gate, 0, 0, 15000) === "timed-out") throw new Error("Commit barrier was not released");
+    return rename(...args);
+  };
+  control.once("message", (port) => {
+    process.once("message", async () => {
+      const executor = new LocalProjectExecutor(root);
+      try {
+        const result = await executor.writeFile(relPath, content, { expectedRevision });
+        await executor.cleanup();
+        await send({ type: "result", ok: true, result });
+      } catch (caught) {
+        let error = caught;
+        try { await executor.cleanup(); } catch (cleanup) { error = cleanup; }
+        await send({ type: "result", ok: false, error: error instanceof Error ? error.message : String(error) });
+      } finally {
+        await control.terminate();
+        process.disconnect();
+      }
+    });
+    void send({ type: "ready", port });
+  });
+}
+`,
+    { flag: "wx" },
+  );
+  return fixture;
+}
+interface RevisionProcessMessage {
+  type: string;
+  pid: number;
+  port?: number;
+  ok?: boolean;
+  result?: { revision: string };
+  error?: string;
+}
+class RevisionProcess {
+  readonly child: ChildProcess;
+  private readonly messages: RevisionProcessMessage[] = [];
+  private readonly events = new EventEmitter();
+  private readonly exited: Promise<unknown>;
+  private stderr = "";
+  constructor(fixture: string, root: string, relPath: string, content: string, revision: string) {
+    this.child = fork(fixture, [root, relPath, content, revision], {
+      cwd: path.dirname(fixture),
+      execArgv: [],
+      env: buildSafeChildEnv(),
+      stdio: ["pipe", "pipe", "pipe", "ipc"],
+    });
+    let stdout = "";
+    const record = (message: RevisionProcessMessage) => {
+      this.messages.push(message);
+      this.events.emit("message", message);
+    };
+    this.child.on("message", (message) => record(message as RevisionProcessMessage));
+    this.child.stdout!.on("data", (chunk) => {
+      stdout += String(chunk);
+      for (let end = stdout.indexOf("\n"); end >= 0; end = stdout.indexOf("\n")) {
+        record(JSON.parse(stdout.slice(0, end)) as RevisionProcessMessage);
+        stdout = stdout.slice(end + 1);
+      }
+    });
+    this.child.stderr!.on("data", (chunk) => {
+      this.stderr += String(chunk);
+    });
+    this.exited = new Promise((resolve) => {
+      this.child.once("exit", (code, signal) => resolve({ code, signal }));
+      this.child.once("error", resolve);
+    });
+  }
+  async waitFor(...types: string[]): Promise<RevisionProcessMessage> {
+    const existing = this.messages.find((message) => types.includes(message.type));
+    if (existing) return existing;
+    let listener!: (message: RevisionProcessMessage) => void;
+    const next = new Promise<RevisionProcessMessage>((resolve) => {
+      listener = (message) => {
+        if (types.includes(message.type)) resolve(message);
+      };
+      this.events.on("message", listener);
+    });
+    try {
+      return await Promise.race([
+        next,
+        this.exited.then(() => {
+          throw new Error(`Revision worker exited before ${types.join("/")}: ${this.stderr}`);
+        }),
+      ]);
+    } finally {
+      this.events.removeListener("message", listener);
+    }
+  }
+  start(): void {
+    this.child.send({ type: "write" });
+  }
+  async release(port: number): Promise<void> {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    await once(socket, "connect");
+    socket.end("release");
+    await once(socket, "close");
+  }
+  finish(): Promise<unknown> {
+    return this.exited;
+  }
+  async close(): Promise<void> {
+    if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill();
+    await this.exited;
+  }
+}
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(executors.splice(0).map((executor) => executor.cleanup()));
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -225,6 +441,372 @@ describe("local-executor real project filesystem, git and shell", () => {
     ).rejects.toThrow("REVISION_CONFLICT");
     expect(await executor.readFile("outside-edit.txt")).toBe("external update");
   });
+  it("rejects invented revisions rather than creating a new file with them", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    for (const expectedRevision of ["missing", "a".repeat(63), "A".repeat(64)])
+      await expect(executor.writeFile("new.txt", "no", { expectedRevision })).rejects.toThrow();
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+  it("allows only one of two editors saving the same read revision", async () => {
+    const root = makeTempDir();
+    const firstEditor = executorAt(root);
+    const secondEditor = executorAt(root);
+    await firstEditor.writeFile("shared.txt", "original");
+    const firstRead = await firstEditor.readFileSnapshot("shared.txt");
+    const secondRead = await secondEditor.readFileSnapshot("shared.txt");
+    expect(secondRead.revision).toBe(firstRead.revision);
+    const barrier = writeBarrier(firstEditor.rootPath, 2);
+    const first = firstEditor.writeFile("shared.txt", "first editor", {
+      expectedRevision: firstRead.revision,
+    });
+    const second = secondEditor.writeFile("shared.txt", "second editor", {
+      expectedRevision: secondRead.revision,
+    });
+    const completed = Promise.allSettled([first, second]);
+    try {
+      await barrier.waitFor(first, second);
+      expect(temporaryFiles(root)).toHaveLength(2);
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("original");
+      barrier.release();
+      const results = await completed;
+      const successes = results.filter((result) => result.status === "fulfilled");
+      const failures = results.filter((result) => result.status === "rejected");
+      expect(successes).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        reason: { message: expect.stringContaining("REVISION_CONFLICT") },
+      });
+      const winningContent = results[0]?.status === "fulfilled" ? "first editor" : "second editor";
+      const saved = await firstEditor.readFileSnapshot("shared.txt");
+      expect(saved.content).toBe(winningContent);
+      expect(successes[0]).toMatchObject({ value: { created: false, revision: saved.revision } });
+      expect(temporaryFiles(root)).toEqual([]);
+    } finally {
+      barrier.release();
+      await completed;
+      barrier.restore();
+    }
+  });
+  it("serializes the same revision across two real executor processes, including path aliases", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const initial = await executor.writeFile("shared.txt", "original");
+    const fixture = await makeRevisionProcessFixture();
+    const first = new RevisionProcess(
+      fixture,
+      root,
+      "shared.txt",
+      "first process",
+      initial.revision,
+    );
+    const second = new RevisionProcess(
+      fixture,
+      root,
+      process.platform === "win32" ? "SHARED.TXT" : "./shared.txt",
+      "second process",
+      initial.revision,
+    );
+    try {
+      const [firstReady, secondReady] = await Promise.all([
+        first.waitFor("ready"),
+        second.waitFor("ready"),
+      ]);
+      expect(new Set([process.pid, firstReady.pid, secondReady.pid]).size).toBe(3);
+      first.start();
+      await first.waitFor("beforeCommit");
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("original");
+      expect(writeLocks(root)).toHaveLength(1);
+      second.start();
+      const secondPhase = await second.waitFor("beforeCommit", "result");
+      // If locking regresses, release the second writer after its final revision
+      // check as well. Both real renames then succeed, so this deterministically fails.
+      if (secondPhase.type === "beforeCommit") await second.release(secondReady.port!);
+      const secondResult = await second.waitFor("result");
+      await first.release(firstReady.port!);
+      const firstResult = await first.waitFor("result");
+      expect([firstResult, secondResult].filter((result) => result.ok)).toHaveLength(1);
+      expect(firstResult.ok).toBe(true);
+      expect(secondResult).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("REVISION_CONFLICT"),
+      });
+      const snapshot = await executor.readFileSnapshot("shared.txt");
+      expect(snapshot.content).toBe("first process");
+      expect(firstResult.result?.revision).toBe(snapshot.revision);
+      expect(fs.readdirSync(root)).toEqual(["shared.txt"]);
+      expect(await first.finish()).toMatchObject({ code: 0 });
+      expect(await second.finish()).toMatchObject({ code: 0 });
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
+  }, 30_000);
+  it("leaves a crashed executor's revision lock in place and fails closed without PID recovery", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const initial = await executor.writeFile("shared.txt", "original");
+    const fixture = await makeRevisionProcessFixture();
+    const crashed = new RevisionProcess(
+      fixture,
+      root,
+      "shared.txt",
+      "never committed",
+      initial.revision,
+    );
+    try {
+      await crashed.waitFor("ready");
+      crashed.start();
+      await crashed.waitFor("beforeCommit");
+      const locks = writeLocks(root);
+      expect(locks).toHaveLength(1);
+      await crashed.close();
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("original");
+      await expect(
+        executor.writeFile("shared.txt", "must not reap the lock", {
+          expectedRevision: initial.revision,
+        }),
+      ).rejects.toThrow("REVISION_CONFLICT");
+      expect(writeLocks(root)).toEqual(locks);
+      expect(await executor.listFiles()).toEqual(["shared.txt"]);
+      await expect(executor.readFile(locks[0]!)).rejects.toThrow();
+      await expect(executor.deleteFile(locks[0]!)).rejects.toThrow();
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("original");
+      await expect(executor.cleanup()).resolves.toBeUndefined();
+    } finally {
+      await crashed.close();
+    }
+  }, 30_000);
+  it("retains a failed revision lock release and propagates cleanup uncertainty", async () => {
+    const root = makeTempDir();
+    const executor = new LocalProjectExecutor(root);
+    const initial = await executor.writeFile("shared.txt", "original");
+    const originalUnlink = fs.unlinkSync.bind(fs);
+    const cleanupError = new Error("deterministic revision lock release failure");
+    const unlink = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
+      if (/\.epowork-write-[a-f0-9]{64}\.lock$/.test(String(file))) throw cleanupError;
+      originalUnlink(file);
+    });
+    let failure: unknown;
+    try {
+      failure = await executor
+        .writeFile("shared.txt", "complete replacement", { expectedRevision: initial.revision })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(FileWriteCleanupError);
+      expect((failure as FileWriteCleanupError).errors).toEqual([cleanupError]);
+      expect((failure as FileWriteCleanupError).lockPath).toBe(
+        path.join(root, writeLocks(root)[0]!),
+      );
+      expect(writeLocks(root)).toHaveLength(1);
+      expect(temporaryFiles(root)).toEqual([]);
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("complete replacement");
+      await expect(executor.cleanup()).rejects.toBe(failure);
+    } finally {
+      unlink.mockRestore();
+    }
+    const other = executorAt(root);
+    const current = await other.readFileSnapshot("shared.txt");
+    await expect(
+      other.writeFile("shared.txt", "must not bypass retained lock", {
+        expectedRevision: current.revision,
+      }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("complete replacement");
+    expect(writeLocks(root)).toHaveLength(1);
+    await expect(executor.cleanup()).rejects.toBe(failure);
+  });
+  it("rejects an external edit made after staging begins and removes the staged file", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const initial = await executor.writeFile("shared.txt", "original");
+    const barrier = writeBarrier(executor.rootPath);
+    const saving = executor.writeFile("shared.txt", "editor update", {
+      expectedRevision: initial.revision,
+    });
+    const rejected = expect(saving).rejects.toThrow("REVISION_CONFLICT");
+    try {
+      await barrier.waitFor(saving);
+      fs.writeFileSync(path.join(root, "shared.txt"), "external while saving");
+      barrier.release();
+      await rejected;
+      expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("external while saving");
+      expect(temporaryFiles(root)).toEqual([]);
+    } finally {
+      barrier.release();
+      await Promise.allSettled([saving]);
+      barrier.restore();
+    }
+  });
+  it("create-only refuses a destination that appears while staging", async () => {
+    const root = makeTempDir();
+    const executor = executorAt(root);
+    const barrier = writeBarrier(executor.rootPath);
+    const saving = executor.writeFile("new.txt", "editor create");
+    const rejected = expect(saving).rejects.toThrow("REVISION_CONFLICT");
+    try {
+      await barrier.waitFor(saving);
+      fs.writeFileSync(path.join(root, "new.txt"), "external create", { flag: "wx" });
+      barrier.release();
+      await rejected;
+      expect(fs.readFileSync(path.join(root, "new.txt"), "utf8")).toBe("external create");
+      expect(temporaryFiles(root)).toEqual([]);
+    } finally {
+      barrier.release();
+      await Promise.allSettled([saving]);
+      barrier.restore();
+    }
+  });
+  it.each([false, true])(
+    "cancels during a real partial temporary write without committing (existing=%s)",
+    async (existing) => {
+      const root = makeTempDir();
+      const executor = executorAt(root);
+      const initial = existing ? await executor.writeFile("target.txt", "original") : undefined;
+      const controller = new AbortController();
+      const barrier = writeBarrier(executor.rootPath);
+      const content = "x".repeat(256 * 1024);
+      const saving = executor.writeFile("target.txt", content, {
+        expectedRevision: initial?.revision,
+        signal: controller.signal,
+      });
+      const rejected = expect(saving).rejects.toMatchObject({ name: "AbortError" });
+      try {
+        const [temporary] = await barrier.waitFor(saving);
+        expect(fs.statSync(temporary!).size).toBeGreaterThan(0);
+        expect(fs.statSync(temporary!).size).toBeLessThan(Buffer.byteLength(content));
+        expect(
+          existing
+            ? fs.readFileSync(path.join(root, "target.txt"), "utf8")
+            : fs.existsSync(path.join(root, "target.txt")),
+        ).toBe(existing ? "original" : false);
+        controller.abort();
+        barrier.release();
+        await rejected;
+        expect(
+          existing
+            ? fs.readFileSync(path.join(root, "target.txt"), "utf8")
+            : fs.existsSync(path.join(root, "target.txt")),
+        ).toBe(existing ? "original" : false);
+        expect(temporaryFiles(root)).toEqual([]);
+        await expect(executor.cleanup()).resolves.toBeUndefined();
+      } finally {
+        barrier.release();
+        await Promise.allSettled([saving]);
+        barrier.restore();
+      }
+    },
+  );
+  it("preserves cancellation and failed temporary cleanup errors and propagates them again from cleanup", async () => {
+    const root = makeTempDir();
+    // Do not register expected cleanup failures with the ordinary success-only fixture teardown.
+    const executor = new LocalProjectExecutor(root);
+    const initial = await executor.writeFile("target.txt", "original");
+    const barrier = writeBarrier(executor.rootPath);
+    const controller = new AbortController();
+    const saving = executor.writeFile("target.txt", "replacement".repeat(12_000), {
+      expectedRevision: initial.revision,
+      signal: controller.signal,
+    });
+    const outcome = saving.catch((error: unknown) => error);
+    let unlink: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const [temporary] = await barrier.waitFor(saving);
+      const originalUnlink = fs.unlinkSync.bind(fs);
+      const cleanupError = Object.assign(new Error("deterministic unlink failure"), {
+        code: "EACCES",
+      });
+      unlink = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
+        if (String(file) === temporary) throw cleanupError;
+        originalUnlink(file);
+      });
+      controller.abort();
+      barrier.release();
+      const error = await outcome;
+      expect(error).toBeInstanceOf(FileWriteCleanupError);
+      expect(error).toMatchObject({
+        name: "FileWriteCleanupError",
+        code: "FILE_WRITE_CLEANUP_FAILED",
+        temporaryPath: temporary,
+        cause: { name: "AbortError" },
+      });
+      expect((error as FileWriteCleanupError).errors).toEqual([
+        controller.signal.reason,
+        cleanupError,
+      ]);
+      expect(fs.existsSync(temporary!)).toBe(true);
+      expect(fs.readFileSync(path.join(root, "target.txt"), "utf8")).toBe("original");
+      await expect(executor.cleanup()).rejects.toBe(error);
+      unlink.mockRestore();
+      await expect(executor.cleanup()).rejects.toBe(error);
+    } finally {
+      barrier.release();
+      await outcome;
+      unlink?.mockRestore();
+      barrier.restore();
+    }
+  });
+  it("reports failed temporary cleanup after a complete create without claiming save success", async () => {
+    const root = makeTempDir();
+    const executor = new LocalProjectExecutor(root);
+    const cleanupError = new Error("deterministic committed-create cleanup failure");
+    const originalUnlink = fs.unlinkSync.bind(fs);
+    const unlink = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
+      if (/\.epowork-.*\.tmp$/.test(String(file))) throw cleanupError;
+      originalUnlink(file);
+    });
+    try {
+      const error: unknown = await executor
+        .writeFile("created.txt", "complete contents")
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(FileWriteCleanupError);
+      expect((error as FileWriteCleanupError).errors).toEqual([cleanupError]);
+      expect(fs.readFileSync(path.join(root, "created.txt"), "utf8")).toBe("complete contents");
+      expect(temporaryFiles(root)).toHaveLength(1);
+      await expect(executor.cleanup()).rejects.toBe(error);
+    } finally {
+      unlink.mockRestore();
+    }
+  });
+  it.each(["edit", "create"] as const)(
+    "an approval cannot overwrite an external %s made after approval",
+    async (kind) => {
+      const root = makeTempDir();
+      const executor = executorAt(root);
+      const approvals = new ApprovalManager();
+      const initial =
+        kind === "edit" ? await executor.writeFile("approved.txt", "original") : undefined;
+      const binding: ApprovalBinding = {
+        runId: "run_revision",
+        projectId: "project_revision",
+        toolCallId: "write_revision",
+        toolName: "write_file",
+        payload: {
+          path: "approved.txt",
+          content: "approved content",
+          ...(initial ? { expectedRevision: initial.revision } : {}),
+        },
+      };
+      try {
+        const approved = await approvals.requestApproval(
+          { ...binding, summary: "exact write", riskLevel: "write", idempotencyKey: "revision" },
+          (request) => {
+            approvals.resolve(request.id, "approve_once", binding);
+          },
+        );
+        fs.writeFileSync(path.join(root, "approved.txt"), "external after approval");
+        expect(approvals.consume(approved.request.id, binding)).toBe(true);
+        await expect(dispatchAgentTool(executor, "write_file", binding.payload)).rejects.toThrow(
+          "REVISION_CONFLICT",
+        );
+        expect(approvals.consume(approved.request.id, binding)).toBe(false);
+        expect(fs.readFileSync(path.join(root, "approved.txt"), "utf8")).toBe(
+          "external after approval",
+        );
+        expect(temporaryFiles(root)).toEqual([]);
+      } finally {
+        approvals.finishRun(binding.runId);
+      }
+    },
+  );
   it("bounds actual UTF-8 byte sizes and rejects an aborted write before creating paths", async () => {
     const root = makeTempDir();
     const executor = executorAt(root);

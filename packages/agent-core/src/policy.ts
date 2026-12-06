@@ -60,11 +60,16 @@ export class ExecutionPolicy {
       case "git_diff":
         return { action: "allow" };
       case "write_file":
+        return {
+          action: "require_approval",
+          riskLevel: "write",
+          reason: "write_file requires approval for this exact path, content and expected revision",
+        };
       case "delete_file":
         return {
           action: "require_approval",
           riskLevel: "write",
-          reason: `${toolName} requires approval for this exact content and path`,
+          reason: `${toolName} requires approval for this exact path`,
         };
       case "git_commit":
         return {

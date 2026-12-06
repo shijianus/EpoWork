@@ -2,7 +2,7 @@ import path from "node:path";
 import { AgentEventSchema, type AgentEvent, type RunStatus } from "@ai-workspace/contracts";
 import type { D1DatabaseLike, D1PreparedStatementLike } from "@ai-workspace/database";
 import { createId } from "@ai-workspace/shared";
-import { LOCAL_DESKTOP_USER_ID } from "./sqlite-db.js";
+import { LOCAL_DESKTOP_USER_ID, type DesktopSqliteDatabase } from "./sqlite-db.js";
 
 export interface DesktopProjectRow {
   id: string;
@@ -113,23 +113,29 @@ type StatusUpdate = {
   outputTokens?: number;
 };
 type EventInsertPlan =
-  { inserted: false; seq: number } | { inserted: true; seq: number; event: AgentEvent };
+  | { inserted: false; seq: number }
+  | { inserted: true; seq: number; event: AgentEvent; current: DesktopRunRow };
 type EventRow = {
   id: string;
   run_id: string;
+  user_id: string;
   seq: number;
   type: AgentEvent["type"];
   payload_json: string;
   created_at: string;
 };
 
+const RUN_WRITE_QUEUES = new WeakMap<D1DatabaseLike, Promise<unknown>>();
+
 export class DesktopRunRepository {
-  private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly db: D1DatabaseLike) {}
 
   private serial<T>(operation: () => Promise<T>): Promise<T> {
-    const pending = this.queue.then(operation);
-    this.queue = pending.catch(() => undefined);
+    const pending = (RUN_WRITE_QUEUES.get(this.db) ?? Promise.resolve()).then(operation);
+    RUN_WRITE_QUEUES.set(
+      this.db,
+      pending.catch(() => undefined),
+    );
     return pending;
   }
 
@@ -165,34 +171,11 @@ export class DesktopRunRepository {
     return this.serial(async () => {
       const current = await this.findById(runId);
       if (!current) throw new Error("Run not found.");
+      this.validateStatusUpdate(current, updates);
       if (TERMINAL.has(current.status)) return;
-      if (current.status !== updates.status && !NEXT[current.status].includes(updates.status)) {
-        throw new Error(`Invalid run transition: ${current.status} -> ${updates.status}`);
-      }
-      for (const tokens of [updates.inputTokens, updates.outputTokens]) {
-        if (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 0))
-          throw new Error("Invalid run usage.");
-      }
-      const now = new Date().toISOString();
-      await this.db
-        .prepare(
-          `UPDATE runs SET status = ?, error_message = ?, input_tokens = COALESCE(?, input_tokens),
-        output_tokens = COALESCE(?, output_tokens), started_at = COALESCE(started_at, ?), ended_at = COALESCE(ended_at, ?), updated_at = ?
-        WHERE id = ? AND user_id = ? AND status = ?`,
-        )
-        .bind(
-          updates.status,
-          updates.errorMessage === undefined ? current.error_message : updates.errorMessage,
-          updates.inputTokens ?? null,
-          updates.outputTokens ?? null,
-          updates.status === "running" ? now : null,
-          TERMINAL.has(updates.status) ? now : null,
-          now,
-          runId,
-          LOCAL_DESKTOP_USER_ID,
-          current.status,
-        )
-        .run();
+      await this.writeExactlyOne([
+        this.statusStatement(runId, current, updates, new Date().toISOString()),
+      ]);
     });
   }
 
@@ -206,7 +189,8 @@ export class DesktopRunRepository {
   }
 
   private validateStatusUpdate(current: DesktopRunRow, updates: StatusUpdate): void {
-    if (TERMINAL.has(current.status)) return;
+    if (TERMINAL.has(current.status) && current.status !== updates.status)
+      throw new Error(`Run is terminal; cannot transition ${current.status} -> ${updates.status}.`);
     if (current.status !== updates.status && !NEXT[current.status].includes(updates.status)) {
       throw new Error(`Invalid run transition: ${current.status} -> ${updates.status}`);
     }
@@ -242,59 +226,54 @@ export class DesktopRunRepository {
       );
   }
 
-  private async prepareEventInsert(event: AgentEvent): Promise<EventInsertPlan> {
-    AgentEventSchema.parse(event);
-    const run = await this.findById(event.runId);
-    if (!run) throw new Error("Event run not found.");
+  private async isDuplicateEvent(event: AgentEvent): Promise<boolean> {
     const duplicate = await this.db
       .prepare("SELECT * FROM run_events WHERE id = ? OR (run_id = ? AND seq = ?) LIMIT 1")
       .bind(event.id, event.runId, event.seq)
       .first<EventRow>();
-    if (duplicate) {
-      if (
-        duplicate.id === event.id &&
-        duplicate.run_id === event.runId &&
-        duplicate.seq === event.seq &&
-        duplicate.type === event.type &&
-        duplicate.payload_json === JSON.stringify(event.payload) &&
-        duplicate.created_at === event.timestamp
-      )
-        return { inserted: false, seq: event.seq };
-      throw new Error("Conflicting run event identity or sequence.");
-    }
-    if (TERMINAL.has(run.status)) throw new Error("Run is terminal; new events are not accepted.");
+    if (!duplicate) return false;
+    if (
+      duplicate.id === event.id &&
+      duplicate.run_id === event.runId &&
+      duplicate.user_id === LOCAL_DESKTOP_USER_ID &&
+      duplicate.seq === event.seq &&
+      duplicate.type === event.type &&
+      duplicate.payload_json === JSON.stringify(event.payload) &&
+      duplicate.created_at === event.timestamp
+    )
+      return true;
+    throw new Error("Conflicting run event identity or sequence.");
+  }
+
+  private async prepareEventInsert(event: AgentEvent): Promise<EventInsertPlan> {
+    AgentEventSchema.parse(event);
+    const current = await this.findById(event.runId);
+    if (!current) throw new Error("Event run not found.");
+    if (await this.isDuplicateEvent(event)) return { inserted: false, seq: event.seq };
+    if (TERMINAL.has(current.status))
+      throw new Error("Run is terminal; new events are not accepted.");
     const last = await this.db
       .prepare("SELECT MAX(seq) AS seq FROM run_events WHERE run_id = ?")
       .bind(event.runId)
       .first<{ seq: number | null }>();
-    if (last?.seq != null ? event.seq !== last.seq + 1 : event.seq !== 0 && event.seq !== 1)
+    if (last?.seq != null ? event.seq !== last.seq + 1 : event.seq !== 0 && event.seq !== 1) {
+      if (await this.isDuplicateEvent(event)) return { inserted: false, seq: event.seq };
       throw new Error("Run event sequence must be contiguous.");
-    return { inserted: true, seq: event.seq, event };
+    }
+    return { inserted: true, seq: event.seq, event, current };
   }
 
   private eventInsertStatement(
     event: AgentEvent,
-    expectedStatus?: RunStatus,
+    expectedStatus: RunStatus,
   ): D1PreparedStatementLike {
-    if (expectedStatus === undefined)
-      return this.db
-        .prepare(
-          `INSERT INTO run_events (id, run_id, user_id, seq, type, payload_json, provider_raw_json, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
-        )
-        .bind(
-          event.id,
-          event.runId,
-          LOCAL_DESKTOP_USER_ID,
-          event.seq,
-          event.type,
-          JSON.stringify(event.payload),
-          event.timestamp,
-        );
     return this.db
       .prepare(
         `INSERT INTO run_events (id, run_id, user_id, seq, type, payload_json, provider_raw_json, created_at)
         SELECT ?, ?, ?, ?, ?, ?, NULL, ?
-        WHERE EXISTS (SELECT 1 FROM runs WHERE id = ? AND user_id = ? AND status = ?)`,
+        WHERE EXISTS (SELECT 1 FROM runs WHERE id = ? AND user_id = ? AND status = ?)
+        AND ((? IN (0, 1) AND NOT EXISTS (SELECT 1 FROM run_events WHERE run_id = ?))
+          OR ? = (SELECT MAX(seq) + 1 FROM run_events WHERE run_id = ?))`,
       )
       .bind(
         event.id,
@@ -307,13 +286,61 @@ export class DesktopRunRepository {
         event.runId,
         LOCAL_DESKTOP_USER_ID,
         expectedStatus,
+        event.seq,
+        event.runId,
+        event.seq,
+        event.runId,
       );
+  }
+
+  private async writeExactlyOne(statements: D1PreparedStatementLike[]): Promise<void> {
+    const db = this.db as D1DatabaseLike & Partial<DesktopSqliteDatabase>;
+    if (!db.batchChecked) throw new Error("Checked atomic run writes are unavailable.");
+    const results = await db.batchChecked(
+      statements,
+      statements.map(() => 1),
+    );
+    if (
+      results.length !== statements.length ||
+      results.some((result) => !result.success || result.meta?.changes !== 1)
+    )
+      throw new Error("Run write did not persist exactly one row per statement.");
+  }
+
+  private eventStatus(event: AgentEvent): RunStatus | undefined {
+    switch (event.type) {
+      case "run.started":
+        return "running";
+      case "run.cancelling":
+        return "cancelling";
+      case "run.completed":
+        return "completed";
+      case "run.cancelled":
+        return "cancelled";
+      case "run.failed":
+        return event.payload.interrupted === true ? "interrupted" : "failed";
+      case "approval.required":
+        return "waiting_approval";
+      case "approval.resolved":
+        return "running";
+      default:
+        return undefined;
+    }
   }
 
   private async insertEvent(event: AgentEvent): Promise<{ inserted: boolean; seq: number }> {
     const plan = await this.prepareEventInsert(event);
     if (!plan.inserted) return plan;
-    await this.eventInsertStatement(plan.event).run();
+    const status = this.eventStatus(event);
+    if (status && TERMINAL.has(status))
+      throw new Error("Terminal run events require an atomic status update.");
+    try {
+      await this.writeExactlyOne([this.eventInsertStatement(plan.event, plan.current.status)]);
+    } catch (error) {
+      // Another connection may have committed the same event since the preflight read.
+      if (await this.isDuplicateEvent(event)) return { inserted: false, seq: event.seq };
+      throw error;
+    }
     return { inserted: true, seq: plan.seq };
   }
 
@@ -321,21 +348,24 @@ export class DesktopRunRepository {
     event: AgentEvent,
     updates: StatusUpdate,
   ): Promise<{ inserted: boolean; seq: number }> {
+    const status = this.eventStatus(event);
+    if (
+      (status !== undefined && status !== updates.status) ||
+      (TERMINAL.has(updates.status) && status !== updates.status)
+    )
+      throw new Error("Run event and status update do not match.");
     const plan = await this.prepareEventInsert(event);
     if (!plan.inserted) return plan;
-    const current = await this.findById(event.runId);
-    if (!current) throw new Error("Run not found.");
-    this.validateStatusUpdate(current, updates);
-    const now = new Date().toISOString();
-    if (!this.db.batch) throw new Error("Atomic run status and event writes are unavailable.");
-    const resultingStatus = TERMINAL.has(current.status) ? current.status : updates.status;
-    const statements = TERMINAL.has(current.status)
-      ? [this.eventInsertStatement(plan.event, resultingStatus)]
-      : [
-          this.statusStatement(event.runId, current, updates, now),
-          this.eventInsertStatement(plan.event, resultingStatus),
-        ];
-    await this.db.batch(statements);
+    this.validateStatusUpdate(plan.current, updates);
+    try {
+      await this.writeExactlyOne([
+        this.statusStatement(event.runId, plan.current, updates, new Date().toISOString()),
+        this.eventInsertStatement(plan.event, updates.status),
+      ]);
+    } catch (error) {
+      if (await this.isDuplicateEvent(event)) return { inserted: false, seq: event.seq };
+      throw error;
+    }
     return { inserted: true, seq: plan.seq };
   }
 
@@ -405,18 +435,20 @@ export class DesktopRunRepository {
         if (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 0))
           throw new Error("Invalid run usage.");
       }
-      await this.db
-        .prepare(
-          `UPDATE runs SET input_tokens = COALESCE(?, input_tokens), output_tokens = COALESCE(?, output_tokens)
-          WHERE id = ? AND user_id = ? AND status IN ('completed', 'failed', 'cancelled', 'interrupted')`,
-        )
-        .bind(
-          updates.inputTokens ?? null,
-          updates.outputTokens ?? null,
-          runId,
-          LOCAL_DESKTOP_USER_ID,
-        )
-        .run();
+      await this.writeExactlyOne([
+        this.db
+          .prepare(
+            `UPDATE runs SET input_tokens = COALESCE(?, input_tokens), output_tokens = COALESCE(?, output_tokens)
+            WHERE id = ? AND user_id = ? AND status = ?`,
+          )
+          .bind(
+            updates.inputTokens ?? null,
+            updates.outputTokens ?? null,
+            runId,
+            LOCAL_DESKTOP_USER_ID,
+            current.status,
+          ),
+      ]);
     });
   }
 

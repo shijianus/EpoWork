@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import type { AgentEvent } from "@ai-workspace/contracts";
-import type { AgentRunResult, ApprovalDecision } from "@ai-workspace/agent-core";
+import type { AgentRunResult, ApprovalBinding, ApprovalDecision } from "@ai-workspace/agent-core";
 import type { WorkerInboundMessage, WorkerOutboundMessage } from "./process-host.js";
 
 export interface WorkerRpcCrash {
@@ -43,7 +43,9 @@ export class WorkerRpcClient {
       if (message.ok) pending.resolve(message.result);
       else {
         const error = new Error(message.error);
-        if (message.cancelled === true) error.name = "AbortError";
+        if (message.interrupted === true) error.name = "InterruptedError";
+        else if (message.timedOut === true) error.name = "TimeoutError";
+        else if (message.cancelled === true) error.name = "AbortError";
         pending.reject(error);
       }
     } else if (message.type === "event") this.options.onEvent?.(message.event);
@@ -115,11 +117,16 @@ export class WorkerRpcClient {
   startRun(message: Extract<WorkerInboundMessage, { type: "start" }>): void {
     if (this.runs.has(message.runId) || this.pending.has(message.runId))
       throw new Error("Duplicate run ID");
-    this.send(message);
     this.runs.add(message.runId);
+    try {
+      this.send(message);
+    } catch (error) {
+      this.runs.delete(message.runId);
+      throw error;
+    }
   }
-  approve(approvalId: string, decision: ApprovalDecision): void {
-    this.send({ type: "approve", approvalId, decision });
+  approve(approvalId: string, decision: ApprovalDecision, binding?: ApprovalBinding): void {
+    this.send({ type: "approve", approvalId, decision, binding });
   }
   cancel(runId: string): void {
     this.send({ type: "cancel", runId });

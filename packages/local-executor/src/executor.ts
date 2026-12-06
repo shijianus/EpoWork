@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import {
   AgentToolSchemas,
   CreateProjectInputSchema,
@@ -12,6 +14,7 @@ import {
   type AgentToolExecutor,
   type FileReadSnapshot,
   type FileWriteOptions,
+  type FileWriteResult,
 } from "@ai-workspace/agent-core";
 import {
   assertNoLinkedAncestors,
@@ -34,14 +37,48 @@ function revision(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
+export class FileWriteCleanupError extends AggregateError {
+  readonly code = "FILE_WRITE_CLEANUP_FAILED";
+  constructor(
+    readonly temporaryPath: string,
+    cleanupErrors: unknown[],
+    operationError?: unknown,
+    readonly lockPath?: string,
+  ) {
+    const errors =
+      operationError === undefined ? cleanupErrors : [operationError, ...cleanupErrors];
+    super(
+      errors,
+      `FILE_WRITE_CLEANUP_FAILED: Save cleanup is unconfirmed: ${[temporaryPath, lockPath].filter(Boolean).join(", ")}; ${cleanupErrors
+        .map((error) => (error instanceof Error ? error.message : String(error)))
+        .join("; ")}`,
+      { cause: operationError },
+    );
+    this.name = "FileWriteCleanupError";
+  }
+}
+
 export class LocalProjectExecutor implements AgentToolExecutor {
   readonly rootPath: string;
   private readonly processes = new ProcessSupervisor();
+  // Cleanup uncertainty survives later cleanup attempts; cancellation must not hide it.
+  private readonly fileCleanupFailures: FileWriteCleanupError[] = [];
   constructor(projectRoot: string) {
     this.rootPath = validateProjectRoot(projectRoot);
   }
   async cleanup(): Promise<void> {
-    await this.processes.cleanup();
+    const errors: unknown[] = [...this.fileCleanupFailures];
+    try {
+      await this.processes.cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) {
+      const error = new AggregateError(errors, "Executor cleanup failed", { cause: errors[0] });
+      if (this.fileCleanupFailures.length) error.name = "FileWriteCleanupError";
+      throw error;
+    }
   }
 
   async listFiles(dir = ".", signal?: AbortSignal): Promise<string[]> {
@@ -113,18 +150,19 @@ export class LocalProjectExecutor implements AgentToolExecutor {
     relPath: string,
     content: string,
     options: FileWriteOptions = {},
-  ): Promise<{ created: boolean; bytes: number; revision: string }> {
+  ): Promise<FileWriteResult> {
     const args = parseAgentToolInput("write_file", {
       path: relPath,
       content,
       expectedRevision: options.expectedRevision,
     });
-    options.signal?.throwIfAborted();
+    const signal = options.signal;
+    signal?.throwIfAborted();
     let target = resolveInsideProject(this.rootPath, args.path);
     const created = !exists(target);
     if (!created && !fs.lstatSync(target).isFile())
       throw new Error("Cannot overwrite an existing directory or special file");
-    const prior = created ? null : revision(this.readBuffer(args.path, options.signal));
+    const prior = created ? null : revision(this.readBuffer(args.path, signal));
     const expectedRevision = args.expectedRevision;
     if (created) {
       if (expectedRevision !== undefined && expectedRevision !== null && expectedRevision !== "")
@@ -145,33 +183,125 @@ export class LocalProjectExecutor implements AgentToolExecutor {
     }
     target = resolveInsideProject(this.rootPath, args.path);
     const temporary = path.join(path.dirname(target), `.epowork-${randomUUID()}.tmp`);
-    let fd: number | undefined;
+    // Canonicalize existing aliases (including Windows short names) and case before
+    // deriving the shared lock. Missing files use their canonical existing parent.
+    const canonicalTarget = exists(target)
+      ? fs.realpathSync(target)
+      : path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
+    const lockIdentity =
+      process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
+    const lockPath = path.join(
+      path.dirname(target),
+      `.epowork-write-${revision(lockIdentity)}.lock`,
+    );
+    const bytes = Buffer.from(args.content, "utf8");
+    let handle: FileHandle | undefined;
+    let lockFd: number | undefined;
+    let ownsLock = false;
+    let failure: unknown;
+    let result!: FileWriteResult;
+    let ownsTemporary = false;
     try {
-      fd = fs.openSync(temporary, "wx", 0o600);
-      fs.writeFileSync(fd, args.content, "utf8");
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = undefined;
-      options.signal?.throwIfAborted();
+      handle = await fs.promises.open(temporary, "wx", 0o600);
+      ownsTemporary = true;
+      for (let offset = 0; offset < bytes.length;) {
+        signal?.throwIfAborted();
+        const { bytesWritten } = await handle.write(
+          bytes,
+          offset,
+          Math.min(64 * 1024, bytes.length - offset),
+          offset,
+        );
+        if (bytesWritten < 1) throw new Error("File write made no progress");
+        offset += bytesWritten;
+      }
+      signal?.throwIfAborted();
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+      // Let queued IPC cancellation run before the synchronous commit. Only the temporary
+      // file has been touched so far, including when cancellation arrives during an I/O await.
+      await setImmediate();
+      signal?.throwIfAborted();
       resolveInsideProject(this.rootPath, args.path);
-      const current = exists(target) ? revision(this.readBuffer(args.path, options.signal)) : null;
+      try {
+        lockFd = fs.openSync(lockPath, "wx", 0o600);
+        ownsLock = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST")
+          throw new Error(
+            "REVISION_CONFLICT: Another save owns this path, or a previous save left a lock requiring manual recovery",
+            { cause: error },
+          );
+        throw error;
+      }
+      const current = exists(target) ? revision(this.readBuffer(args.path, signal)) : null;
       if (current !== prior) throw new Error("REVISION_CONFLICT: File changed while saving");
-      // No await between final revision check and atomic replacement: project RPC writes cannot interleave.
-      // Filesystems do not offer a portable CAS against arbitrary external editors.
+      signal?.throwIfAborted();
+      // The exclusive lock coordinates normal application writers across processes.
+      // Do not reap a crashed writer's lock by PID: recovery must explicitly inspect it.
+      // No await under the lock. Content revisions/sidecars are not a portable filesystem
+      // CAS against a malicious same-account process that can bypass the protocol.
       if (created) {
-        // link is exclusive: never overwrite a file/directory that appeared after the check.
-        fs.linkSync(temporary, target);
-        fs.unlinkSync(temporary);
-      } else fs.renameSync(temporary, target);
-      return {
-        created,
-        bytes: Buffer.byteLength(args.content, "utf8"),
-        revision: revision(args.content),
-      };
-    } finally {
-      if (fd !== undefined) fs.closeSync(fd);
-      if (exists(temporary)) fs.unlinkSync(temporary);
+        try {
+          // Exclusive even if another process creates the destination after the last check.
+          fs.linkSync(temporary, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST")
+            throw new Error("REVISION_CONFLICT: File appeared while creating", { cause: error });
+          throw error;
+        }
+      } else {
+        fs.renameSync(temporary, target);
+        ownsTemporary = false;
+      }
+      result = { created, bytes: bytes.length, revision: revision(bytes) };
+    } catch (error) {
+      failure = error;
     }
+    const cleanupErrors: unknown[] = [];
+    if (handle) {
+      try {
+        await handle.close();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (ownsTemporary) {
+      try {
+        fs.unlinkSync(temporary);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (lockFd !== undefined) {
+      try {
+        fs.closeSync(lockFd);
+        lockFd = undefined;
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (ownsLock && lockFd === undefined) {
+      try {
+        fs.unlinkSync(lockPath);
+        ownsLock = false;
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length) {
+      const error = new FileWriteCleanupError(
+        temporary,
+        cleanupErrors,
+        failure,
+        ownsLock ? lockPath : undefined,
+      );
+      this.fileCleanupFailures.push(error);
+      throw error;
+    }
+    if (failure !== undefined) throw failure;
+    return result;
   }
   async deleteFile(relPath: string, signal?: AbortSignal): Promise<{ deleted: boolean }> {
     signal?.throwIfAborted();

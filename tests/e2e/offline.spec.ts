@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, expect, installedArtifact, type DesktopSession } from "./fixtures/desktop";
 import { OfflineProvider } from "./fixtures/provider";
 
@@ -332,6 +333,53 @@ test("G7: cancel while approval is pending persists cancelled and prevents late 
       desktop.page.evaluate((id) => window.epocanvas.work.approve(id, "approve_once"), id),
     ).rejects.toThrow();
     expect(fs.existsSync(path.join(desktop.projectDir, "cancelled.txt"))).toBe(false);
+    expect(await desktop.page.evaluate((id) => window.epocanvas.work.cancel(id), runId)).toEqual({ ok: true });
+    const cancelled = await runDetail(desktop, runId);
+    await desktop.page.evaluate(() => {
+      const events: unknown[] = [];
+      (window as unknown as { lateEvents: unknown[] }).lateEvents = events;
+      window.epocanvas.work.onWorkEvent((event) => events.push(event));
+    });
+    await desktop.app.evaluate(async (_electron, detail) => {
+      const child = (
+        process as unknown as {
+          _getActiveHandles(): Array<{
+            spawnargs?: string[];
+            emit(type: string, message: unknown): boolean;
+          }>;
+        }
+      )
+        ._getActiveHandles()
+        .find((handle) => handle.spawnargs?.some((arg) => arg.includes("executor-host.cjs")));
+      if (!child) throw new Error("Missing actual executor process");
+      for (const [index, type] of [
+        "run.started",
+        "tool.completed",
+        "run.completed",
+        "run.failed",
+      ].entries())
+        child.emit("message", {
+          type: "event",
+          event: {
+            id: `r1-late-${index}`,
+            runId: detail.run.id,
+            seq: Math.max(...detail.events.map((event) => event.seq)) + index + 1,
+            type,
+            timestamp: new Date().toISOString(),
+            payload: {},
+          },
+        });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }, cancelled);
+    expect(await runDetail(desktop, runId)).toEqual(cancelled);
+    expect(
+      await desktop.page.evaluate(
+        () => (window as unknown as { lateEvents: unknown[] }).lateEvents,
+      ),
+    ).toEqual([]);
+    expect(await desktop.page.evaluate((id) => window.epocanvas.work.cancel(id), runId)).toEqual({
+      ok: true,
+    });
     await desktop.restart(provider.url);
     expect((await runDetail(desktop, runId)).run.status).toBe("cancelled");
     expect(provider.requests).toHaveLength(1);
@@ -421,6 +469,81 @@ test("G7/G9: a matching nonterminal done message cannot release an active Work r
     });
     expectOrdered(detail);
   } finally {
+    await provider.close();
+  }
+});
+
+test("R1: rolled-back executor events never reach Renderer and restart preserves interrupted history", async ({
+  desktop,
+}) => {
+  const provider = new OfflineProvider();
+  let database: DatabaseSync | undefined;
+  try {
+    await initialize(desktop, provider);
+    const marker = provider.plan([
+      { tool: "write_file", input: { path: "persist-guard.txt", content: "never approved" } },
+    ]);
+    const runId = await startUiRun(desktop, `${marker} persistence failure barrier`);
+    await approval(desktop, runId, "write_file");
+    const before = await runDetail(desktop, runId);
+    const nextSeq = Math.max(...before.events.map((event) => event.seq)) + 1;
+    await desktop.page.evaluate(() => {
+      const events: Array<{ id: string }> = [];
+      (window as unknown as { persistenceEvents: typeof events }).persistenceEvents = events;
+      window.epocanvas.work.onWorkEvent((event) => events.push(event));
+    });
+    database = new DatabaseSync(path.join(desktop.userData, "epocanvas.sqlite"));
+    database.exec(`CREATE TRIGGER r1_reject_event BEFORE INSERT ON run_events
+      WHEN NEW.type = 'tool.completed' BEGIN SELECT RAISE(ABORT, 'R1 injected persistence failure'); END;`);
+    const injectedId = "r1-unpersisted-tool-completed";
+    await desktop.app.evaluate(
+      (_electron, input) => {
+        const child = (
+          process as unknown as {
+            _getActiveHandles(): Array<{
+              spawnargs?: string[];
+              emit(type: string, message: unknown): boolean;
+            }>;
+          }
+        )
+          ._getActiveHandles()
+          .find((handle) => handle.spawnargs?.some((arg) => arg.includes("executor-host.cjs")));
+        if (!child) throw new Error("Missing actual executor process");
+        child.emit("message", {
+          type: "event",
+          event: {
+            id: input.id,
+            runId: input.runId,
+            seq: input.seq,
+            type: "tool.completed",
+            timestamp: new Date().toISOString(),
+            payload: { toolName: "write_file", result: "must not display" },
+          },
+        });
+      },
+      { id: injectedId, runId, seq: nextSeq },
+    );
+    await expect.poll(async () => (await runDetail(desktop, runId)).run.status).toBe("interrupted");
+    database.exec("DROP TRIGGER r1_reject_event");
+    const terminal = await runDetail(desktop, runId);
+    expect(terminal.events.some((event) => event.id === injectedId)).toBe(false);
+    expect(
+      await desktop.page.evaluate(
+        (id) =>
+          (
+            window as unknown as {
+              persistenceEvents: Array<{ id: string }>;
+            }
+          ).persistenceEvents.some((event) => event.id === id),
+        injectedId,
+      ),
+    ).toBe(false);
+    expect(fs.existsSync(path.join(desktop.projectDir, "persist-guard.txt"))).toBe(false);
+    expectOrdered(terminal);
+    await desktop.restart(provider.url);
+    expect(await runDetail(desktop, runId)).toEqual(terminal);
+  } finally {
+    database?.close();
     await provider.close();
   }
 });

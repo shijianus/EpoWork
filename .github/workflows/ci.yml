@@ -45,7 +45,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check Windows desktop provenance guards
         run: node --test scripts/desktop-acceptance.test.mjs
-      - run: pnpm test
+      - name: Build production and test helpers and run native Windows Job smoke (zero retries)
+        run: pnpm test:windows-job:smoke
+      - name: Run Windows unit and integration tests (one worker, zero retries)
+        run: pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --retry=0
       - name: Record exact clean source before serial packaging
         shell: pwsh
         run: node scripts/desktop-acceptance.mjs source --expect-source-sha "$env:GITHUB_SHA" --require-clean --output test-results/provenance/source-manifest.json

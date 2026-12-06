@@ -1,4 +1,5 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, watch, writeFileSync } from "node:fs";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +21,9 @@ const detached = args.includes("--detached");
 const runBreakaway = args.includes("--breakaway-probe");
 const probe = value("--probe");
 const helper = value("--helper");
+const sentinel = value("--sentinel");
+const releaseFile = value("--release-file");
+if (sentinel) writeFileSync(sentinel, "executed");
 
 function log(event) {
   appendFileSync(
@@ -35,31 +39,115 @@ if (typeof process.send === "function")
 
 async function runBreakawayProbe() {
   if (!runBreakaway) return;
-  const result = await new Promise((resolve) => {
-    const child = spawn(probe, ["--breakaway", "--", process.execPath, "-e", "process.exit(0)"], {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  const cleanupRelease = path.join(path.dirname(journal), "release-breakaway-cleanup");
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(
+      probe,
+      ["--breakaway-held", "--", process.execPath, "-e", "process.exit(0)", "--", marker],
+      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
+    );
     let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+    let pending = "";
+    let created = false;
+    const checkRelease = () => {
+      if (created && existsSync(cleanupRelease) && !child.stdin.writableEnded) child.stdin.end("x");
+    };
+    const watcher = watch(path.dirname(cleanupRelease), checkRelease);
+    const timer = setTimeout(() => {
+      watcher.close();
+      child.stdin.end();
+      reject(new Error("Breakaway ownership probe did not finish within its safety bound"));
+    }, 25000);
+    const finish = () => {
+      clearTimeout(timer);
+      watcher.close();
+    };
+    watcher.once("error", (error) => {
+      finish();
+      child.stdin.end();
+      reject(error);
+    });
+    child.stdin.on("error", () => undefined);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+      pending += chunk;
+      let newline;
+      while ((newline = pending.indexOf("\n")) !== -1) {
+        const line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        try {
+          const event = JSON.parse(line);
+          if (event.event === "breakaway-created") {
+            if (
+              created ||
+              !Number.isInteger(event.pid) ||
+              event.pid <= 0 ||
+              event.targetResumed !== false
+            )
+              throw new Error("Invalid suspended breakaway target identity");
+            created = true;
+            log({ type: "breakaway-created", childPid: event.pid, probePid: child.pid, event });
+            checkRelease();
+          }
+        } catch (error) {
+          finish();
+          child.stdin.end();
+          reject(error);
+        }
+      }
+    });
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-    child.once("error", (error) => resolve({ error: error.message, stdout, stderr }));
-    child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+    child.once("error", (error) => {
+      finish();
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      finish();
+      resolve({ code, signal, stdout, stderr });
+    });
   });
-  log({ type: "breakaway-probe", result });
+  log({ type: "breakaway-layer-probe", result });
+  if (result.code !== 1 || result.signal)
+    throw new Error(`Breakaway ownership probe failed: ${JSON.stringify(result)}`);
+}
+
+async function hold() {
+  if (!releaseFile) {
+    await new Promise((resolve) => setTimeout(resolve, holdMs));
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const check = () => {
+      if (!existsSync(releaseFile)) return;
+      clearTimeout(timer);
+      watcher.close();
+      resolve();
+    };
+    const watcher = watch(path.dirname(releaseFile), check);
+    const timer = setTimeout(() => {
+      watcher.close();
+      reject(new Error("Fixture release barrier timed out"));
+    }, 30000);
+    watcher.once("error", (error) => {
+      clearTimeout(timer);
+      watcher.close();
+      reject(error);
+    });
+    check();
+  });
 }
 
 async function main() {
   await runBreakawayProbe();
   if (mode === "single") {
-    await new Promise((resolve) => setTimeout(resolve, holdMs));
+    await hold();
     process.exitCode = exitCode;
     return;
   }
   if (mode !== "tree") throw new Error(`Unknown fixture mode ${mode}`);
   if (depth <= 0) {
-    await new Promise((resolve) => setTimeout(resolve, holdMs));
+    await hold();
     process.exitCode = exitCode;
     return;
   }
@@ -83,6 +171,7 @@ async function main() {
   if (detached) childArgs.push("--detached");
   if (probe) childArgs.push("--probe", probe);
   if (helper) childArgs.push("--helper", helper);
+  if (releaseFile) childArgs.push("--release-file", releaseFile);
   const child = spawn(process.execPath, childArgs, {
     cwd: process.cwd(),
     env: process.env,

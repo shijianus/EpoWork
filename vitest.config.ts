@@ -19,6 +19,9 @@ export default defineConfig({
   },
   test: {
     globals: false,
+    maxWorkers: 1,
+    fileParallelism: false,
+    retry: 0,
     environment: "node",
     include: ["packages/**/*.test.ts", "apps/**/*.test.ts", "tests/**/*.test.ts"],
     exclude: [

@@ -7,6 +7,17 @@ const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof NodeS
 
 export const LOCAL_DESKTOP_USER_ID = "usr_local_desktop";
 
+type WriteResult = Awaited<ReturnType<D1PreparedStatementLike["run"]>>;
+
+export interface DesktopSqliteDatabase extends D1DatabaseLike {
+  batch(statements: D1PreparedStatementLike[]): Promise<WriteResult[]>;
+  /** Checks actual affected rows before committing; any mismatch rolls back the whole batch. */
+  batchChecked(
+    statements: D1PreparedStatementLike[],
+    expectedChanges: number[],
+  ): Promise<WriteResult[]>;
+}
+
 /**
  * Wraps Node 22+ built-in `node:sqlite` (`DatabaseSync`) behind `D1DatabaseLike` for zero-native-rebuild Desktop storage.
  */
@@ -14,7 +25,7 @@ export function openDesktopSqlite(
   dbPath: string,
   migrationsDir: string,
 ): {
-  db: D1DatabaseLike;
+  db: DesktopSqliteDatabase;
   raw: NodeSqlite.DatabaseSync;
   close: () => void;
 } {
@@ -113,28 +124,46 @@ export function openDesktopSqlite(
     return statement;
   };
 
+  const executeBatch = (
+    statements: D1PreparedStatementLike[],
+    expectedChanges?: number[],
+  ): WriteResult[] => {
+    if (
+      expectedChanges &&
+      (expectedChanges.length !== statements.length ||
+        expectedChanges.some((changes) => !Number.isSafeInteger(changes) || changes < 0))
+    )
+      throw new Error("Invalid batch change expectations.");
+    const inputs = statements.map((statement) => {
+      const input = statementInputs.get(statement);
+      if (!input) throw new Error("Statement belongs to a different database adapter.");
+      return input;
+    });
+    sqlite.exec("BEGIN IMMEDIATE;");
+    try {
+      const results = inputs.map(({ sql, params }, index) => {
+        const result = sqlite.prepare(sql).run(...(params as never[]));
+        const changes = Number(result.changes);
+        if (expectedChanges && changes !== expectedChanges[index])
+          throw new Error(
+            `SQLite batch statement ${index + 1}: expected ${expectedChanges[index]} changes, got ${changes}.`,
+          );
+        return { success: true, meta: { changes } };
+      });
+      sqlite.exec("COMMIT;");
+      return results;
+    } catch (error) {
+      if (sqlite.isTransaction) sqlite.exec("ROLLBACK;");
+      throw error;
+    }
+  };
+
   return {
     db: {
       prepare: (q: string) => makeStmt(q),
-      batch: async (statements) => {
-        const inputs = statements.map((statement) => {
-          const input = statementInputs.get(statement);
-          if (!input) throw new Error("Statement belongs to a different database adapter.");
-          return input;
-        });
-        sqlite.exec("BEGIN IMMEDIATE;");
-        try {
-          const results = inputs.map(({ sql, params }) => {
-            const result = sqlite.prepare(sql).run(...(params as never[]));
-            return { success: true, meta: { changes: Number(result.changes) } };
-          });
-          sqlite.exec("COMMIT;");
-          return results;
-        } catch (error) {
-          sqlite.exec("ROLLBACK;");
-          throw error;
-        }
-      },
+      batch: async (statements) => executeBatch(statements),
+      batchChecked: async (statements, expectedChanges) =>
+        executeBatch(statements, expectedChanges),
     },
     raw: sqlite,
     close: () => sqlite.close(),

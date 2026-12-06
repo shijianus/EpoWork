@@ -34,7 +34,7 @@ function main() {
   }
   if (process.platform !== "win32") {
     console.log(
-      `Windows Job native helper: explicitly skipped on ${process.platform}; WinAPI tests require Windows.`,
+      `Windows Job native helper: NOT_RUN / SKIPPED on ${process.platform}; WinAPI tests require Windows.`,
     );
     return;
   }
@@ -115,14 +115,7 @@ function main() {
     compile("epowork-job", "windows-job.cpp");
     if (test) {
       compile("epowork-job-test", "windows-job.cpp", ["/DEPO_JOB_TEST"]);
-      const probe = path.join(
-        root,
-        "packages",
-        "local-executor",
-        "native",
-        "windows-job-probe.cpp",
-      );
-      if (fs.existsSync(probe)) compile("epowork-job-probe", "windows-job-probe.cpp");
+      compile("epowork-job-probe", "windows-job-probe.cpp");
     }
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });

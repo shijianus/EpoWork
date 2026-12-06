@@ -47,6 +47,7 @@ function completion(overrides: Record<string, unknown> = {}): WindowsJobEvent {
     exitCode: 17,
     activeProcesses: 0,
     pids: [],
+    emptyObservations: 3,
     ...overrides,
   };
 }
@@ -67,6 +68,7 @@ describe("Windows Job protocol v1", () => {
       ownerPid: identity.ownerPid,
       ancestorPid: identity.ancestorPid,
       pid: 104,
+      activeProcesses: 2,
       pids: [104, 105],
     });
     accept(protocol, completion());
@@ -143,6 +145,44 @@ describe("Windows Job protocol v1", () => {
     );
   });
 
+  it("rejects inconsistent, duplicate, or wrong-root inspection accounting", () => {
+    for (const overrides of [
+      { activeProcesses: 0, pids: [104] },
+      { activeProcesses: 2, pids: [104, 104] },
+      { activeProcesses: 1, pids: [0] },
+      { activeProcesses: 1, pids: [104], pid: 999 },
+      { activeProcesses: undefined, pids: [] },
+    ]) {
+      const protocol = new WindowsJobProtocol(identity);
+      accept(protocol, ready());
+      expect(() =>
+        accept(protocol, {
+          protocolVersion: 1,
+          event: "inspect",
+          ...identity,
+          pid: 104,
+          ...overrides,
+        }),
+      ).toThrow(/inconsistent.*accounting/i);
+    }
+  });
+
+  it("requires repeated empty accounting and never accepts cleanup after Query or Terminate failure", () => {
+    for (const emptyObservations of [undefined, 0, 1, 2, -1, 3.5]) {
+      const protocol = new WindowsJobProtocol(identity);
+      accept(protocol, ready());
+      expect(() => accept(protocol, completion({ emptyObservations }))).toThrow(/cleanup/i);
+    }
+    for (const operation of ["QueryInformationJobObject(accounting)", "TerminateJobObject"]) {
+      const protocol = new WindowsJobProtocol(identity);
+      accept(protocol, ready());
+      accept(protocol, { protocolVersion: 1, event: "error", operation, win32Error: 5 });
+      expect(() => protocol.finish(125, null)).toThrow(/containment failed/i);
+      expect(() => accept(protocol, completion())).toThrow(/terminal/i);
+      expect(() => protocol.finish(0, null)).toThrow(/terminal/i);
+    }
+  });
+
   it("reports an interruption with a stable error type and reason", () => {
     const error = new WindowsJobInterruptedError("ancestor-exit");
     expect(error).toMatchObject({
@@ -154,6 +194,48 @@ describe("Windows Job protocol v1", () => {
 });
 
 describe.skipIf(process.platform !== "win32")("Windows Job fd3 status channel", () => {
+  it("keeps failed cleanup and every repeated stop rejected after helper death at ready", async () => {
+    const directory = fs.mkdtempSync(join(os.tmpdir(), "epowork-failed-stop-"));
+    const sentinel = join(directory, "must-not-start.txt");
+    const controller = new AbortController();
+    const events: WindowsJobEvent[] = [];
+    try {
+      const running = startWindowsJob(
+        process.execPath,
+        ["-e", `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`],
+        directory,
+        { env: process.env, signal: controller.signal, timeoutMs: 10_000 },
+        {
+          helperPath: nativeHelper,
+          onEvent: (event) => {
+            events.push(event);
+            if (event.event === "ready") {
+              // Validated ready is the exact pre-go barrier: the real target
+              // exists in the Job, and no target code has been permitted.
+              process.kill(event.helperPid as number, "SIGKILL");
+              controller.abort();
+            }
+          },
+        },
+      );
+      const error: unknown = await running.done.catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toMatchObject({
+        message: expect.stringMatching(/cleanup|interrupted|acknowledgement/i),
+      });
+      expect((error as Error).name).not.toBe("AbortError");
+      const firstStop = running.stop();
+      const secondStop = running.stop();
+      expect(secondStop).toBe(firstStop);
+      await expect(firstStop).rejects.toThrow(/cleanup|interrupted|acknowledgement/i);
+      await expect(secondStop).rejects.toThrow(/cleanup|interrupted|acknowledgement/i);
+      expect(events.map((event) => event.event)).toEqual(["ready"]);
+      expect(fs.existsSync(sentinel)).toBe(false);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   it("honors cancellation from validated ready before permitting target execution", async () => {
     const directory = fs.mkdtempSync(join(os.tmpdir(), "epowork-before-go-"));
     const sentinel = join(directory, "must-not-start.txt");

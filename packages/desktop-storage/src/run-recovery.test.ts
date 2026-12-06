@@ -52,7 +52,9 @@ describe("desktop run integrity and recovery", () => {
     );
     await runs.updateStatus(run.id, { status: "cancelled" });
     const ended = (await runs.findById(run.id))!.ended_at;
-    await runs.updateStatus(run.id, { status: "completed" });
+    await expect(runs.updateStatus(run.id, { status: "completed" })).rejects.toThrow(
+      "Run is terminal",
+    );
     expect((await runs.findById(run.id))?.status).toBe("cancelled");
     expect((await runs.findById(run.id))?.ended_at).toBe(ended);
   });
@@ -271,6 +273,18 @@ describe("desktop run integrity and recovery", () => {
 
     expect(await restarted.runs.recoverInterruptedRuns()).toEqual([]);
     expect(await restarted.runs.listEvents(run.id)).toHaveLength(1);
+    await expect(restarted.runs.updateStatus(run.id, { status: "running" })).rejects.toThrow(
+      "Run is terminal",
+    );
+    await expect(
+      restarted.runs.transitionWithEvent(
+        run.id,
+        { status: "running" },
+        { type: "run.started", payload: {} },
+      ),
+    ).rejects.toThrow("Run is terminal");
+    expect((await restarted.runs.findById(run.id))?.status).toBe("interrupted");
+    expect(await restarted.runs.listEvents(run.id)).toEqual(recoveredEvents);
   });
 
   it("recovers unfinished runs once without replaying side effects or changing terminal history", async () => {

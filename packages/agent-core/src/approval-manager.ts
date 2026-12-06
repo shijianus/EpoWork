@@ -148,6 +148,9 @@ export class ApprovalManager {
     binding?: ApprovalBinding,
   ): ApprovalRequest | null {
     if (decision !== "approve_once" && decision !== "reject") return null;
+    // An ID identifies a dialog, not the operation the user actually reviewed.
+    // Rejections may remain ID-only, but a grant requires the complete exact binding.
+    if (decision === "approve_once" && !binding) return null;
     const entry = this.pending.get(approvalId);
     if (!entry) return null;
     if (Date.parse(entry.request.expiresAt) <= Date.now()) {

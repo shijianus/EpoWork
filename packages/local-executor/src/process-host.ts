@@ -183,7 +183,12 @@ interface ActiveWork {
 }
 
 /** Trusted main IPC boundary. No renderer/network endpoint is exposed here. */
-export function startWorkerMessageLoop(): { close: () => Promise<void> } {
+export function startWorkerMessageLoop(
+  options: {
+    // Trusted embedding hook; never accepted from worker IPC or the production entry point.
+    beforeProjectStart?: (requestId: string, signal: AbortSignal) => Promise<void>;
+  } = {},
+): { close: () => Promise<void> } {
   const approvals = new ApprovalManager();
   const active = new Map<string, ActiveWork>();
   const usedIds = new Set<string>();
@@ -226,13 +231,15 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
     let cleanupFailed = false;
     let timedOut = false;
     const timeoutMs = message.timeoutMs ?? 90_000;
-    send({ type: "project.started", requestId: message.requestId });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      work.controller.abort(new Error("Project operation timed out"));
-    }, timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      await options.beforeProjectStart?.(message.requestId, signal);
       signal.throwIfAborted();
+      send({ type: "project.started", requestId: message.requestId });
+      timer = setTimeout(() => {
+        timedOut = true;
+        work.controller.abort(new Error("Project operation timed out"));
+      }, timeoutMs);
       if (message.operation === "create") {
         const input = CreateProjectInputSchema.parse(message.input);
         await scaffoldLocalProject(message.projectRoot, input.name, input.template, signal);
@@ -297,7 +304,9 @@ export function startWorkerMessageLoop(): { close: () => Promise<void> } {
           error instanceof Error &&
           error.name === "AbortError",
         interrupted:
-          cleanupFailed || (error instanceof Error && error.name === "WindowsJobInterruptedError"),
+          cleanupFailed ||
+          (error instanceof Error &&
+            ["WindowsJobInterruptedError", "FileWriteCleanupError"].includes(error.name)),
         timedOut: timedOut || (error instanceof Error && error.name === "ProcessTimeoutError"),
       });
     else send({ type: "project.result", requestId: message.requestId, ok: true, result });

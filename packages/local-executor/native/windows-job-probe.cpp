@@ -80,16 +80,18 @@ bool Parent(HANDLE process, DWORD* parent) {
 DWORD Process(int argc, wchar_t** argv) {
   DWORD pid = 0;
   DWORD milliseconds = 0;
+  const bool watch = argc == 5 && wcscmp(argv[3], L"--watch") == 0;
   if ((argc != 3 && argc != 5) || !Unsigned(argv[2], &pid) || !pid ||
-      (argc == 5 && (wcscmp(argv[3], L"--wait") != 0 ||
-                     !Unsigned(argv[4], &milliseconds) || milliseconds > 30000))) {
+      (argc == 5 && ((!watch && wcscmp(argv[3], L"--wait") != 0) ||
+                     !Unsigned(argv[4], &milliseconds) || milliseconds > 30000 ||
+                     (watch && !milliseconds)))) {
     Error("Arguments", ERROR_INVALID_PARAMETER);
     return kFailure;
   }
   Handle process{OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
   if (!process.value) {
     const DWORD error = GetLastError();
-    if (error == ERROR_INVALID_PARAMETER) {
+    if (error == ERROR_INVALID_PARAMETER && !watch) {
       std::printf("{\"event\":\"process\",\"pid\":%lu,\"exists\":false,\"win32Error\":%lu}\n", pid, error);
       return 0;
     }
@@ -103,6 +105,18 @@ DWORD Process(int argc, wchar_t** argv) {
     Error("IsProcessInJob", GetLastError());
     return kFailure;
   }
+  if (watch) {
+    // Hold this exact process HANDLE before the helper dies. PID reuse or a
+    // successful Job acknowledgement cannot substitute for observed OS death.
+    const DWORD initial = WaitForSingleObject(process.value, 0);
+    if (initial != WAIT_TIMEOUT) {
+      Error("WatchRequiresLiveProcess", initial == WAIT_FAILED ? GetLastError() : ERROR_PROCESS_ABORTED);
+      return kFailure;
+    }
+    std::printf("{\"event\":\"watching\",\"pid\":%lu,\"ppid\":%lu,\"inJob\":%s,\"alive\":true,\"heldHandle\":true}\n",
+                pid, parent, inJob ? "true" : "false");
+    if (std::fflush(stdout) != 0) return kFailure;
+  }
   const DWORD wait = WaitForSingleObject(process.value, milliseconds);
   if (wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT) {
     Error("WaitForSingleObject", GetLastError());
@@ -113,6 +127,11 @@ DWORD Process(int argc, wchar_t** argv) {
     Error("GetExitCodeProcess", GetLastError());
     return kFailure;
   }
+  if (watch) {
+    std::printf("{\"event\":\"observed-exit\",\"pid\":%lu,\"alive\":%s,\"heldHandle\":true,\"exitCode\":%lu}\n",
+                pid, wait == WAIT_TIMEOUT ? "true" : "false", exitCode);
+    return wait == WAIT_OBJECT_0 ? 0 : kFailure;
+  }
   std::printf("{\"event\":\"process\",\"pid\":%lu,\"exists\":true,\"ppid\":%lu,\"inJob\":%s,\"alive\":%s,\"exitCode\":",
               pid, parent, inJob ? "true" : "false", wait == WAIT_TIMEOUT ? "true" : "false");
   if (wait == WAIT_TIMEOUT) std::printf("null");
@@ -120,7 +139,20 @@ DWORD Process(int argc, wchar_t** argv) {
   std::printf("}\n");
   return 0;
 }
+struct ReleaseInput {
+  HANDLE pipe = nullptr;
+  char byte = 0;
+  DWORD count = 0;
+  DWORD error = ERROR_SUCCESS;
+};
+DWORD WINAPI ReadRelease(void* argument) {
+  auto* input = static_cast<ReleaseInput*>(argument);
+  if (!ReadFile(input->pipe, &input->byte, 1, &input->count, nullptr))
+    input->error = GetLastError();
+  return 0;
+}
 DWORD Breakaway(int argc, wchar_t** argv) {
+  const bool held = wcscmp(argv[1], L"--breakaway-held") == 0;
   if (argc < 4 || wcscmp(argv[2], L"--") != 0 || !IsAbsolute(argv[3]) ||
       std::wstring(argv[3]).find(L'"') != std::wstring::npos) {
     Error("Arguments", ERROR_INVALID_PARAMETER);
@@ -130,6 +162,29 @@ DWORD Breakaway(int argc, wchar_t** argv) {
   if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob)) {
     Error("IsProcessInJob", GetLastError());
     return kFailure;
+  }
+  // A Node spawn can insert its own silent-breakaway Job beneath the helper's
+  // Job. Report the caller's immediate Job rather than treating inJob:true as
+  // proof that CREATE_BREAKAWAY_FROM_JOB must fail at this particular layer.
+  if (inJob) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+    if (!QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation,
+                                   &limits, sizeof(limits), nullptr) ||
+        !QueryInformationJobObject(nullptr, JobObjectBasicAccountingInformation,
+                                   &accounting, sizeof(accounting), nullptr)) {
+      Error("QueryImmediateJob", GetLastError());
+      return kFailure;
+    }
+    std::fprintf(stderr,
+                 "{\"event\":\"immediate-job\",\"pid\":%lu,\"limitFlags\":%lu,"
+                 "\"activeProcesses\":%lu,\"totalProcesses\":%lu,"
+                 "\"breakawayOk\":%s,\"silentBreakawayOk\":%s}\n",
+                 GetCurrentProcessId(), limits.BasicLimitInformation.LimitFlags,
+                 accounting.ActiveProcesses, accounting.TotalProcesses,
+                 limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK ? "true" : "false",
+                 limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK ? "true" : "false");
+    if (std::fflush(stderr) != 0) return kFailure;
   }
   std::wstring commandLine = Quote(argv[3]);
   for (int i = 4; i < argc; ++i) commandLine += L' ' + Quote(argv[i]);
@@ -147,6 +202,36 @@ DWORD Breakaway(int argc, wchar_t** argv) {
   }
   Handle target{process.hProcess};
   Handle thread{process.hThread};
+  bool released = !held;
+  if (held) {
+    // Retain this exact suspended process HANDLE while the owning helper
+    // independently queries its Job PID list. Target code is never resumed.
+    std::printf("{\"event\":\"breakaway-created\",\"pid\":%lu,\"inJob\":%s,\"targetResumed\":false,\"heldHandle\":true}\n",
+                process.dwProcessId, inJob ? "true" : "false");
+    const bool flushed = std::fflush(stdout) == 0;
+    ReleaseInput input{GetStdHandle(STD_INPUT_HANDLE)};
+    Handle reader{flushed ? CreateThread(nullptr, 0, ReadRelease, &input, 0, nullptr) : nullptr};
+    if (!reader.value) Error("StartBreakawayReleaseReader", flushed ? GetLastError() : ERROR_WRITE_FAULT);
+    else {
+      const DWORD readWait = WaitForSingleObject(reader.value, 10000);
+      if (readWait == WAIT_OBJECT_0)
+        released = input.error == ERROR_SUCCESS && input.count == 1 && input.byte == 'x';
+      else {
+        const DWORD error = readWait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+        CancelSynchronousIo(reader.value);
+        if (WaitForSingleObject(reader.value, 1000) != WAIT_OBJECT_0) {
+          TerminateProcess(target.value, kFailure);
+          WaitForSingleObject(target.value, 10000);
+          Error("JoinBreakawayReleaseReader", error);
+          std::fflush(stdout);
+          ExitProcess(kFailure);
+        }
+        Error("WaitForBreakawayRelease", error);
+      }
+      if (!released && readWait == WAIT_OBJECT_0)
+        Error("ReadBreakawayRelease", input.error ? input.error : ERROR_INVALID_DATA);
+    }
+  }
   const BOOL terminated = TerminateProcess(target.value, kFailure);
   const DWORD terminationError = terminated ? 0 : GetLastError();
   const DWORD waited = WaitForSingleObject(target.value, 10000);
@@ -155,7 +240,7 @@ DWORD Breakaway(int argc, wchar_t** argv) {
   std::printf("{\"event\":\"breakaway\",\"inJob\":%s,\"denied\":false,\"win32Error\":0,\"pid\":%lu,\"targetResumed\":false,\"terminated\":%s}\n",
               inJob ? "true" : "false", process.dwProcessId,
               terminated && waited == WAIT_OBJECT_0 ? "true" : "false");
-  return 1;
+  return terminated && waited == WAIT_OBJECT_0 && released ? 1 : kFailure;
 }
 DWORD LaunchInJob(int argc, wchar_t** argv) {
   if (argc < 4 || wcscmp(argv[2], L"--") != 0 || !IsAbsolute(argv[3]) ||
@@ -244,6 +329,7 @@ DWORD LaunchInJob(int argc, wchar_t** argv) {
     Error("ResumeThread", error);
     return kFailure;
   }
+  CloseHandle(thread.value);
   thread.value = nullptr;
   const DWORD wait = WaitForSingleObject(target.value, 30000);
   DWORD exitCode = kFailure;
@@ -255,23 +341,37 @@ DWORD LaunchInJob(int argc, wchar_t** argv) {
     Error("WaitForExternalJobOwner", error);
     exitCode = kFailure;
   }
-  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+  if (!TerminateJobObject(job.value, kFailure)) {
+    Error("TerminateExternalJob", GetLastError());
+    return kFailure;
+  }
+  DWORD emptyObservations = 0;
   const ULONGLONG deadline = GetTickCount64() + 10000;
   do {
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION before{}, after{};
+    struct { DWORD assigned; DWORD count; ULONG_PTR pids[64]; } members{};
     if (!QueryInformationJobObject(job.value, JobObjectBasicAccountingInformation,
-                                   &accounting, sizeof(accounting), nullptr)) {
+                                   &before, sizeof(before), nullptr) ||
+        !QueryInformationJobObject(job.value, JobObjectBasicProcessIdList,
+                                   &members, sizeof(members), nullptr) ||
+        !QueryInformationJobObject(job.value, JobObjectBasicAccountingInformation,
+                                   &after, sizeof(after), nullptr)) {
       Error("QueryExternalJobAccounting", GetLastError());
       return kFailure;
     }
-    if (accounting.ActiveProcesses == 0) break;
-    TerminateJobObject(job.value, kFailure);
+    if (before.ActiveProcesses == 0 && after.ActiveProcesses == 0 &&
+        before.TotalProcesses == after.TotalProcesses &&
+        before.TotalTerminatedProcesses == after.TotalTerminatedProcesses &&
+        members.assigned == 0 && members.count == 0) {
+      if (++emptyObservations == 3) break;
+    } else emptyObservations = 0;
     Sleep(10);
   } while (GetTickCount64() < deadline);
-  if (accounting.ActiveProcesses != 0) {
-    Error("WaitForExternalJobEmpty", ERROR_TIMEOUT);
+  if (emptyObservations != 3) {
+    Error("WaitForExternalJobEmptyStable", ERROR_TIMEOUT);
     return kFailure;
   }
-  std::printf("{\"event\":\"external-job-owner\",\"pid\":%lu,\"exitCode\":%lu,\"activeProcesses\":0}\n",
+  std::printf("{\"event\":\"external-job-owner\",\"pid\":%lu,\"exitCode\":%lu,\"activeProcesses\":0,\"pids\":[],\"emptyObservations\":3}\n",
               process.dwProcessId, exitCode);
   return completed ? exitCode : kFailure;
 }
@@ -281,7 +381,8 @@ int wmain(int argc, wchar_t** argv) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   DWORD exitCode = kFailure;
   if (argc >= 2 && wcscmp(argv[1], L"--process") == 0) exitCode = Process(argc, argv);
-  else if (argc >= 2 && wcscmp(argv[1], L"--breakaway") == 0) exitCode = Breakaway(argc, argv);
+  else if (argc >= 2 && (wcscmp(argv[1], L"--breakaway") == 0 ||
+                        wcscmp(argv[1], L"--breakaway-held") == 0)) exitCode = Breakaway(argc, argv);
   else if (argc >= 2 && wcscmp(argv[1], L"--launch-in-job") == 0)
     exitCode = LaunchInJob(argc, argv);
   else Error("Arguments", ERROR_INVALID_PARAMETER);

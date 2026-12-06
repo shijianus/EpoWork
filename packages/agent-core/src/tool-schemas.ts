@@ -12,7 +12,9 @@ export function isProtectedProjectPath(value: string): boolean {
       (part) =>
         /^(?:\.git|\.env(?:\..*)?|\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.yarnrc(?:\.yml)?|\.netrc|\.pypirc|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/i.test(
           part,
-        ) || /\.(?:pem|key|p12|pfx|keystore|jks)$/i.test(part),
+        ) ||
+        /^\.epowork-(?:write-[a-f0-9]{64}\.lock|[a-f0-9-]+\.tmp)$/i.test(part) ||
+        /\.(?:pem|key|p12|pfx|keystore|jks)$/i.test(part),
     );
 }
 
@@ -64,11 +66,17 @@ const content = z
     (value) => new TextEncoder().encode(value).length <= MAX_FILE_BYTES,
     "File exceeds byte limit",
   );
-export const FileRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const ExpectedFileRevisionSchema = z
+export const FileRevisionSchema = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .describe("Exact SHA-256 content revision returned by read_file; never invent a revision.");
+export const ExpectedFileRevisionSchema = z
   .union([FileRevisionSchema, z.literal("")])
   .nullable()
-  .optional();
+  .optional()
+  .describe(
+    "Required to replace an existing file: its exact read_file revision. Omit, null or empty creates only a nonexistent file; an existing destination always conflicts.",
+  );
 
 export const AgentToolSchemas = {
   list_files: z.object({ dir: directory }).strict(),

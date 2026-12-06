@@ -18,7 +18,7 @@ interface EditorFile {
   path: string;
   content: string;
   saved: string;
-  revision?: string;
+  revision: string;
 }
 interface BuildState {
   id: string;
@@ -57,6 +57,7 @@ export function ProjectsView({
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [dialog, setDialog] = useState<"create" | "open" | null>(null);
   const [name, setName] = useState("");
   const [rootPath, setRootPath] = useState("");
@@ -68,7 +69,7 @@ export function ProjectsView({
   const [conflict, setConflict] = useState<{
     path: string;
     disk: string;
-    revision?: string;
+    revision: string;
   } | null>(null);
   const [buildCommand, setBuildCommand] = useState("npm run build");
   const [buildConfirm, setBuildConfirm] = useState(false);
@@ -219,31 +220,28 @@ export function ProjectsView({
   };
   const saveFile = useCallback(async () => {
     const current = tabs.find((tab) => tab.path === selected);
-    if (!activeId || !current || current.content === current.saved || busy) return;
+    if (!activeId || !current || current.content === current.saved || busy || saving.current)
+      return;
     const id = activeId;
+    // React state does not synchronously disable a second Ctrl/Cmd+S in the same turn.
+    saving.current = true;
     setBusy(true);
     setError(null);
     setStatus("");
     try {
-      const disk = await window.epocanvas.projects.readFile(id, current.path);
-      if (
-        disk.content !== current.saved ||
-        (current.revision && disk.revision !== current.revision)
-      ) {
-        setConflict({ path: current.path, disk: disk.content, revision: disk.revision });
-        return;
-      }
-      await window.epocanvas.projects.writeFile(
+      if (!/^[a-f0-9]{64}$/.test(current.revision))
+        throw new Error("The file has no valid read revision. Reload it before saving.");
+      // Always use the editor's original baseline. Re-reading here must never silently
+      // accept an external edit (including another tab/window's successful save).
+      const saved = await window.epocanvas.projects.writeFile(
         id,
         current.path,
         current.content,
-        current.revision ?? disk.revision,
+        current.revision,
       );
-      const saved = await window.epocanvas.projects.readFile(id, current.path);
-      if (saved.content !== current.content) {
-        setConflict({ path: current.path, disk: saved.content, revision: saved.revision });
-        return;
-      }
+      if (activeRef.current !== id) return;
+      if (!/^[a-f0-9]{64}$/.test(saved.revision))
+        throw new Error("The save returned no valid revision. Reload to verify the disk version.");
       setTabs((previous) =>
         previous.map((tab) =>
           tab.path === current.path
@@ -254,15 +252,20 @@ export function ProjectsView({
       setStatus(`Saved ${current.path}`);
       await loadGit(id);
     } catch (reason) {
-      setError(errorText(reason));
-      try {
-        const disk = await window.epocanvas.projects.readFile(id, current.path);
-        if (disk.content !== current.saved)
-          setConflict({ path: current.path, disk: disk.content, revision: disk.revision });
-      } catch {
-        /* The original save error remains visible; the editor buffer is retained. */
+      if (activeRef.current !== id) return;
+      const message = errorText(reason);
+      setError(message);
+      if (/(?:FILE|REVISION)_CONFLICT/.test(message)) {
+        try {
+          const disk = await window.epocanvas.projects.readFile(id, current.path);
+          if (activeRef.current === id)
+            setConflict({ path: current.path, disk: disk.content, revision: disk.revision });
+        } catch {
+          /* The original save error remains visible; the editor buffer is retained. */
+        }
       }
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }, [activeId, busy, tabs, selected, loadGit]);

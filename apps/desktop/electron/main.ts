@@ -6,6 +6,11 @@ import {
   MessageRepository,
   UsageRepository,
 } from "@ai-workspace/chat-core";
+import {
+  isAgentToolName,
+  parseAgentToolInput,
+  type ApprovalBinding,
+} from "@ai-workspace/agent-core";
 import { ProviderIdSchema, type AgentEvent, type ProviderId } from "@ai-workspace/contracts";
 import { ModelPreferencesRepository } from "@ai-workspace/database";
 import {
@@ -217,8 +222,12 @@ app
 
     const activeRuns = new Set<string>();
     const cancellationRequests = new Set<string>();
+    const runSettlements = new Map<
+      string,
+      { promise: Promise<Error | undefined>; resolve: (error?: Error) => void }
+    >();
     const workTextFilters = new Map<string, ReturnType<typeof createStreamingRedactor>>();
-    const approvals = new Map<string, { runId: string; projectId: string; toolCallId?: string }>();
+    const approvals = new Map<string, ApprovalBinding>();
     const pendingProjects = new Map<
       string,
       {
@@ -229,6 +238,8 @@ app
         operation: ProjectOperation;
         build: boolean;
         cancelling: boolean;
+        sent: boolean;
+        settled: Promise<Error | undefined>;
         timedOut: boolean;
         deadline: number;
         watchdogMs: number;
@@ -249,6 +260,14 @@ app
     const clearApprovals = (runId: string) => {
       for (const [id, approval] of approvals) if (approval.runId === runId) approvals.delete(id);
     };
+    const settleRun = (runId: string, error?: Error) => {
+      clearApprovals(runId);
+      cancellationRequests.delete(runId);
+      workTextFilters.delete(runId);
+      activeRuns.delete(runId);
+      runSettlements.get(runId)?.resolve(error);
+      runSettlements.delete(runId);
+    };
     const sendChild = (message: WorkerInboundMessage) => {
       const child = ensureExecutorChild();
       if (!child.connected) throw new Error("Local executor is not connected.");
@@ -258,21 +277,26 @@ app
     };
 
     async function failActiveRuns(message: string) {
-      for (const runId of activeRuns) {
-        clearApprovals(runId);
-        cancellationRequests.delete(runId);
-        workTextFilters.delete(runId);
-        const run = await runRepo.findById(runId);
-        if (run && ["completed", "failed", "cancelled", "interrupted"].includes(run.status))
-          continue;
-        const event = await runRepo.transitionWithEvent(
-          runId,
-          { status: "interrupted", errorMessage: message },
-          { type: "run.failed", payload: { error: message, interrupted: true } },
-        );
-        send("work:event", event);
+      for (const runId of [...activeRuns]) {
+        try {
+          const run = await runRepo.findById(runId);
+          if (!run || !["completed", "failed", "cancelled", "interrupted"].includes(run.status)) {
+            const event = await runRepo.transitionWithEvent(
+              runId,
+              { status: "interrupted", errorMessage: message },
+              { type: "run.failed", payload: { error: message, interrupted: true } },
+            );
+            send("work:event", event);
+          }
+        } catch (error) {
+          logger.error("Interrupted Run could not be persisted", {
+            runId,
+            message: publicError(error),
+          });
+        } finally {
+          settleRun(runId, new Error(message));
+        }
       }
-      activeRuns.clear();
       cancellationRequests.clear();
       for (const [id, pending] of pendingProjects) {
         clearTimeout(pending.timer);
@@ -291,7 +315,7 @@ app
         clearTimeout(pending.timer);
         pending.deadline = Date.now() + pending.watchdogMs;
         pending.timer = setTimeout(
-          () => cancelProjectRequest(msg.requestId, true),
+          () => void cancelProjectRequest(msg.requestId, true).catch(() => undefined),
           pending.watchdogMs,
         );
         pending.onStart?.();
@@ -313,6 +337,17 @@ app
             if (snapshot.success)
               pending.resolve({ content: snapshot.data.content, revision: snapshot.data.revision });
             else pending.reject(new Error("Invalid project file snapshot."));
+          } else if (pending.operation === "write_file") {
+            const written = z
+              .object({
+                created: z.boolean(),
+                bytes: z.number().int().nonnegative(),
+                revision: z.string().regex(/^[a-f0-9]{64}$/),
+              })
+              .strict()
+              .safeParse(msg.result);
+            if (written.success) pending.resolve(written.data);
+            else pending.reject(new Error("Invalid project file write result."));
           } else pending.resolve(safePayload(msg.result));
         } else {
           const error = new Error(safeText(msg.error));
@@ -383,13 +418,24 @@ app
         if (!record.inserted) return;
         if (event.type === "approval.required") {
           const run = await runRepo.findById(event.runId);
-          if (run?.status === "waiting_approval" && typeof event.payload.approvalId === "string")
+          if (run?.status === "waiting_approval" && typeof event.payload.approvalId === "string") {
+            const { projectId, toolCallId, toolName, payload } = original.payload;
+            if (
+              typeof projectId !== "string" ||
+              projectId !== run.project_id ||
+              typeof toolCallId !== "string" ||
+              typeof toolName !== "string" ||
+              !isAgentToolName(toolName)
+            )
+              throw new Error("Invalid approval binding from executor.");
             approvals.set(event.payload.approvalId, {
-              runId: event.runId,
-              projectId: run.project_id ?? "",
-              toolCallId:
-                typeof event.payload.toolCallId === "string" ? event.payload.toolCallId : undefined,
+              runId: original.runId,
+              projectId,
+              toolCallId,
+              toolName,
+              payload: parseAgentToolInput(toolName, payload) as Record<string, unknown>,
             });
+          }
         } else if (
           event.type === "approval.resolved" &&
           typeof event.payload.approvalId === "string"
@@ -415,9 +461,13 @@ app
             outputTokens: msg.result.outputTokens,
           });
         }
-        clearApprovals(msg.result.runId);
-        cancellationRequests.delete(msg.result.runId);
-        activeRuns.delete(msg.result.runId);
+        settleRun(
+          msg.result.runId,
+          run.status === "interrupted" ||
+            (cancellationRequests.has(run.id) && run.status === "failed")
+            ? new Error(run.error_message || "Executor could not confirm cancellation cleanup.")
+            : undefined,
+        );
       } else if (msg.type === "error") {
         if (!activeRuns.has(msg.runId)) return;
         const current = await runRepo.findById(msg.runId);
@@ -425,20 +475,16 @@ app
           !current ||
           ["completed", "failed", "cancelled", "interrupted"].includes(current.status)
         ) {
-          clearApprovals(msg.runId);
-          cancellationRequests.delete(msg.runId);
-          activeRuns.delete(msg.runId);
+          settleRun(msg.runId, new Error(safeText(msg.message)));
           return;
         }
         const event = await runRepo.transitionWithEvent(
           msg.runId,
-          { status: "failed", errorMessage: safeText(msg.message) },
-          { type: "run.failed", payload: { error: safeText(msg.message) } },
+          { status: "interrupted", errorMessage: safeText(msg.message) },
+          { type: "run.failed", payload: { error: safeText(msg.message), interrupted: true } },
         );
         send("work:event", event);
-        clearApprovals(msg.runId);
-        cancellationRequests.delete(msg.runId);
-        activeRuns.delete(msg.runId);
+        settleRun(msg.runId, new Error(safeText(msg.message)));
       }
     }
 
@@ -495,19 +541,36 @@ app
       return child;
     }
 
-    function cancelProjectRequest(requestId: string, timedOut = false) {
+    async function cancelProjectRequest(requestId: string, timedOut = false): Promise<void> {
       const pending = pendingProjects.get(requestId);
-      if (!pending || pending.cancelling) return;
-      pending.cancelling = true;
-      pending.timedOut = timedOut;
-      clearTimeout(pending.timer);
-      const child = executorChild;
-      if (child?.connected)
-        child.send({ type: "cancel", runId: requestId } satisfies WorkerInboundMessage);
-      pending.timer = setTimeout(() => {
-        if (pendingProjects.get(requestId) === pending) child?.kill();
-      }, 10_000);
-      pending.timer.unref();
+      if (!pending) return;
+      if (!pending.cancelling) {
+        pending.cancelling = true;
+        pending.timedOut = timedOut;
+        clearTimeout(pending.timer);
+        if (!pending.sent) {
+          pendingProjects.delete(requestId);
+          pending.reject(new DOMException("Cancelled before execution", "AbortError"));
+        } else {
+          const child = executorChild;
+          if (child?.connected)
+            child.send({ type: "cancel", runId: requestId } satisfies WorkerInboundMessage);
+          else {
+            pendingProjects.delete(requestId);
+            const error = new Error("Executor disconnected; cleanup is unconfirmed.");
+            error.name = "InterruptedError";
+            pending.reject(error);
+          }
+          if (pendingProjects.has(requestId)) {
+            pending.timer = setTimeout(() => {
+              if (pendingProjects.get(requestId) === pending) child?.kill();
+            }, 10_000);
+            pending.timer.unref();
+          }
+        }
+      }
+      const error = await pending.settled;
+      if (error && error.name !== "AbortError") throw error;
     }
 
     function projectRequest(
@@ -535,17 +598,29 @@ app
             queueDeadline = Math.max(queueDeadline, pending.deadline);
         const deadline = queueDeadline + watchdogMs;
         const timer = setTimeout(
-          () => cancelProjectRequest(requestId, true),
+          () => void cancelProjectRequest(requestId, true).catch(() => undefined),
           deadline - Date.now(),
         );
+        let settle!: (error?: Error) => void;
+        const settled = new Promise<Error | undefined>((complete) => {
+          settle = complete;
+        });
         pendingProjects.set(requestId, {
-          resolve,
-          reject,
+          resolve: (value) => {
+            resolve(value);
+            settle();
+          },
+          reject: (error) => {
+            reject(error);
+            settle(error);
+          },
           projectId,
           projectRoot,
           operation,
           build: options.build ?? false,
           cancelling: false,
+          sent: false,
+          settled,
           timedOut: false,
           deadline,
           watchdogMs,
@@ -558,6 +633,7 @@ app
             if (!pending) return;
             if (pending.cancelling || quitting)
               throw new DOMException("Cancelled before execution", "AbortError");
+            pending.sent = true;
             sendChild({
               type: "project",
               requestId,
@@ -576,7 +652,8 @@ app
             const pending = pendingProjects.get(requestId);
             clearTimeout(pending?.timer);
             pendingProjects.delete(requestId);
-            reject(error);
+            if (pending) pending.reject(error instanceof Error ? error : new Error(String(error)));
+            else reject(error);
           }
         };
         if (options.deferStart) setImmediate(start);
@@ -1125,7 +1202,10 @@ app
         .extend({
           relPath: z.string().min(1).max(2000),
           content: z.string().max(2_000_000),
-          expectedRevision: z.string().max(128).optional(),
+          expectedRevision: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .optional(),
         })
         .parse(raw);
       const project = await projectById(projectId);
@@ -1136,8 +1216,11 @@ app
           expectedRevision,
         });
       } catch (error) {
-        if (error instanceof Error && error.message.includes("REVISION_CONFLICT"))
+        if (error instanceof Error && error.message.includes("REVISION_CONFLICT")) {
+          if (error.message.includes("Another save owns this path"))
+            throw new Error("FILE_CONFLICT: Another save owns this file, or a previous save left a lock. Confirm that no save is active, then manually review the project's .epowork-write-*.lock before retrying.");
           throw new Error("FILE_CONFLICT: The file changed on disk. Reload it before saving.");
+        }
         throw error;
       }
     });
@@ -1237,13 +1320,13 @@ app
         });
       return { buildId };
     });
-    handle("projects:cancelBuild", (_event, raw) => {
+    handle("projects:cancelBuild", async (_event, raw) => {
       const { buildId } = z
         .object({ buildId: z.string().min(1).max(200) })
         .strict()
         .parse(raw);
       const pending = pendingProjects.get(buildId);
-      if (pending?.build) cancelProjectRequest(buildId);
+      if (pending?.build) await cancelProjectRequest(buildId);
       return { ok: true };
     });
 
@@ -1309,6 +1392,11 @@ app
         prompt,
       });
       activeRuns.add(run.id);
+      let settle!: (error?: Error) => void;
+      const promise = new Promise<Error | undefined>((resolve) => {
+        settle = resolve;
+      });
+      runSettlements.set(run.id, { promise, resolve: settle });
       try {
         sendChild({
           type: "start",
@@ -1327,8 +1415,7 @@ app
           ...(!app.isPackaged && offlineProvider ? { testProviderBaseURL: offlineProvider } : {}),
         });
       } catch (error) {
-        activeRuns.delete(run.id);
-        cancellationRequests.delete(run.id);
+        settleRun(run.id, error instanceof Error ? error : new Error(String(error)));
         await runRepo.transitionWithEvent(
           run.id,
           { status: "failed", errorMessage: publicError(error) },
@@ -1359,7 +1446,7 @@ app
         type: "approve",
         approvalId,
         decision,
-        ...approval,
+        binding: approval,
       } satisfies WorkerInboundMessage);
       return { ok: true };
     });
@@ -1368,29 +1455,36 @@ app
         .object({ runId: z.string().min(1).max(200) })
         .strict()
         .parse(raw);
-      if (!activeRuns.has(runId) || cancellationRequests.has(runId)) return { ok: true };
-      const run = await runRepo.findById(runId);
-      if (!run || ["completed", "failed", "cancelled", "interrupted"].includes(run.status))
-        return { ok: true };
-      cancellationRequests.add(runId);
-      clearApprovals(runId);
-      if (!executorChild?.connected) {
-        const error =
-          "Executor disconnected while cancellation was requested; cleanup is unconfirmed.";
-        const event = await runRepo.transitionWithEvent(
-          runId,
-          { status: "interrupted", errorMessage: error },
-          { type: "run.failed", payload: { error, interrupted: true } },
-        );
-        send("work:event", event);
-        cancellationRequests.delete(runId);
-        activeRuns.delete(runId);
-        return { ok: true };
+      if (!activeRuns.has(runId)) return { ok: true };
+      const settlement = runSettlements.get(runId);
+      if (!settlement) throw new Error("Active task has no completion tracking.");
+      if (!cancellationRequests.has(runId)) {
+        const run = await runRepo.findById(runId);
+        if (!run) throw new Error("Run not found.");
+        if (!["completed", "failed", "cancelled", "interrupted"].includes(run.status)) {
+          cancellationRequests.add(runId);
+          clearApprovals(runId);
+          if (!executorChild?.connected) {
+            const message =
+              "Executor disconnected while cancellation was requested; cleanup is unconfirmed.";
+            const event = await runRepo.transitionWithEvent(
+              runId,
+              { status: "interrupted", errorMessage: message },
+              { type: "run.failed", payload: { error: message, interrupted: true } },
+            );
+            send("work:event", event);
+            settleRun(runId, new Error(message));
+          } else {
+            const child = executorChild;
+            child.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
+            setTimeout(() => {
+              if (activeRuns.has(runId)) child.kill();
+            }, 15_000).unref();
+          }
+        }
       }
-      executorChild.send({ type: "cancel", runId } satisfies WorkerInboundMessage);
-      setTimeout(() => {
-        if (activeRuns.has(runId)) executorChild?.kill();
-      }, 15_000).unref();
+      const error = await settlement.promise;
+      if (error) throw error;
       return { ok: true };
     });
     handle("work:handoffToChat", async (_event, raw) => {

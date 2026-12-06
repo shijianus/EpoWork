@@ -6,13 +6,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 if (process.platform !== "win32") {
-  console.log("SKIP Windows Job native smoke: Windows is required.");
+  console.log("Windows Job native smoke: NOT_RUN / SKIPPED; Windows is required.");
   process.exit(0);
 }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const directory = process.argv[2]
-  ? path.resolve(process.argv[2])
-  : path.join(root, "apps/desktop/dist/native");
+const args = process.argv.slice(2);
+const suiteIndex = args.indexOf("--suite");
+const suite = suiteIndex < 0 ? "all" : args.splice(suiteIndex, 2)[1];
+assert.ok(suite === "all" || suite === "r1-a", "Expected --suite all|r1-a");
+assert.ok(args.length <= 1 && !args[0]?.startsWith("--"), "Expected optional native directory");
+const directory = args[0] ? path.resolve(args[0]) : path.join(root, "apps/desktop/dist/native");
 const helper = path.join(directory, "epowork-job.exe");
 const testHelper = path.join(directory, "epowork-job-test.exe");
 const probe = path.join(directory, "epowork-job-probe.exe");
@@ -139,6 +142,7 @@ function completed(state, reason, code) {
     exitCode: code >>> 0,
     activeProcesses: 0,
     pids: [],
+    emptyObservations: 3,
   });
   assert.equal(state.events.filter((event) => event.event === "error").length, 0, state.stderr);
 }
@@ -156,6 +160,65 @@ async function gone(pid) {
   } while (Date.now() < deadline);
   assert.fail(`Job member still alive: ${pid}`);
 }
+async function watch(pid) {
+  const observer = spawn(probe, ["--process", String(pid), "--watch", "10000"], {
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  active.add(observer);
+  let stdout = "";
+  let stderr = "";
+  let closed = false;
+  observer.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdout += chunk;
+  });
+  observer.stderr.setEncoding("utf8").on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const done = new Promise((resolve, reject) => {
+    observer.once("error", reject);
+    observer.once("close", (code) => {
+      active.delete(observer);
+      closed = true;
+      resolve({
+        code,
+        events: stdout
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => JSON.parse(line)),
+        stderr,
+      });
+    });
+  });
+  const deadline = Date.now() + 5000;
+  while (!stdout.includes("\n")) {
+    assert.ok(
+      !closed && Date.now() < deadline,
+      `Observer failed to hold live process ${pid}: ${stdout}${stderr}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(JSON.parse(stdout.split(/\r?\n/)[0]), {
+    event: "watching",
+    pid,
+    ppid: JSON.parse(stdout.split(/\r?\n/)[0]).ppid,
+    inJob: true,
+    alive: true,
+    heldHandle: true,
+  });
+  return async () => {
+    const result = await done;
+    assert.equal(result.code, 0, JSON.stringify(result));
+    assert.deepEqual(
+      result.events.map((event) => event.event),
+      ["watching", "observed-exit"],
+    );
+    assert.equal(result.events[1].alive, false);
+    assert.equal(result.events[1].heldHandle, true);
+    console.log(`EVIDENCE independent observer ${JSON.stringify(result.events)}`);
+  };
+}
 const spawnTree = String.raw`
   const {spawn}=require('node:child_process');
   const descendant=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});
@@ -163,8 +226,8 @@ const spawnTree = String.raw`
   process.stdout.write(String(descendant.pid)+'\n');
   setInterval(()=>{},1000);
 `;
-async function tree() {
-  const state = launch({ args: ["-e", spawnTree] });
+async function tree(options = {}) {
+  const state = launch({ ...options, args: ["-e", spawnTree] });
   await state.wait((value) => value.stdout.includes("\n"));
   const descendant = Number(state.stdout.trim());
   assert.ok(descendant > 0, state.stdout);
@@ -172,11 +235,14 @@ async function tree() {
   await state.wait((value) => value.events.some((event) => event.event === "inspect"));
   const ready = state.events.find((event) => event.event === "ready");
   const inspection = state.events.find((event) => event.event === "inspect");
+  assert.equal(inspection.activeProcesses, inspection.pids.length);
+  assert.equal(new Set(inspection.pids).size, inspection.pids.length);
   assert.ok(inspection.pids.includes(ready.pid), state.stderr);
   assert.ok(inspection.pids.includes(descendant), state.stderr);
   return { state, descendant, pid: ready.pid };
 }
 async function test(name, action) {
+  if (suite === "r1-a" && !name.startsWith("R1-A ")) return;
   try {
     await action();
     passed++;
@@ -258,17 +324,47 @@ try {
     completed(state, "exited", 23);
     await gone(Number(state.stdout.trim()));
   });
-  await test("helper crash closes the sole job handle", async () => {
+  await test("helper crash closes the sole job handle, independently observed by held process handles", async () => {
     const { state, descendant, pid } = await tree();
+    const observers = await Promise.all([watch(pid), watch(descendant)]);
     state.child.kill();
     await state.done;
     assert.equal(
       state.events.some((event) => event.event === "complete"),
       false,
     );
+    await Promise.all(observers.map((observeExit) => observeExit()));
     await gone(descendant);
     await gone(pid);
   });
+  for (const [flag, operation] of [
+    ["--fail-job-query", "QueryInformationJobObject(accounting)"],
+    ["--fail-job-terminate", "TerminateJobObject"],
+  ]) {
+    await test(`real ${operation} failure cannot acknowledge cleanup`, async () => {
+      const state = launch({ executable: testHelper, flags: [flag], args: ["-e", spawnTree] });
+      await state.wait((value) => value.stdout.includes("\n"));
+      const pid = state.events.find((event) => event.event === "ready").pid;
+      const descendant = Number(state.stdout.trim());
+      const observers = await Promise.all([watch(pid), watch(descendant)]);
+      state.child.stdin.end("cleanup\n");
+      await state.done;
+      assert.equal(state.code, 125);
+      assert.ok(
+        state.events.some(
+          (event) =>
+            event.event === "error" && event.operation === operation && event.win32Error === 5,
+        ),
+      );
+      assert.equal(
+        state.events.some((event) => event.event === "complete"),
+        false,
+      );
+      await Promise.all(observers.map((observeExit) => observeExit()));
+      await gone(pid);
+      await gone(descendant);
+    });
+  }
   const sentinel = path.join(temporary, "must-not-execute");
   const sentinelCode = `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'executed')`;
   await test("required launch protocol rejects missing and unsupported versions before target creation", async () => {
@@ -293,6 +389,31 @@ try {
     assert.equal(fs.readFileSync(sentinel, "utf8"), "executed");
     fs.unlinkSync(sentinel);
   });
+  await test("stable suspended Job accounting and repeated empty confirmation before cancel completion", async () => {
+    const state = launch({ autoGo: false, args: ["-e", sentinelCode] });
+    await state.wait((value) => value.events.some((event) => event.event === "ready"));
+    const pid = state.events.find((event) => event.event === "ready").pid;
+    for (let index = 1; index <= 5; index++) {
+      state.child.stdin.write("inspect\n");
+      await state.wait(
+        (value) => value.events.filter((event) => event.event === "inspect").length === index,
+      );
+      assert.deepEqual(state.events.filter((event) => event.event === "inspect").at(-1), {
+        protocolVersion: 1,
+        event: "inspect",
+        helperPid: state.child.pid,
+        ownerPid: process.pid,
+        ancestorPid: process.ppid,
+        pid,
+        activeProcesses: 1,
+        pids: [pid],
+      });
+    }
+    state.child.stdin.end("cancel\n");
+    completed(await state.done, "cancel", 130);
+    assert.equal(fs.existsSync(sentinel), false);
+    await gone(pid);
+  });
   await test("cancel before go never executes the suspended root", async () => {
     const state = launch({ autoGo: false, args: ["-e", sentinelCode] });
     await state.wait((value) => value.events.some((event) => event.event === "ready"));
@@ -300,10 +421,10 @@ try {
     completed(await state.done, "cancel", 130);
     assert.equal(fs.existsSync(sentinel), false);
   });
-  await test("real AssignProcessToJobObject failure never resumes target", async () => {
+  await test("R1-A real SECOND post-create AssignProcessToJobObject failure never resumes target", async () => {
     const state = await launch({
       executable: testHelper,
-      flags: ["--fail-assignment"],
+      flags: ["--fail-post-create-assignment"],
       args: ["-e", sentinelCode],
     }).done;
     assert.equal(state.code, 125, state.stderr);
@@ -311,7 +432,7 @@ try {
       state.events.some(
         (event) =>
           event.event === "error" &&
-          event.operation === "AssignProcessToJobObject" &&
+          event.operation === "AssignProcessToJobObject(post-create)" &&
           event.win32Error === 5,
       ),
       state.stderr,
@@ -322,17 +443,55 @@ try {
     );
     assert.equal(fs.existsSync(sentinel), false);
   });
-  await test("production refuses assignment-failure switch", async () => {
-    const state = await launch({ flags: ["--fail-assignment"], args: ["-e", sentinelCode] }).done;
+  await test("R1-A restricted initial JOB_LIST makes CreateProcessW fail with no target or PID", async () => {
+    const state = await launch({
+      executable: testHelper,
+      flags: ["--fail-initial-job-list-assignment"],
+      args: ["-e", sentinelCode],
+    }).done;
     assert.equal(state.code, 125, state.stderr);
-    assert.ok(
-      state.events.some(
-        (event) =>
-          event.event === "error" && event.operation === "Arguments" && event.win32Error === 87,
-      ),
-      state.stderr,
-    );
+    assert.deepEqual(state.events, [
+      {
+        protocolVersion: 1,
+        event: "test-initial-create-failed",
+        created: false,
+        pid: 0,
+        threadId: 0,
+        processHandle: false,
+        threadHandle: false,
+        activeProcesses: 0,
+        pids: [],
+        jobClosed: true,
+      },
+      {
+        protocolVersion: 1,
+        event: "error",
+        operation: "CreateProcessW(initial-job-list-assignment)",
+        win32Error: 5,
+      },
+    ]);
+    assert.equal(state.stdout, "");
     assert.equal(fs.existsSync(sentinel), false);
+    console.log(`EVIDENCE initial JOB_LIST failure ${JSON.stringify(state.events)}`);
+  });
+  await test("R1-A production refuses initial and post-create assignment test switches", async () => {
+    for (const flag of [
+      "--fail-initial-job-list-assignment",
+      "--fail-post-create-assignment",
+      "--fail-assignment",
+    ]) {
+      const state = await launch({ flags: [flag], args: ["-e", sentinelCode] }).done;
+      assert.equal(state.code, 125, state.stderr);
+      assert.deepEqual(state.events, [
+        {
+          protocolVersion: 1,
+          event: "error",
+          operation: "Arguments",
+          win32Error: 87,
+        },
+      ]);
+      assert.equal(fs.existsSync(sentinel), false);
+    }
   });
   await test("test-only pre-resume membership failure terminates the unassigned suspended root", async () => {
     const state = await launch({
@@ -366,7 +525,12 @@ try {
     assert.equal(fs.existsSync(sentinel), false);
   });
   await test("production refuses test-only pre-resume controls", async () => {
-    for (const flag of ["--omit-job-list", "--crash-before-resume"]) {
+    for (const flag of [
+      "--omit-job-list",
+      "--crash-before-resume",
+      "--fail-job-query",
+      "--fail-job-terminate",
+    ]) {
       const state = await launch({ flags: [flag], args: ["-e", sentinelCode] }).done;
       assert.equal(state.code, 125, state.stderr);
       assert.ok(

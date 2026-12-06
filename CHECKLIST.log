@@ -4,8 +4,8 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-06 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R1 — 下一阶段入口（CLOSE-R0 已完成本地恢复与工程稳定化）；DPR-04/05/07/08 保持 IN_PROGRESS；DESK-11 / DESK-12 未完成；P1-15 保持 BLOCKED
-项目总体进度: 接管基线 dc1ebe293b3171f3cc5de6850f319359f1d9dd7e 是 WIP 恢复检查点，不是最终产品提交；本地与 origin/desktop/stage1-readiness 已核验一致，main 仍为 02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1。旧恢复目录18项及当前未提交内容的新快照30项SHA256均已核验；Stage 1总体IN_PROGRESS，RC放行BLOCKED。
+当前进行中的任务: CLOSE-R1 — Windows Process Containment & Data Integrity；A原生Job专项验收中，B事务和C revision/立即取消实现并行准备；DPR-04/05/07/08 保持 IN_PROGRESS；DESK-11 / DESK-12 未完成；P1-15 保持 BLOCKED
+项目总体进度: CLOSE-R1接管基线48ebbb8（CLOSE-R0本地稳定化断点），不是最终产品提交；CLOSE-R0的dc1ebe2远端基线与恢复SHA256证据保留为历史，本轮未访问或更新远端。Stage 1总体IN_PROGRESS，RC放行BLOCKED。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
@@ -20,7 +20,7 @@
 - 205 PASS / 源码Electron 18 PASS 是上一轮历史结果，不是本次修改通过记录。
 尚未验证的功能: 原生Job完整产品验收、当前源码完整回归、Windows实机安装及安装后启动、真实外部LLM驱动Desktop Agent端到端。
 部署状态: 本次未部署、未打包、未推送；历史Windows CI和NSIS证据不代表本次修改通过。
-下一步行动: 完成CLOSE-R0工程稳定化、本地可恢复断点后进入CLOSE-R1；在下一阶段对准确源码执行native/helper及产品入口验证，再独立推进干净Win10/Win11安装和已授权Provider验收。
+下一步行动: 按CLOSE-R1 A原生Job→B Run事务→C revision/取消→D集成→E Electron顺序执行并逐阶段本地提交；最终全量检查和账本收口后进入CLOSE-R2。当前不执行NSIS放行、真实付费API、push、merge或部署。
 
 ---
 
@@ -2278,3 +2278,22 @@
 工程检查：pnpm install --frozen-lockfile / typecheck / lint / format:check 最终均退出0；原生helper编译0、smoke20项0、Agent/SQLite39项0、protocol/local/真实入口IPC42项0（IPC19/19）、provenance4项0、PowerShell语法0。原始lint57项/后续finally2项、format14文件/后续1文件及IPC18/19失败均保留，修复后通过且未弱化断言；Electron仅列举20项，未执行；完整containment/NSIS/真实Provider仍待验收。
 CI：main及desktop/** push、PR至main、workflow_dispatch；source→package→verify→离线E2E→显式可弃用Windows安装验收；contents:read；未push或dispatch，没有本次远端通过记录。
 验收：仅完成本地恢复/集成和工程检查，不提升任何WIP产品门槛为VERIFIED；建立本地断点提交后停止新增范围，进入CLOSE-R1。
+
+[ ] CLOSE-R1 — Windows Process Containment & Data Integrity Finalization
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS
+接管基线：48ebbb8（CLOSE-R0本地稳定化断点）；入口工作区干净，当前分支desktop/stage1-readiness。
+范围：初始CreateProcess Job assignment真实失败注入、Job稳定清理证明、Run终态/事务真实changes、revision/审批绑定、立即取消屏障、Windows smoke接入默认测试和CI。按A原生Job→B Run Repository→C revision/取消→D集成→E Electron顺序验收并本地提交。
+当前证据：初始注入build0、r1-a smoke3 PASS、containment筛选3 PASS/14未选；全仓实现期typecheck0。完整A及B–E/最终全量检查尚未确认，不以此提升DPR-04/05状态。
+边界：Job Objects不等于OS沙箱；普通revision不防御同账户恶意进程全部TOCTOU。P1-15及P3–P10规划保留；禁止push、merge main、部署、真实付费API；未通过P0不得进入安装包放行。
+
+[ ] CLOSE-R0-RESUME — 本次中断保护与联合接口复验
+阶段：DESKTOP-P1
+优先级：P0
+状态：DONE（仅恢复保护及联合typecheck；源码WIP、不可发布）
+接管：desktop/stage1-readiness，HEAD 48ebbb812ac1df07eeb4e78b356415d3d24db498；34 tracked修改、3 untracked源码/测试、staged为空。
+恢复包：../EpoWork-recovery-resume-20261206T100328Z；包含37文件字节副本、HEAD/unstaged/staged二进制补丁、逐命令退出码及文件清单；49条SHA256全部复核通过；SHA256SUMS.txt SHA256=3964a311fdf84d18cb09c0d24a998e62edc58eedc64446e63209efb1e7f1f4ab。
+排除：API Key、凭证、用户数据库、真实项目数据、node_modules和旧产物。未reset/clean/checkout，未推送或部署。
+当前验证：git diff --check退出0；本轮联合pnpm typecheck退出0，日志test-results/closure-resume/r0-typecheck.log；历史失败与旧构建产物保留，不继承历史PASS。
+下一步：保存本地WIP断点；完成R1真实回归及独立提交后进入R2。

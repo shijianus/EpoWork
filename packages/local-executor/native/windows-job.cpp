@@ -25,6 +25,9 @@ constexpr DWORD kFailure = 125;
 constexpr DWORD kCancelled = 130;
 constexpr DWORD kTimedOut = 124;
 constexpr ULONGLONG kDrainTimeoutMs = 10000;
+constexpr ULONGLONG kObservationTimeoutMs = 1000;
+constexpr DWORD kObservationIntervalMs = 5;
+constexpr DWORD kEmptyObservations = 3;
 constexpr DWORD kLimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
 struct Failure {
@@ -149,7 +152,10 @@ struct Options {
   DWORD ancestor = 0;
   bool verbatim = false;
 #ifdef EPO_JOB_TEST
-  bool failAssignment = false;
+  bool failPostCreateAssignment = false;
+  bool failInitialJobListAssignment = false;
+  bool failJobQuery = false;
+  bool failJobTerminate = false;
   bool omitJobList = false;
   bool crashBeforeResume = false;
 #endif
@@ -162,9 +168,24 @@ Options ParseOptions(int argc, wchar_t** argv) {
   int i = 1;
   for (; i < argc && wcscmp(argv[i], L"--") != 0; ++i) {
 #ifdef EPO_JOB_TEST
-    if (wcscmp(argv[i], L"--fail-assignment") == 0) {
-      if (options.failAssignment) Fail("Arguments", ERROR_INVALID_PARAMETER);
-      options.failAssignment = true;
+    if (wcscmp(argv[i], L"--fail-post-create-assignment") == 0) {
+      if (options.failPostCreateAssignment) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.failPostCreateAssignment = true;
+      continue;
+    }
+    if (wcscmp(argv[i], L"--fail-initial-job-list-assignment") == 0) {
+      if (options.failInitialJobListAssignment) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.failInitialJobListAssignment = true;
+      continue;
+    }
+    if (wcscmp(argv[i], L"--fail-job-query") == 0) {
+      if (options.failJobQuery) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.failJobQuery = true;
+      continue;
+    }
+    if (wcscmp(argv[i], L"--fail-job-terminate") == 0) {
+      if (options.failJobTerminate) Fail("Arguments", ERROR_INVALID_PARAMETER);
+      options.failJobTerminate = true;
       continue;
     }
     if (wcscmp(argv[i], L"--omit-job-list") == 0) {
@@ -201,6 +222,15 @@ Options ParseOptions(int argc, wchar_t** argv) {
     }
   }
   if (seen != 31 || i >= argc || ++i >= argc) Fail("Arguments", ERROR_INVALID_PARAMETER);
+#ifdef EPO_JOB_TEST
+  if (static_cast<unsigned>(options.failInitialJobListAssignment) +
+          static_cast<unsigned>(options.failPostCreateAssignment) +
+          static_cast<unsigned>(options.failJobQuery) +
+          static_cast<unsigned>(options.failJobTerminate) +
+          static_cast<unsigned>(options.omitJobList) +
+          static_cast<unsigned>(options.crashBeforeResume) > 1)
+    Fail("Arguments", ERROR_INVALID_PARAMETER);
+#endif
   options.file = argv[i++];
   if (!IsAbsolute(options.file) || options.file.find(L'"') != std::wstring::npos)
     Fail("Arguments", ERROR_INVALID_PARAMETER);
@@ -442,36 +472,79 @@ class ControlReader {
 
 struct Observation {
   DWORD active = 0;
+  DWORD total = 0;
+  DWORD limitTerminated = 0;
   std::vector<DWORD> pids;
 };
-Observation Observe(HANDLE job) {
+bool SameAccounting(const JOBOBJECT_BASIC_ACCOUNTING_INFORMATION& a,
+                    const JOBOBJECT_BASIC_ACCOUNTING_INFORMATION& b) {
+  return a.ActiveProcesses == b.ActiveProcesses && a.TotalProcesses == b.TotalProcesses &&
+         a.TotalTerminatedProcesses == b.TotalTerminatedProcesses;
+}
+JOBOBJECT_BASIC_ACCOUNTING_INFORMATION Accounting(HANDLE job) {
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
   if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
                                  &accounting, sizeof(accounting), nullptr))
     Fail("QueryInformationJobObject(accounting)");
-  size_t capacity = (std::max)(size_t{16}, static_cast<size_t>(accounting.ActiveProcesses));
-  for (unsigned attempt = 0; attempt < 16; ++attempt) {
+  // TotalTerminatedProcesses counts LIMIT violations, not all process exits.
+  // Do not infer ActiveProcesses by subtracting it from TotalProcesses.
+  if (accounting.ActiveProcesses > accounting.TotalProcesses ||
+      accounting.TotalTerminatedProcesses > accounting.TotalProcesses)
+    Fail("QueryInformationJobObject(invalid-accounting)", ERROR_INVALID_DATA);
+  return accounting;
+}
+Observation Observe(HANDLE job, ULONGLONG outerDeadline = (std::numeric_limits<ULONGLONG>::max)()) {
+  const ULONGLONG deadline = (std::min)(outerDeadline, GetTickCount64() + kObservationTimeoutMs);
+  size_t capacity = 16;
+  Observation previous;
+  bool previousValid = false;
+  do {
+    const auto before = Accounting(job);
+    capacity = (std::max)(capacity, static_cast<size_t>(before.ActiveProcesses));
+    if (capacity > 1024 * 1024)
+      Fail("QueryInformationJobObject(pids)", ERROR_NOT_ENOUGH_MEMORY);
     const size_t bytes = offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) +
                          capacity * sizeof(ULONG_PTR);
-    if (bytes > MAXDWORD || capacity > 1024 * 1024)
-      Fail("QueryInformationJobObject(pids)", ERROR_NOT_ENOUGH_MEMORY);
+    if (bytes > MAXDWORD) Fail("QueryInformationJobObject(pids)", ERROR_NOT_ENOUGH_MEMORY);
     std::vector<ULONG_PTR> storage((bytes + sizeof(ULONG_PTR) - 1) / sizeof(ULONG_PTR));
     auto* list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(storage.data());
-    if (QueryInformationJobObject(job, JobObjectBasicProcessIdList, list,
-                                  static_cast<DWORD>(bytes), nullptr)) {
-      Observation observation;
-      observation.active = accounting.ActiveProcesses;
-      for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
-        if (list->ProcessIdList[i] > MAXDWORD) Fail("QueryInformationJobObject(pids)", ERROR_INVALID_DATA);
-        observation.pids.push_back(static_cast<DWORD>(list->ProcessIdList[i]));
-      }
-      return observation;
+    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, list,
+                                   static_cast<DWORD>(bytes), nullptr)) {
+      const DWORD error = GetLastError();
+      if (error != ERROR_MORE_DATA) Fail("QueryInformationJobObject(pids)", error);
+      capacity = (std::max)(capacity * 2, static_cast<size_t>(list->NumberOfAssignedProcesses));
+      previousValid = false;
+      continue;
     }
-    const DWORD error = GetLastError();
-    if (error != ERROR_MORE_DATA) Fail("QueryInformationJobObject(pids)", error);
-    capacity = (std::max)(capacity * 2, static_cast<size_t>(list->NumberOfAssignedProcesses));
-  }
-  Fail("QueryInformationJobObject(pids)", ERROR_MORE_DATA);
+    if (list->NumberOfProcessIdsInList > capacity ||
+        list->NumberOfProcessIdsInList > list->NumberOfAssignedProcesses)
+      Fail("QueryInformationJobObject(invalid-pids)", ERROR_INVALID_DATA);
+    Observation observation;
+    for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
+      if (!list->ProcessIdList[i] || list->ProcessIdList[i] > MAXDWORD)
+        Fail("QueryInformationJobObject(invalid-pids)", ERROR_INVALID_DATA);
+      observation.pids.push_back(static_cast<DWORD>(list->ProcessIdList[i]));
+    }
+    std::sort(observation.pids.begin(), observation.pids.end());
+    if (std::adjacent_find(observation.pids.begin(), observation.pids.end()) != observation.pids.end())
+      Fail("QueryInformationJobObject(duplicate-pids)", ERROR_INVALID_DATA);
+    const auto after = Accounting(job);
+    observation.active = after.ActiveProcesses;
+    observation.total = after.TotalProcesses;
+    observation.limitTerminated = after.TotalTerminatedProcesses;
+    const bool consistent = SameAccounting(before, after) &&
+        list->NumberOfAssignedProcesses == after.ActiveProcesses &&
+        observation.pids.size() == after.ActiveProcesses;
+    // The WinAPI queries are not atomic together. Require two consecutive
+    // bracketed snapshots with unchanged accounting AND exact PID membership.
+    if (consistent && previousValid && observation.active == previous.active &&
+        observation.total == previous.total && observation.limitTerminated == previous.limitTerminated &&
+        observation.pids == previous.pids) return observation;
+    previousValid = consistent;
+    previous = std::move(observation);
+    Sleep(kObservationIntervalMs);
+  } while (GetTickCount64() < deadline);
+  Fail("ObserveJobAccountingStable", ERROR_TIMEOUT);
 }
 
 class Session {
@@ -498,6 +571,12 @@ class Session {
     // Intentionally do not permit BREAKAWAY_OK or SILENT_BREAKAWAY_OK.
     if (!SetInformationJobObject(job_.Get(), JobObjectExtendedLimitInformation,
                                  &limits, sizeof(limits))) Fail("SetInformationJobObject");
+#ifdef EPO_JOB_TEST
+    if (options_.failJobQuery)
+      restrictedQuery_.Reset(Duplicate(job_.Get(), false, JOB_OBJECT_TERMINATE, 0));
+    if (options_.failJobTerminate)
+      restrictedTerminate_.Reset(Duplicate(job_.Get(), false, JOB_OBJECT_QUERY, 0));
+#endif
 
     SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle nullInput(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -507,6 +586,16 @@ class Session {
     Handle error(Duplicate(GetStdHandle(STD_ERROR_HANDLE), true));
     HANDLE handles[] = {nullInput.Get(), output.Get(), error.Get()};
     HANDLE jobs[] = {job_.Get()};
+#ifdef EPO_JOB_TEST
+    Handle restrictedInitialJob;
+    if (options_.failInitialJobListAssignment) {
+      // Feed a real Job handle without JOB_OBJECT_ASSIGN_PROCESS into the
+      // initial JOB_LIST. UpdateProcThreadAttribute stores it; CreateProcessW
+      // must reject the atomic assignment before exposing a target process.
+      restrictedInitialJob.Reset(Duplicate(job_.Get(), false, JOB_OBJECT_QUERY, 0));
+      jobs[0] = restrictedInitialJob.Get();
+    }
+#endif
     Attributes attributes;
     attributes.Initialize();
     attributes.Set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles));
@@ -531,13 +620,39 @@ class Session {
     // creation, before any thread can run. A separate post-Create assignment
     // would leave an orphanable suspended process if this helper crashed.
     // No CREATE_BREAKAWAY_FROM_JOB: an external job stays in the nested chain.
-    if (!CreateProcessW(options_.file.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
-                        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                        nullptr, nullptr, &startup.StartupInfo, &process)) Fail("CreateProcessW");
+    const BOOL created = CreateProcessW(
+        options_.file.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+        nullptr, nullptr, &startup.StartupInfo, &process);
+    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+#ifdef EPO_JOB_TEST
+    if (options_.failInitialJobListAssignment && !created) {
+      const Observation observation = Observe(job_.Get());
+      const bool noTarget = process.dwProcessId == 0 && process.dwThreadId == 0 &&
+                            !process.hProcess && !process.hThread;
+      restrictedInitialJob.Reset();
+      job_.Reset();
+      if (!status_.Emit(
+              "{\"protocolVersion\":1,\"event\":\"test-initial-create-failed\",\"created\":false,"
+              "\"pid\":" + Number(process.dwProcessId) +
+              ",\"threadId\":" + Number(process.dwThreadId) +
+              ",\"processHandle\":" + (process.hProcess ? "true" : "false") +
+              ",\"threadHandle\":" + (process.hThread ? "true" : "false") +
+              ",\"activeProcesses\":" + Number(observation.active) +
+              ",\"pids\":" + PidsJson(observation.pids) + ",\"jobClosed\":true}"))
+        Fail("WriteFile(status)");
+      if (!noTarget || observation.active != 0 || !observation.pids.empty())
+        Fail("CreateProcessW(initial-job-list-unexpected-target)", ERROR_INVALID_DATA);
+      Fail("CreateProcessW(initial-job-list-assignment)", createError);
+    }
+#endif
+    if (!created) Fail("CreateProcessW", createError);
     root_.Reset(process.hProcess);
     thread_.Reset(process.hThread);
     rootPid_ = process.dwProcessId;
 #ifdef EPO_JOB_TEST
+    if (options_.failInitialJobListAssignment)
+      Fail("CreateProcessW(initial-job-list-unexpected-success)", ERROR_INVALID_DATA);
     if (options_.omitJobList &&
         !status_.Emit("{\"protocolVersion\":1,\"event\":\"test-created\"," +
                       IdentityFields(rootPid_) + '}'))
@@ -547,13 +662,13 @@ class Session {
     // do not attempt a second assignment (which has nested-job constraints).
     if (!InJob(root_.Get(), job_.Get())) Fail("IsProcessInJob", ERROR_INVALID_DATA);
 #ifdef EPO_JOB_TEST
-    if (options_.failAssignment) {
+    if (options_.failPostCreateAssignment) {
       Handle queryOnly(Duplicate(job_.Get(), false, JOB_OBJECT_QUERY, 0));
-      // Real negative WinAPI probe on the still-suspended real target. The
-      // restricted handle lacks JOB_OBJECT_ASSIGN_PROCESS, so this must fail.
+      // This is deliberately a SECOND assignment after atomic JOB_LIST creation.
+      // Keep it distinct from the initial CreateProcessW assignment failure.
       if (AssignProcessToJobObject(queryOnly.Get(), root_.Get()))
-        Fail("AssignProcessToJobObject(unexpected-success)", ERROR_INVALID_DATA);
-      Fail("AssignProcessToJobObject", GetLastError());
+        Fail("AssignProcessToJobObject(post-create-unexpected-success)", ERROR_INVALID_DATA);
+      Fail("AssignProcessToJobObject(post-create)", GetLastError());
     }
 #endif
     if (!status_.Emit(std::string("{\"protocolVersion\":1,\"event\":\"ready\",") +
@@ -589,7 +704,7 @@ class Session {
     if (!status_.Emit(std::string("{\"protocolVersion\":1,\"event\":\"complete\",") +
                       IdentityFields(rootPid_) + ",\"reason\":\"" + ReasonName(reason) +
                       "\",\"exitCode\":" + Number(exitCode) +
-                      ",\"activeProcesses\":0,\"pids\":[]}"))
+                      ",\"activeProcesses\":0,\"pids\":[],\"emptyObservations\":" + Number(kEmptyObservations) + '}'))
       Fail("WriteFile(status)");
     return exitCode;
   }
@@ -638,25 +753,37 @@ class Session {
     thread_.Reset();
     return true;
   }
+  HANDLE QueryableJob() const {
+#ifdef EPO_JOB_TEST
+    if (restrictedQuery_) return restrictedQuery_.Get();
+#endif
+    return job_.Get();
+  }
   void Inspections(unsigned count) {
+    const ULONGLONG deadline = GetTickCount64() + kObservationTimeoutMs;
     for (unsigned i = 0; i < count; ++i) {
-      const Observation observation = Observe(job_.Get());
+      RequireAlive(owner_.Get(), "ValidateOwner");
+      RequireAlive(ancestor_.Get(), "ValidateAncestor");
+      const Observation observation = Observe(QueryableJob(), deadline);
       if (!status_.Emit("{\"protocolVersion\":1,\"event\":\"inspect\"," +
-                        IdentityFields(rootPid_) + ",\"pids\":" + PidsJson(observation.pids) + '}'))
+                        IdentityFields(rootPid_) + ",\"activeProcesses\":" + Number(observation.active) +
+                        ",\"pids\":" + PidsJson(observation.pids) + '}'))
         Fail("WriteFile(status)");
     }
   }
   Reason Wait(bool awaitingGo = false) {
     HANDLE events[] = {owner_.Get(), ancestor_.Get(), control_.Event(), root_.Get()};
     for (;;) {
-      const DWORD wait = WaitForMultipleObjects(4, events, FALSE, INFINITE);
+      const DWORD wait = WaitForMultipleObjects(4, events, FALSE, 250);
+      if (wait == WAIT_TIMEOUT) continue;
       if (wait == WAIT_OBJECT_0) return Reason::OwnerExit;
       if (wait == WAIT_OBJECT_0 + 1) return Reason::AncestorExit;
       if (wait == WAIT_OBJECT_0 + 2) {
         const ControlBatch batch = control_.Take();
         if (batch.error) Fail("ReadFile(control)", batch.error);
-        Inspections(batch.inspections);
+        // A stop request must not wait behind a batch of expensive inspections.
         if (batch.reason != Reason::None) return batch.reason;
+        Inspections(batch.inspections);
         if (batch.go) {
           if (!awaitingGo) Fail("ControlProtocol(go)", ERROR_INVALID_DATA);
           RequireAlive(owner_.Get(), "ValidateOwner");
@@ -669,23 +796,36 @@ class Session {
   }
   bool Drain(DWORD exitCode) {
     if (!job_) return true;
-    bool terminated = true;
-    if (!TerminateJobObject(job_.Get(), exitCode)) {
+    HANDLE terminableJob = job_.Get();
+#ifdef EPO_JOB_TEST
+    if (restrictedTerminate_) terminableJob = restrictedTerminate_.Get();
+#endif
+    if (!TerminateJobObject(terminableJob, exitCode)) {
       status_.Error("TerminateJobObject", GetLastError());
-      terminated = false;
+      // Close-on-last-handle still contains the target when Session unwinds.
+      // It cannot turn the failed cleanup operation into an acknowledgement.
+      return false;
     }
     const ULONGLONG deadline = GetTickCount64() + kDrainTimeoutMs;
+    DWORD emptyObservations = 0;
     do {
       try {
-        const Observation observation = Observe(job_.Get());
-        if (observation.active == 0 && observation.pids.empty()) return terminated;
+        const Observation observation = Observe(QueryableJob(), deadline);
+        if (observation.active == 0 && observation.pids.empty()) {
+          if (++emptyObservations == kEmptyObservations) return true;
+        } else emptyObservations = 0;
       } catch (const Failure& failure) {
-        status_.Error(failure.operation, failure.error);
-        return false;
+        // An unstable snapshot may settle within the shared drain deadline.
+        // A WinAPI query error or invalid accounting immediately fails closed.
+        if (std::strcmp(failure.operation, "ObserveJobAccountingStable") != 0) {
+          status_.Error(failure.operation, failure.error);
+          return false;
+        }
+        emptyObservations = 0;
       }
       Sleep(10);
     } while (GetTickCount64() < deadline);
-    status_.Error("WaitForJobEmpty", ERROR_TIMEOUT);
+    status_.Error("WaitForJobEmptyStable", ERROR_TIMEOUT);
     return false;
   }
   const Options& options_;
@@ -693,6 +833,10 @@ class Session {
   Handle owner_;
   Handle ancestor_;
   Handle job_;
+#ifdef EPO_JOB_TEST
+  Handle restrictedQuery_;
+  Handle restrictedTerminate_;
+#endif
   Handle root_;
   Handle thread_;
   ControlReader control_;

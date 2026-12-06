@@ -17,7 +17,13 @@ export interface ToolExecutionContext {
 }
 export interface FileWriteOptions {
   signal?: AbortSignal;
+  /** Exact SHA-256 returned by readFileSnapshot. Omitted/null/empty means create only. */
   expectedRevision?: string | null;
+}
+export interface FileWriteResult {
+  created: boolean;
+  bytes: number;
+  revision: string;
 }
 export interface FileReadSnapshot {
   path: string;
@@ -41,11 +47,7 @@ export interface AgentToolExecutor {
   listFiles(dir?: string, signal?: AbortSignal): Promise<string[]>;
   readFile(path: string, signal?: AbortSignal): Promise<string>;
   readFileSnapshot(path: string, signal?: AbortSignal): Promise<FileReadSnapshot>;
-  writeFile(
-    path: string,
-    content: string,
-    options?: FileWriteOptions,
-  ): Promise<{ created: boolean; bytes: number; revision?: string }>;
+  writeFile(path: string, content: string, options?: FileWriteOptions): Promise<FileWriteResult>;
   deleteFile(path: string, signal?: AbortSignal): Promise<{ deleted: boolean }>;
   grepFiles(
     pattern: string,

@@ -13,6 +13,8 @@ import {
   type WorkerInboundMessage,
   type WorkerOutboundMessage,
 } from "@ai-workspace/local-executor";
+import type { ApprovalBinding } from "@ai-workspace/agent-core";
+import type { AgentEvent } from "@ai-workspace/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const tempDirs: string[] = [];
@@ -271,6 +273,17 @@ class Host {
     if (message.type !== "event") throw new Error("Missing approval");
     return message.event;
   }
+  approve(event: AgentEvent): void {
+    const { projectId, toolCallId, toolName, payload } = event.payload;
+    const binding: ApprovalBinding = {
+      runId: event.runId,
+      projectId: String(projectId),
+      toolCallId: String(toolCallId),
+      toolName: toolName as ApprovalBinding["toolName"],
+      payload: payload as Record<string, unknown>,
+    };
+    this.client.approve(String(event.payload.approvalId), "approve_once", binding);
+  }
   async close() {
     if (!this.child.connected) return;
     this.client.dispose();
@@ -317,6 +330,44 @@ afterAll(() => {
 });
 
 describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execution", () => {
+  it("rejects revision-free overwrites through the real child while allowing new-file creation", async () => {
+    const host = new Host();
+    const root = temp();
+    fs.writeFileSync(path.join(root, "existing.txt"), "external contents\n");
+    await expect(
+      host.project(root, "write_file", { path: "existing.txt", content: "lost update" }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    await expect(
+      host.project(root, "write_file", {
+        path: "existing.txt",
+        content: "create must not replace",
+        expectedRevision: null,
+      }),
+    ).rejects.toThrow("REVISION_CONFLICT");
+    await host.project(root, "write_file", { path: "new.txt", content: "new contents\n" });
+    expect(fs.readFileSync(path.join(root, "existing.txt"), "utf8")).toBe("external contents\n");
+    expect(fs.readFileSync(path.join(root, "new.txt"), "utf8")).toBe("new contents\n");
+  });
+  it("does not execute an approve_once IPC message that omits the complete binding", async () => {
+    const host = new Host();
+    const root = temp();
+    const provider = await new OfflineProvider([
+      { tool: "write_file", input: { path: "unbound.txt", content: "must require binding" } },
+      { text: "Written only with binding" },
+    ]).start();
+    const runId = host.start(root, provider);
+    const approval = await host.approval(runId);
+    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    // A subsequent real child round trip orders the malformed approval before this assertion.
+    await host.project(root, "list_files");
+    expect(fs.existsSync(path.join(root, "unbound.txt"))).toBe(false);
+    expect(
+      host.messages.some((message) => message.type === "done" && message.result.runId === runId),
+    ).toBe(false);
+    host.approve(approval);
+    expect((await host.done(runId)).status).toBe("completed");
+    expect(fs.readFileSync(path.join(root, "unbound.txt"), "utf8")).toBe("must require binding");
+  });
   it("creates only new roots, opens existing roots, and performs revision-checked project tools in the child", async () => {
     const host = new Host();
     const root = path.join(temp(), "new-project");
@@ -570,12 +621,12 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
       projectId: "project_1",
       payload: { path: "approved.txt", content: "exact approved contents" },
     });
-    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    host.approve(approval);
     expect((await host.done(runId)).status).toBe("completed");
     expect(fs.readFileSync(path.join(root, "approved.txt"), "utf8")).toBe(
       "exact approved contents",
     );
-    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    host.approve(approval);
     const events = host.messages
       .filter((message) => message.type === "event" && message.event.runId === runId)
       .map((message) => (message.type === "event" ? message.event : neverEvent()));
@@ -609,7 +660,7 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
       expectedRevision: revision,
     });
     fs.writeFileSync(file, "external edit\\n");
-    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    host.approve(approval);
     expect((await host.done(runId)).status).toBe("failed");
     expect(fs.readFileSync(file, "utf8")).toBe("external edit\\n");
     expect(host.messages).toContainEqual(
@@ -649,7 +700,7 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
     host.client.cancel(runId);
     const result = await host.done(runId);
     expect(result.status).toBe("cancelled");
-    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    host.approve(approval);
     expect(fs.existsSync(path.join(root, "cancelled.txt"))).toBe(false);
     const types = host.messages
       .filter((message) => message.type === "event")
@@ -700,7 +751,7 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
       trustedExecution: { runId, projectId: "project_1", confirmedByUser: true },
     });
     const approval = await host.approval(runId);
-    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    host.approve(approval);
     expect((await host.done(runId)).status).toBe("completed");
     expect(host.messages).toContainEqual(
       expect.objectContaining({
@@ -761,7 +812,7 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
       trustedExecution: { runId, projectId: "project_1", confirmedByUser: true },
     });
     const approval = await host.approval(runId);
-    host.client.approve(String(approval.payload.approvalId), "approve_once");
+    host.approve(approval);
     await waitFor(() => fs.existsSync(path.join(root, "pids.json")));
     const pids = JSON.parse(fs.readFileSync(path.join(root, "pids.json"), "utf8")) as number[];
     host.client.cancel(runId);

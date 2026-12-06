@@ -111,8 +111,15 @@ export class WindowsJobProtocol {
       } else if (event.event === "inspect") {
         if (this.state !== "ready") throw new Error("Out-of-order Windows Job inspect event");
         this.validateIdentity(event);
-        if (!Array.isArray(event.pids) || !event.pids.every(isPid))
-          throw new Error("Invalid Windows Job inspection PID list");
+        if (
+          event.pid !== this.readyEvent?.pid ||
+          !isUInt32(event.activeProcesses) ||
+          !Array.isArray(event.pids) ||
+          !event.pids.every(isPid) ||
+          new Set(event.pids).size !== event.pids.length ||
+          event.pids.length !== event.activeProcesses
+        )
+          throw new Error("Invalid or inconsistent Windows Job inspection accounting");
       } else if (event.event === "complete") {
         if (this.state !== "ready") throw new Error("Out-of-order Windows Job complete event");
         this.validateIdentity(event);
@@ -124,6 +131,8 @@ export class WindowsJobProtocol {
           (event.reason === "timeout" && event.exitCode !== 124) ||
           (event.reason !== "exited" && event.reason !== "timeout" && event.exitCode !== 130) ||
           event.activeProcesses !== 0 ||
+          !isUInt32(event.emptyObservations) ||
+          event.emptyObservations < 3 ||
           !Array.isArray(event.pids) ||
           event.pids.length !== 0
         )
