@@ -1,10 +1,12 @@
 # Desktop Stage 1 Product Readiness — 验收与交付记录
 
-日期：2026-12-06（Asia/Taipei）。产品：EpoCanvas AI Workspace；版本沿用 0.1.0 Alpha，未新增正式版本号。
+日期：2026-12-07（Asia/Taipei）。产品：EpoCanvas AI Workspace；版本沿用 0.1.0 Alpha，未新增正式版本号。
 
 ## 总体结论
 
-**CLOSE-R1 定向安全收口完成 / RC 放行 BLOCKED。** 本次恢复从 `48ebbb8` 加34个tracked及3个untracked修改接管，先外部备份37文件及49条SHA256记录，再建立1023b80、1422344、c3203e6和8032e29本地断点。当前原生25项smoke、20 containment+13protocol、数据122项、真实IPC21项、确定性取消2项和实际Electron安全窗口4项均通过；scope过滤与原始失败保留。R2将执行最终全仓串行验收、准确源码NSIS及真实打包运行，尚未完成前不放行。DPR-04/05/07/08保持各自独立门槛；真实安装与三家Provider未获通过。
+**CLOSE-R1 经接管复验收口 / RC 放行 BLOCKED。** 2026-12-06 从 `48ebbb8` 恢复并建立 1023b80、1422344、c3203e6、8032e29、b00af70 本地断点。2026-12-07 新会话在实际 HEAD `b00af70` 接管（交接说明中的 48ebbb8 已不是当前状态），先建立仓库外恢复快照（432/432 SHA256），再在当前源码上逐阶段真实复跑：原生 smoke 25/25、containment 20/20 + protocol 13/13、Run/Event 真实 SQLite 40/40、revision/审批 78/78 + 真实 Executor 入口 IPC 21/21、取消 15/15 + IPC 21/21、`build:desktop` 与真实 Electron 窗口 30/30；最终回归在代码提交 `4193c11` 上七条命令全部 exit 0（test 319 passed / 3 live-gated skipped；e2e 30 passed）。原始失败、诊断运行及其结论全部保留在 TEST_REPORT.md。NSIS 打包运行时、真实原生对话框点击、真实安装与三家 Provider 仍未通过，R2 未开始。DPR-04/05/07/08 保持各自独立门槛。
+
+2026-12-06 那次 Vitest Worker 异常退出的原因当时未被记录。本次调查排除了原生崩溃、子进程残留和清理错误，旧代码复现与当前框架注入失败都不会终止 Worker；依据证据推断为该次命令被外部中断，原始退出码无法取回，详见 TEST_REPORT.md。
 
 原 Stage 1 初始 HEAD 为 `02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`。CLOSE-R0 从 `dc1ebe293b3171f3cc5de6850f319359f1d9dd7e` 恢复并建立 `48ebbb8` 本地断点，R1 入口分支 `desktop/stage1-readiness` 工作区干净；R1 不执行 fetch、push、merge main 或部署。环境为 Windows x64、OS build 10.0.26300、Node v24.14.0、pnpm 10.34.5；不外推为 Win10/Win11 全版本覆盖。
 
@@ -60,22 +62,22 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 
 ## Windows 安装与运行矩阵
 
-| 项目                                     | 当前证据                                       | 结论                       |
-| ---------------------------------------- | ---------------------------------------------- | -------------------------- |
-| Windows 本机源码构建后的真实 Electron    | 上一轮 sandbox、凭证、项目、任务及重启自动化   | 历史18 PASS，当前WIP待复验 |
-| 中文和空格的数据/项目目录                | 历史 fixture 使用真实中文及空格路径            | 当前源码/产物待复验        |
-| Windows x64 NSIS                         | 当前修改尚未生成来源绑定的候选产物             | R0不打包，待后续验收       |
-| 实际安装后 EXE、非管理员启动、DPAPI 重启 | 验收脚本具备实际产物路径及 app.isPackaged 断言 | 尚未运行，BLOCKED          |
-| 全新安装、旧版安装升级、异常安装、卸载   | 需要干净系统及旧安装基线；不能据打包结果推定   | BLOCKED                    |
-| Windows 10 与 Windows 11 分别安装        | 当前仅一台宿主的源码窗口自动化                 | BLOCKED                    |
-| 安装包签名                               | 未配置正式签名或公开发布                       | 仅内部未签名候选产物       |
+| 项目                                     | 当前证据                                                                            | 结论                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Windows 本机源码构建后的真实 Electron    | 2026-12-07 当前源码：sandbox、凭证、项目、任务、取消/崩溃/重启及 Job 生命周期自动化 | 30 PASS，0 failed/skipped/flaky（单 worker、零重试） |
+| 中文和空格的数据/项目目录                | fixture 使用真实中文及空格的数据/项目目录，已随上述 30 项执行                       | 源码通过；打包产物待复验                             |
+| Windows x64 NSIS                         | 尚未生成来源绑定的候选产物                                                          | R0/R1 不打包，待 R2 验收                             |
+| 实际安装后 EXE、非管理员启动、DPAPI 重启 | 验收脚本具备实际产物路径及 app.isPackaged 断言                                      | 尚未运行，BLOCKED                                    |
+| 全新安装、旧版安装升级、异常安装、卸载   | 需要干净系统及旧安装基线；不能据打包结果推定                                        | BLOCKED                                              |
+| Windows 10 与 Windows 11 分别安装        | 当前仅一台宿主的源码窗口自动化                                                      | BLOCKED                                              |
+| 安装包签名                               | 未配置正式签名或公开发布                                                            | 仅内部未签名候选产物                                 |
 
 `desktop-acceptance.ps1` 默认仅记录阻塞，必须显式指定安装与干净隔离宿主开关；卸载还需独立开关。它拒绝现有 EpoCanvas 注册项、快捷方式与进程，使用临时中文/空格安装目录，比较安装后的 EXE/ASAR 哈希，并在卸载前后核对测试实际 SQLite/vault 文件哈希。脚本语法验证不等于实际安装通过。
 
 ## 安全边界与尚未放行项
 
 - 独立 Executor、路径规范化、最小环境和审批不是 OS 命令沙箱。默认受控模式不开放自主 Shell；用户授权的项目脚本仍可用本机账户权限访问项目外数据和网络。
-- 旧 taskkill 路径的历史探测证实父进程先退出时 detached 后代可能存活，探测后已独立清理。当前实际实现为 `windows-job.cpp`、`windows-job.ts` 与 ProcessSupervisor：目标挂入 Job 后再恢复，禁 breakaway，owner/ancestor 退出时清理并要求空 Job 确认。源码及协议审查不等于原生 Job 的完整产品验收；当前二进制、真实产品入口、打包及安装路径仍须逐项验证，不能宣称全部后代均可回收。Job 不隔离文件、网络或账号权限。
+- 旧 taskkill 路径的历史探测证实父进程先退出时 detached 后代可能存活，探测后已独立清理。当前实际实现为 `windows-job.cpp`、`windows-job.ts` 与 ProcessSupervisor：目标挂入 Job 后再恢复，禁 breakaway，owner/ancestor 退出时清理并要求空 Job 确认。2026-12-07 在当前源码已验证的层级：已编译（MSVC 生产 helper、测试 helper 与 probe）、原生专项通过（smoke 25、containment 20 + protocol 13）、产品入口通过（真实 Executor IPC 21）、Electron 窗口通过（30 项，含 Main 正常/强制退出时的进程树回收）。未验证层级：NSIS 打包运行时中的 Job 生命周期、真实原生对话框点击、安装路径；不能宣称全部后代在任何环境下均可回收。Job 不隔离文件、网络或账号权限。
 - 文件检查拒绝路径穿越、UNC/ADS/特殊路径、junction/symlink、硬链接及受保护文件；仍不证明能够防御同账户恶意进程在校验与操作间替换目录的所有竞态。
 - Windows DPAPI 不防御同一用户权限下所有恶意进程。系统存储不可用时拒绝持久化；不会启用可预测软件密钥 fallback。
 - 任务中断后仅恢复历史和 interrupted 状态，不自动重放副作用。数据维护恢复到新目录，原数据保留。
@@ -84,7 +86,7 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 
 ## 最少后续操作
 
-1. CLOSE-R0 完成本地工程稳定化和可恢复断点后，进入 CLOSE-R1：先对准确源码编译/探测原生helper，串行复验真实产品入口、取消/退出及Electron回归。完整原生Job产品验收仍待通过。
+1. CLOSE-R1 已于 2026-12-07 经接管复验收口。下一步 CLOSE-R2：从收口提交之上严格串行九条命令，冻结准确源码提交，构建全新 NSIS，并执行打包专用 GUI 套件（含以实际 Main PID 定位的原生授权点击）。
 2. 在另行安排的可弃用干净 Windows 环境，对准确源码 SHA/安装包 manifest 执行实际安装验收；另补 Windows 10、升级、异常退出/安装与卸载覆盖。保留 `source → package → verify` 来源绑定流程，不能复用旧安装包生成新manifest。
 3. 分别批准三家 Provider 的凭证、请求/Token/费用预算，再执行 live 小额协议验收及完整安装产物 AI 编程工作流。不要把真实 key 写入日志、Git 或聊天内容。
 4. 只有剩余门槛都有当前源码对应证据后才评估 Stage 1 RC；原始 P3–P10 后续路线继续保留。

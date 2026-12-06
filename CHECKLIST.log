@@ -2,10 +2,10 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-06 (Asia/Taipei)
+最后更新时间: 2026-12-07 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R1 — Windows Process Containment & Data Integrity；A原生Job专项验收中，B事务和C revision/立即取消实现并行准备；DPR-04/05/07/08 保持 IN_PROGRESS；DESK-11 / DESK-12 未完成；P1-15 保持 BLOCKED
-项目总体进度: CLOSE-R1接管基线48ebbb8（CLOSE-R0本地稳定化断点），不是最终产品提交；CLOSE-R0的dc1ebe2远端基线与恢复SHA256证据保留为历史，本轮未访问或更新远端。Stage 1总体IN_PROGRESS，RC放行BLOCKED。
+当前进行中的任务: CLOSE-R1 接管复验收口完成（R1-A~E 在当前源码真实复跑通过）；CLOSE-R2（冻结源码/NSIS/打包运行时/交付）尚未开始；DPR-04/05/07/08 保持 IN_PROGRESS；DESK-11 / DESK-12 未完成；P1-15 保持 BLOCKED
+项目总体进度: 实际接管HEAD为b00af70（Prompt基线48ebbb8之后已有5个本地断点提交），本轮在其上建立9a0b924、4193c11及账本收口提交；全部提交仅在本地，远端desktop分支仍为dc1ebe2、main为02b3ea9，本轮未访问或更新远端。CLOSE-R1五个阶段经当前源码复验通过；Stage 1总体IN_PROGRESS，RC放行BLOCKED。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
@@ -18,9 +18,9 @@
 - 原 Cloudflare Web P0/AUDIT/P1/P2 和 DESK-01～10 的验证记录保留，当前源码结果另见 CLOSE-R0 检查。
 - 异步系统safeStorage、失败关闭/session-only、历史AES重新授权、SQLite迁移及事务/恢复；受控文件/审批/项目RPC已有实现，不宣称OS沙箱。
 - 205 PASS / 源码Electron 18 PASS 是上一轮历史结果，不是本次修改通过记录。
-尚未验证的功能: 原生Job完整产品验收、当前源码完整回归、Windows实机安装及安装后启动、真实外部LLM驱动Desktop Agent端到端。
+尚未验证的功能: NSIS打包运行时中的原生Job与真实原生对话框点击、Windows实机安装及安装后启动、Win10覆盖、真实外部LLM驱动Desktop Agent端到端。
 部署状态: 本次未部署、未打包、未推送；历史Windows CI和NSIS证据不代表本次修改通过。
-下一步行动: 按CLOSE-R1 A原生Job→B Run事务→C revision/取消→D集成→E Electron顺序执行并逐阶段本地提交；最终全量检查和账本收口后进入CLOSE-R2。当前不执行NSIS放行、真实付费API、push、merge或部署。
+下一步行动: 从CLOSE-R1收口提交之上开始CLOSE-R2：严格串行九条命令、冻结准确源码提交、构建全新NSIS、产物哈希与交付ZIP；安装/Win10/三家Provider分别独立授权。当前不执行NSIS放行、真实付费API、push、merge或部署。
 
 ---
 
@@ -2231,7 +2231,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：DESK-01, DESK-02, DESK-06, DESK-07
-测试结果：历史策略27项、文件/Git/进程12项、产品入口IPC15项及相关Electron场景通过，不继承为本次结果。旧taskkill路径曾证实detached后代存活；当前已有Win32 Job helper、ready/go/finish协议及ProcessSupervisor实际实现，完整原生Job产品验收仍未通过，强containment门槛仍未放行，本项保持IN_PROGRESS。
+测试结果：历史策略27项、文件/Git/进程12项、产品入口IPC15项及相关Electron场景通过，不继承为本次结果。旧taskkill路径曾证实detached后代存活；当前已有Win32 Job helper、ready/go/finish协议及ProcessSupervisor实际实现，完整原生Job产品验收仍未通过，强containment门槛仍未放行，本项保持IN_PROGRESS。2026-12-07接管复验：原生smoke 25/25、containment 20/20 + protocol 13/13、真实入口IPC 21/21、真实Electron窗口30/30在当前源码通过；NSIS打包运行时中的Job生命周期与真实原生对话框点击尚未执行，打包门槛未放行，本项保持IN_PROGRESS。
 缺陷：Projects在main直接执行；写入非默认审批；unknown tools策略、审批复用、进程树取消覆盖不足；cancel提前写终态。
 验收：Projects/Work受控子进程契约；默认禁止自主Shell；trusted项目执行明确授权且不冒充OS沙箱；逐次绑定审批；path/Junction/UNC/敏感文件防护；cancel清理后终态。
 
@@ -2240,7 +2240,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：DESK-03, DESK-05, DESK-06, DESK-07, P2-09 ~ P2-16
-测试结果：历史18项源码Electron通过，不作为本次修改通过记录。Chat/Projects/Work/Settings闭环、事务编辑、历史及interrupted恢复已有实现；本次需复验batch/transaction、revision与取消契约。高级编辑器语法能力、完整长压测及in-app备份仍未完成，本项保持IN_PROGRESS。
+测试结果：历史18项源码Electron通过，不作为本次修改通过记录。Chat/Projects/Work/Settings闭环、事务编辑、历史及interrupted恢复已有实现；本次需复验batch/transaction、revision与取消契约。高级编辑器语法能力、完整长压测及in-app备份仍未完成，本项保持IN_PROGRESS。2026-12-07接管复验：Run/Event真实SQLite 40/40、revision/审批78/78、取消15/15及源码Electron 30/30在当前源码通过；上述未完成项不变，本项保持IN_PROGRESS。
 验收：状态守卫/有序事件/崩溃interrupted无自动副作用重放；Chat编辑再生成/停止/错误/历史；Projects创建与打开分离/冲突/授权构建；Work审批/历史/结果交接；Settings真实状态与偏好。
 
 [ ] DPR-06 — 原生Provider协议与能力回归
@@ -2282,12 +2282,18 @@ CI：main及desktop/** push、PR至main、workflow_dispatch；source→package�
 [x] CLOSE-R1 — Windows Process Containment & Data Integrity Finalization
 阶段：DESKTOP-P1
 优先级：P0
-状态：DONE（本轮定向安全收口通过；全仓产品验收在R2，非RC放行）
-接管基线：48ebbb8（CLOSE-R0本地稳定化断点）；入口工作区干净，当前分支desktop/stage1-readiness。
-本次原生最终验证：25/25 smoke、20/20 containment、13/13 protocol，命令exit0；23个当前场景应急前后marker残留0、cleanupErrors空。实际JOB_LIST初始失败/第二次分配失败、owner/ancestor身份错误、Query/Terminate Win32 5、helper死亡独立HANDLE退出、nested/breakaway、并发隔离均通过；Electron真实退出另验。MSVC19.44.35217/SDK10.0.26100.0；x64仅KERNEL32依赖；生产不含故障注入宏。
-范围：初始CreateProcess Job assignment真实失败注入、Job稳定清理证明、Run终态/事务真实changes、revision/审批绑定、立即取消屏障、Windows smoke接入默认测试和CI。按A原生Job→B Run Repository→C revision/取消→D集成→E Electron顺序验收并本地提交。
-当前证据：初始注入build0、r1-a smoke3 PASS、containment筛选3 PASS/14未选；全仓实现期typecheck0。完整A及B–E/最终全量检查尚未确认，不以此提升DPR-04/05状态。
-边界：Job Objects不等于OS沙箱；普通revision不防御同账户恶意进程全部TOCTOU。P1-15及P3–P10规划保留；禁止push、merge main、部署、真实付费API；未通过P0不得进入安装包放行。
+状态：DONE（2026-12-07接管复验：R1-A~E在当前源码真实复跑全部通过；NSIS/安装/真实Provider属R2及独立门槛，非RC放行）
+接管基线：Prompt基线48ebbb8；实际接管HEAD b00af7088b0b9b8ea612b0a26d9b21bf1d1d99cf（其后已有5个本地断点1023b80/1422344/c3203e6/8032e29/b00af70），工作区仅tests/e2e/packaged.spec.ts一处未提交，staged与untracked为空；分支desktop/stage1-readiness。
+恢复快照：../EpoWork-recovery-close-r1-takeover-20261206T2254Z（新建，不复用旧R0快照）；48源码字节副本、二进制补丁、319原始证据、6交付文档、本地分支bundle；432/432 SHA256通过，manifest SHA256 ecba29c850bb81dcba6b70e0023f4355c0cfb13fa65e4df7fdd538210ec6e050；密钥筛查6处命中均为测试夹具或误报。
+R1-A Job Object：PASS。原生build --test exit0；smoke 25/25；containment 20/20 + protocol 13/13（b00af70上33/33，补强断言后再次33/33）；23场景报告passed、应急清理前后marker残留0、cleanupErrors 0。孙子进程改用release-file屏障 + 独立held-handle观察 + helper inspect成员证明；损坏helper的spawn UNKNOWN为同步异常（系统日志Wow64 1109记录加载器拒绝），现同时匹配ENOENT/stat与spawn错误并断言无残留进程；nested/breakaway在EpoWork Job直接目标上Win32 5拒绝，Node层held子进程出现在Job PID列表。
+Worker退出：17:45那次Worker异常退出的原始退出码未被保留、无法取回。本次调查：Application日志45天内无node/electron崩溃记录；当次23份场景报告残留0、cleanupErrors 0；旧代码两次完整复现（一次原样重现3个失败）Worker均存活；当前框架注入同样3个失败点 + 监视器下Worker exit0、无未捕获异常。推断为该次工具调用被外部中断/超时终止，非产品或测试缺陷——属证据推断，非直接观测。
+R1-B Run/Event：PASS。真实SQLite：Run repository 29 + 恢复11 = 40/40；终态拒新事件、精确重复inserted=false、冲突拒绝、seq连续、状态与事件同事务、影响行数校验、任意失败完整回滚、RAISE(ROLLBACK)不被二次回滚掩盖、双连接竞争、重启一致。
+R1-C Revision：PASS。local-executor 35 + agent-core 43 = 78/78；真实Executor入口IPC 21/21（revision-free覆盖拒绝、审批后revision变化拒绝旧审批、两个真实Executor进程互斥、崩溃写者锁不按PID回收）。
+R1-D Cancellation：PASS。确定性启动屏障/重复取消2 + protocol 13 = 15/15；真实入口IPC 21/21（队列取消、构建取消等待真实进程树退出、executor崩溃报告interrupted）。
+R1-E Product integration：PASS。build:desktop exit0；真实Electron窗口（Chromium sandbox开启）30/30，0 failed/skipped/flaky；Main正常/强制退出场景中Main、Executor、构建父进程与detached后代均在应急清理前被held-handle观察器确认消失。
+最终回归：在代码提交4193c11上严格串行执行七条命令，全部exit0：typecheck、lint、format:check、test（319 passed/3 live-gated skipped，内含smoke 25与containment 20 + protocol 13；23场景报告passed、残留0、cleanupErrors 0）、test:windows-job:smoke（25/25）、build:desktop、test:e2e（30 passed，0 failed/skipped/flaky）。账本写入后format:check与lint复跑均exit0；typecheck与测试未重复（无TypeScript输入变化）。
+本轮提交（仅本地）：9a0b924 损坏helper断言补强；4193c11 packaged验收改用实际Main PID（仅静态检查，打包执行属R2）；账本收口提交见git log。未push、未merge、未部署、未打包、未发真实Provider请求；未开始R2。
+边界：Job Objects不等于OS沙箱；普通revision不防御同账户恶意进程全部TOCTOU；SQLite原子事务不等于外部Shell/HTTP exactly-once；原子提交之后的取消不能撤销已保存文件。源码E2E以替换dialog.showMessageBox方式自动化原生确认，真实原生按钮点击仅在打包专用套件、本轮未执行。P1-15及P3–P10规划保留；未通过P0不得进入安装包放行。
 
 [ ] CLOSE-R0-RESUME — 本次中断保护与联合接口复验
 阶段：DESKTOP-P1
@@ -2305,5 +2311,5 @@ R1最终：数据122 PASS/6scope过滤、原生25 smoke+33完整suite、真实IP
 [ ] CLOSE-R2 — Frozen Source, NSIS, Packaged Runtime and Delivery
 阶段：DESKTOP-P1
 优先级：P0
-状态：IN_PROGRESS
+状态：IN_PROGRESS（2026-12-06曾在b00af70中间源码上跑过一次九命令串行检查并写交付说明草稿，均早于其后的源码变更，不是R2完成证据；NSIS未构建、源码未冻结、无交付产物。须从CLOSE-R1收口提交之上重新开始）
 范围：严格串行install --frozen-lockfile/typecheck/lint/format:check/test/db:migrate:local/build/build:desktop/test:e2e；通过后冻结准确源码提交、清空含义为外部归档旧release并构建全新NSIS、完整stdout/stderr及退出码、产物哈希/真实打包EXE/交付ZIP。不得以安装或Provider BLOCKED阻止独立交付；不得宣称Stage1 RC。
