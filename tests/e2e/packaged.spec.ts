@@ -166,7 +166,7 @@ async function authorizeBuild(
     button: "Run with my account permissions",
     projectRoot: rootPath,
     command,
-    action: "InvokePattern.Invoke",
+    action: expect.stringMatching(/^(?:InvokePattern\.Invoke|BM_CLICK)$/),
   });
   await expect(confirmation).not.toBeVisible();
 }

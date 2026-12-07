@@ -27,6 +27,67 @@ Stage B **PASS**, executed strictly serially on clean `121b5a8391db2d8a33210153d
 
 A capture-only failure before regression is preserved: the first evidence wrapper exited 1 on OneDrive `EPERM` replacing its own command index. The wrapper was changed to direct index writes and new output names. A subsequent checkpoint command exited 1 because Windows command-wrapper quoting split the commit message; the unchanged staged documentation was successfully committed using `git commit --file` in the separately logged `a3-*` attempt. No product implementation, test assertion or retry setting changed for either infrastructure failure. Packaging, packaged runtime, installation, remote CI and live Providers are still separate pending gates at this B checkpoint.
 
+## CLOSE-R2 C–F continuation — current packaged product evidence
+
+The NSIS build source is **`3489c72bdcc8fa22d1648163a88c3562c010b8f5`**, not dc1ebe2 or e0b4410. C/D records were present on disk on continuation and were checked before starting duplicate work. The resumed source was clean. Source/package manifests retain clean pre/post snapshots and identical tree SHA256 `b40d2872552eea42da0ba84e140847d97652f1d75c3bb2267b1b5a45c56357b0`. No product, dependency or configuration change was introduced during delivery.
+
+| Command / evidence                                     | Exit                  | Observed                                                                                                                                                                          |
+| ------------------------------------------------------ | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C `source` → `package` → `verify`, c-commands.json     | 0 / 0 / 0             | One wrapper-owned pnpm.cmd package:win; real 124723878-byte NSIS; clean source before/after                                                                                       |
+| C content audit initial c-05                           | 1                     | Audit-only Windows ASAR path spelling; corrected path.join, no package rerun                                                                                                      |
+| C content audit c2                                     | 0                     | ASAR 79 entries, no forbidden data/test executables; x64 external helper only KERNEL32.dll                                                                                        |
+| Resumed official verify c-resume-01                    | 0                     | Four original artifact hashes and clean source match                                                                                                                              |
+| Resumed evidence audit                                 | 0                     | 120 indexed log digests, four artifacts and 73 historical archive files match; its first unindexed utility invocation omitted archive release/ and threw ENOENT before correction |
+| D initial d                                            | 1                     | 1 passed / 2 failed / 2 explicit BLOCKED skips; external native-dialog timeouts                                                                                                   |
+| D diagnostic                                           | 1                     | Native-dialog observer timeout; nested dialog and CCPushButton / ControlType.Pane observed                                                                                        |
+| D d2                                                   | 1                     | 1 passed / 2 failed / 2 skips; InvokePattern/synchronous fallback still timed out; precise internal cause not established                                                         |
+| D d3 external harness                                  | 0                     | 3 passed / 2 authorization-blocked skipped, 1 worker/retries0                                                                                                                     |
+| D d4 pnpm typecheck / pnpm lint / pnpm format:check    | 0 / 0 / 0             | After tracked test-driver repair only                                                                                                                                             |
+| D d4 pnpm exec playwright test --workers=1 --retries=0 | 0                     | Normal repository entry, unchanged real packaged EXE: 3 passed / 2 skipped, 0 failed/flaky, 12:43:07.390Z–12:44:03.752Z                                                           |
+| D d4 process audit                                     | 0                     | No candidate/test/build residuals; external MCP services excluded; no process killed                                                                                              |
+| E read-only Sandbox preflight                          | 0                     | BLOCKED_OR_UNKNOWN: feature Enabled, HypervisorPresent=false; Windows11 Pro x64 client build26300, not elevated                                                                   |
+| E existing installation script without opt-in          | 1                     | Expected BLOCKED; no Setup/upgrade/uninstall, elevation or reboot                                                                                                                 |
+| F read-only remote/CI inspection                       | 0 for git, 127 for gh | Remote desktop dc1ebe2, remote main02b3ea9, neither workflow has current dispatch; no current head_sha run                                                                        |
+
+D runs the actual `win-unpacked/EpoCanvas AI Workspace.exe`, asserts app.isPackaged=true, and does not run an installed NSIS product. Passing core scenarios cover actual window/sandbox/IPC, SQLite integrity/restart, DPAPI ciphertext restart decrypt/rotate/delete, Projects create/open/edit/revision protection, exactly-once authorized builds, missing-key Chat/Work rejection, cancellation and held-handle detached-child cleanup with ASAR-external helper. Real-model Chat and complete Work approvals/result handoff are separately BLOCKED. No real Provider call, test-provider injection or product monkeypatch occurred.
+
+Only two tracked test files changed after the frozen package: fixtures/packaged.ts searches exact-PID descendants and validates title/project/command/button/class plus HWND parent/PID before asynchronous PostMessage BM_CLICK; packaged.spec.ts explicitly widens the expected driver action to include BM_CLICK. Product-behavior assertions remain. The earlier claim that no assertion changed would be inaccurate. Final B counts stay 319/3, 30 and25; the packaged suite is a separate five-case gate (3 PASS/2 BLOCKED SKIP), not added to source E2E counts.
+
+Exact original artifact/source manifest SHA256 values are `a2a77d910a368c6322d66472c9cb281ba599f491f1103014857c3b2b984295f3` and `d622a5c0732da4b1fca76e9cc6483f78812ea18510d148b85a9a9f45575f0b51`. The immutable build-source/evidence checkpoint is `../EpoWork-checkpoint-R2-CDEF-20261207T124002Z`, 732 verified records, manifest `4956125c16ef792fc9330be340391b4d2376b1cf4647525acdf9ff076e58b838`. Later delivery documents and driver commits do not relabel that build SHA. Raw current evidence remains in `test-results/close-r2-final-20261207T031517Z/`.
+
+## CLOSE-R2 G–H — complete internal candidate
+
+Delivered `delivery/EpoWork-Stage1-win-x64/` with Setup, ARTIFACT_MANIFEST.json, SHA256SUMS.txt and all six requested reports. Sanitized exports preserve accurate source/artifact hashes, original command times and exits; 38 local path/machine fields redacted, 69 text files screened without privacy/credential-shaped findings. Raw diagnostics, user databases/projects and real keys are excluded. Original build manifests are untouched.
+
+| Command / evidence     | Exit | Observed                                                                                                       |
+| ---------------------- | ---- | -------------------------------------------------------------------------------------------------------------- |
+| g-01 export            | 0    | Four artifact hashes rechecked; exact Setup copied; provenance/command records exported with original digests  |
+| g-02 ZIP attempt1      | 1    | Windows .NET backslash entry spelling rejected by archive validator; first ZIP/checksums preserved with SHA256 |
+| g-03 archive first ZIP | 0    | Independent recovery directory; hashes match before/after move; no deletion                                    |
+| g-04 ZIP attempt2      | 1    | Missing explicit System.IO.Compression assembly; failed before ZIP creation                                    |
+| g-05 final ZIP         | 0    | Explicit standard slash entries; all 71 archive files independently SHA256-verified                            |
+
+Setup `delivery/EpoWork-Stage1-win-x64/EpoCanvas AI Workspace Setup 0.1.0.exe`: 124723878 bytes, SHA256 `07a3930ba79e313dee88924acb29271444b370703e28354acef8a7248077a990`.
+
+ZIP `delivery/EpoWork-Stage1-win-x64.zip`: 124870985 bytes, SHA256 `f9c5f5e931e416f9abf8654b03bed80b350267e8db10af2463441769227542d8`; external `.zip.sha256` present. Both bind **3489c72bdcc8fa22d1648163a88c3562c010b8f5**, independent of subsequent documentation/test-tool commits.
+
+| Final gate          | Status                                                   |
+| ------------------- | -------------------------------------------------------- |
+| SOURCE_VERIFICATION | PASS                                                     |
+| PROCESS_CONTAINMENT | PASS within tested boundary                              |
+| DATA_INTEGRITY      | PASS                                                     |
+| CURRENT_STABILITY   | PASS                                                     |
+| PACKAGE_BUILD       | PASS                                                     |
+| PACKAGED_RUNTIME    | PASS_OFFLINE_CORE; model Chat/Work authorization BLOCKED |
+| INSTALLED_PRODUCT   | BLOCKED                                                  |
+| REMOTE_CI           | BLOCKED                                                  |
+| LIVE_PROVIDER       | BLOCKED                                                  |
+| STAGE1_RC           | BLOCKED                                                  |
+
+Final post-ledger checks h-01 through h-06 all exited 0: Prettier write, `pnpm lint`, `pnpm format:check`, `git diff --check`, final integrity audit and independent process inventory. The audit at `2026-12-07T13:06:05.148Z` matched 171 command-log digests, four original artifacts, all 71 delivery files, ZIP and external checksum. Exactly five documents and two validated test-driver files differ from the frozen build snapshot; no unverified product source change. Process audit found zero candidate/test/build residuals. Formatting of this final result entry and the local commit are captured separately under h-save-* without rerunning unchanged product tests.
+
+Only a local delivery/test-driver checkpoint is authorized. No push, dispatch, main merge, public release, real Provider request or daily-host installer operation occurred. After explicit push approval: `git push origin HEAD:refs/heads/desktop/stage1-readiness`; remote verification must inspect the actual new head_sha and artifacts rather than old main results. Separate isolated installation and three Provider approvals/budgets remain necessary.
+
 ## CLOSE-R1 continuation evidence correction (2026-12-07)
 
 Entry HEAD `0e4601db337ae9392c1107509de19fe1153afafe`, branch `desktop/stage1-readiness`; tracked, staged and untracked sets were empty. The handover's `48ebbb8` and 17/20 result describe an earlier state. All nine later local commits were retained. `git diff --name-status 4193c11 HEAD` lists only the five ledger/security/acceptance documents; production code, tests, configuration and lockfile are unchanged from the clean source recorded in `commands-final.json`.

@@ -66,6 +66,15 @@ export async function clickNativeExecutionButton(
   return powershell(`
 Add-Type -AssemblyName UIAutomationClient;
 Add-Type -AssemblyName UIAutomationTypes;
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class EpoNativeButton {
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+  [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam);
+}
+'@;
 $applicationPid = ${processId(pid)};
 $projectRoot = ${literal(projectRoot)};
 $command = ${literal(command)};
@@ -77,7 +86,7 @@ $titleCondition = [System.Windows.Automation.PropertyCondition]::new([System.Win
 $condition = [System.Windows.Automation.AndCondition]::new($pidCondition, $titleCondition);
 $clock = [Diagnostics.Stopwatch]::StartNew();
 while ($clock.ElapsedMilliseconds -lt 15000) {
-  $dialogs = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition);
+  $dialogs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition);
   if ($dialogs.Count -gt 1) { throw 'Multiple exact-PID authorization dialogs; refusing to click' }
   if ($dialogs.Count -eq 1) {
     $dialog = $dialogs.Item(0);
@@ -92,15 +101,21 @@ while ($clock.ElapsedMilliseconds -lt 15000) {
     }
     $buttonCondition = [System.Windows.Automation.AndCondition]::new(
       [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $buttonName),
-      [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button));
+      [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $applicationPid));
     $buttons = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition);
     if ($buttons.Count -gt 1) { throw 'Ambiguous authorization button; refusing to click' }
     if ($buttons.Count -eq 1 -and $buttons.Item(0).Current.IsEnabled) {
       $target = $buttons.Item(0);
       if ($target.Current.ProcessId -ne $applicationPid) { throw 'Authorization button PID mismatch' }
-      $pattern = $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern);
-      $evidence = [pscustomobject]@{ pid=$applicationPid; title=$dialog.Current.Name; button=$target.Current.Name; projectRoot=$projectRoot; command=$command; action='InvokePattern.Invoke'; elapsedMs=$clock.ElapsedMilliseconds };
-      $pattern.Invoke();
+      if ($target.Current.ClassName -ne 'CCPushButton') { throw 'Control is not the observed native push button' }
+      $dialogHandle = [IntPtr]::new($dialog.Current.NativeWindowHandle);
+      $buttonHandle = [IntPtr]::new($target.Current.NativeWindowHandle);
+      [uint32]$actualPid = 0;
+      [void][EpoNativeButton]::GetWindowThreadProcessId($buttonHandle, [ref]$actualPid);
+      if ($actualPid -ne $applicationPid -or -not [EpoNativeButton]::IsChild($dialogHandle, $buttonHandle)) { throw 'Native HWND ownership mismatch' }
+      $evidence = [pscustomobject]@{ pid=$applicationPid; title=$title; button=$buttonName; projectRoot=$projectRoot; command=$command; action='BM_CLICK'; elapsedMs=$clock.ElapsedMilliseconds };
+      [Console]::Error.WriteLine('AUTHORIZATION_VALIDATED=' + ($evidence | ConvertTo-Json -Compress));
+      if (-not [EpoNativeButton]::PostMessage($buttonHandle, 0xF5, [UIntPtr]::Zero, [IntPtr]::Zero)) { throw 'Native button click could not be posted' }
       ConvertTo-Json -InputObject $evidence -Compress;
       exit 0;
     }
@@ -108,7 +123,16 @@ while ($clock.ElapsedMilliseconds -lt 15000) {
   # Poll actual dialog/button state; there is no fixed delay before approval.
   Start-Sleep -Milliseconds 100;
 }
-throw 'Timed out waiting for the exact-PID native execution dialog and enabled button';
+$windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition);
+$diagnostic = @();
+foreach ($window in $windows) {
+  $controls = @();
+  foreach ($control in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+    $controls += [pscustomobject]@{name=$control.Current.Name; className=$control.Current.ClassName; pid=$control.Current.ProcessId; enabled=$control.Current.IsEnabled; type=$control.Current.ControlType.ProgrammaticName};
+  }
+  $diagnostic += [pscustomobject]@{name=$window.Current.Name; className=$window.Current.ClassName; pid=$window.Current.ProcessId; controls=$controls};
+}
+throw ('Native dialog timeout; exactPid=' + $applicationPid + '; windows=' + ($diagnostic | ConvertTo-Json -Depth 6 -Compress));
 `);
 }
 

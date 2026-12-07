@@ -4,8 +4,8 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-07 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R2 IN_PROGRESS：A/B完成，本轮十条串行回归全exit0，319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke；23当前Job场景无残留/清理错误，无Worker异常；C来源绑定NSIS下一步；DPR-04/05/07/08保持IN_PROGRESS
-项目总体进度: 本轮入口HEAD e0b4410ed419b570d8ae1986eea651cd9e479215、分支desktop/stage1-readiness、工作区干净。与最后完整通过源码4193c11相比仅五份文档变化，无未经验证的产品源码改动。CLOSE_R1=PASS（既有A~E功能证据及负责人本轮对历史UNKNOWN的裁决）；当前稳定性以本轮重新执行结果为准。原P3~P10与ADR-009保留，Stage1 RC仍BLOCKED。
+当前进行中的任务: CLOSE-R2内部测试候选已交付，完整NSIS/脱敏文档/71文件ZIP已校验；实际安装、当前远端CI、三家live待授权或环境；DPR-04/05/07/08保持IN_PROGRESS
+项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
@@ -18,9 +18,10 @@
 - 原 Cloudflare Web P0/AUDIT/P1/P2 和 DESK-01～10 的验证记录保留，当前源码结果另见 CLOSE-R0 检查。
 - 异步系统safeStorage、失败关闭/session-only、历史AES重新授权、SQLite迁移及事务/恢复；受控文件/审批/项目RPC已有实现，不宣称OS沙箱。
 - 205 PASS / 源码Electron 18 PASS 是上一轮历史结果，不是本次修改通过记录。
-尚未验证的功能: NSIS打包运行时中的原生Job与真实原生对话框点击、Windows实机安装及安装后启动、Win10覆盖、真实外部LLM驱动Desktop Agent端到端。
-部署状态: 本次未部署、未打包、未推送；历史Windows CI和NSIS证据不代表本次修改通过。
-下一步行动: 按本轮负责人指示执行CLOSE-R2 A~H；十条最终回归严格串行、单worker零重试、真实Provider授权关闭；通过后建立新源码断点并使用source→package→verify生成当前NSIS。历史Worker UNKNOWN保留，宿主安装/升级/卸载、付费API、push、merge或部署未获授权不执行。
+尚未验证的功能: 实际安装/升级/卸载与安装数据保留、Windows10覆盖、当前远端CI、真实外部LLM驱动Chat/Work完整闭环。实际打包核心已3 PASS/2授权BLOCKED skip，零残留。
+部署状态: 本轮已来源绑定构建NSIS并实际运行打包EXE；未安装、未推送、未合并、未部署或公开发布。
+下一步行动: 内部候选已交付并核验；仅用户批准后push当前desktop/stage1-readiness，核对准确head_sha与CI产物；在授权隔离系统补实际安装、分别Win10/11、升级/卸载保留；三家真实Provider另行授权预算。
+交付最终复核: h-01格式/h-02 lint/h-03 format:check/h-04 diff/h-05 integrity/h-06进程审计全部exit0；171命令日志摘要匹配、原始四产物与71交付文件及ZIP哈希一致；无未经验证产品改动或候选进程残留。
 
 ---
 
@@ -2231,7 +2232,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：DESK-01, DESK-02, DESK-06, DESK-07
-测试结果：历史策略27项、文件/Git/进程12项、产品入口IPC15项及相关Electron场景通过，不继承为本次结果。旧taskkill路径曾证实detached后代存活；当前已有Win32 Job helper、ready/go/finish协议及ProcessSupervisor实际实现，完整原生Job产品验收仍未通过，强containment门槛仍未放行，本项保持IN_PROGRESS。2026-12-07接管复验：原生smoke 25/25、containment 20/20 + protocol 13/13、真实入口IPC 21/21、真实Electron窗口30/30在当前源码通过；NSIS打包运行时中的Job生命周期与真实原生对话框点击尚未执行，打包门槛未放行，本项保持IN_PROGRESS。
+测试结果：旧taskkill路径的detached后代缺陷由Win32 Job helper替换。原子JOB_LIST+CREATE_SUSPENDED、ready/go/finish、禁止breakaway、held-HANDLE退出确认与空Job检查均有实现。当前smoke25/25、containment20/20+protocol13/13、真实入口IPC21/21、源码Electron30/30通过；23场景清理前后均零标记残留。实际打包EXE的原生授权与detached取消亦通过；分配失败fail-closed、嵌套Job及helper句柄关闭有真实WinAPI证据。结论限已测Win11运行环境，不代表Win10、安装版本或OS权限/文件/网络隔离；完整跨系统及安装门槛未齐，保持IN_PROGRESS。
 缺陷：Projects在main直接执行；写入非默认审批；unknown tools策略、审批复用、进程树取消覆盖不足；cancel提前写终态。
 验收：Projects/Work受控子进程契约；默认禁止自主Shell；trusted项目执行明确授权且不冒充OS沙箱；逐次绑定审批；path/Junction/UNC/敏感文件防护；cancel清理后终态。
 
@@ -2256,7 +2257,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：DESK-09, DESK-10, DESK-11, DESK-12
-测试结果：历史源码Electron18 PASS及NSIS脚本解析通过记录保留；本次修改没有对应远端CI通过记录，不继承历史E2E。真实NSIS安装、旧安装升级/卸载、Win10和Win11分别验收未执行；R0不打包，原生Job完整产品验收尚未通过，本项保持IN_PROGRESS。
+测试结果：当前源码Electron30/30零重试；3489c72来源绑定NSIS构建exit0，实际打包核心3 PASS/2真实模型BLOCKED skip，后续仅修验收驱动并复验通过。完整EXE/ASAR/helper及manifest哈希重新计算一致。未执行NSIS实际安装、升级/卸载、失败恢复与Win10/Win11分别安装；无当前远端CI，保持IN_PROGRESS。
 验收：G1-G13逐项证据；真实窗口截图；产物NSIS+SHA256+源码SHA；安装/首次启动/升级/卸载/Win10及Win11覆盖分别记录。未执行项保持BLOCKED。
 
 [ ] DPR-08 — Web回归、账本同步与阶段交付
@@ -2313,5 +2314,13 @@ R1最终：数据122 PASS/6scope过滤、原生25 smoke+33完整suite、真实IP
 [ ] CLOSE-R2 — Frozen Source, NSIS, Packaged Runtime and Delivery
 阶段：DESKTOP-P1
 优先级：P0
-状态：IN_PROGRESS（2026-12-07 A/B完成：干净121b5a8391db2d8a33210153d816cb5093d1da4d上的十条最终回归全exit0；319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke，计数不变；来源守卫额外5/5；23场景无残留/清理错误、无Worker异常；原始证据test-results/close-r2-final-20261207T031517Z/；下一步文档断点冻结并source→package→verify。NSIS/打包运行时尚未宣称通过）
+状态：INTERNAL_CANDIDATE_DELIVERED（2026-12-07 A/B/C通过，D实际打包核心通过；E实际安装/F当前远端CI/三家live仍BLOCKED；Stage1 RC=BLOCKED，非全部VERIFIED）
 范围：严格串行install --frozen-lockfile/typecheck/lint/format:check/test/db:migrate:local/build/build:desktop/test:e2e；通过后冻结准确源码提交、清空含义为外部归档旧release并构建全新NSIS、完整stdout/stderr及退出码、产物哈希/真实打包EXE/交付ZIP。不得以安装或Provider BLOCKED阻止独立交付；不得宣称Stage1 RC。
+源码/回归：B在121b5a8391db2d8a33210153d816cb5093d1da4d十条全exit0，319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke，基线计数不变；来源守卫5/5，23 Job报告清理前后残留/错误0，无Worker异常。构建SHA3489c72bdcc8fa22d1648163a88c3562c010b8f5与B仅四文档不同；sourceTreeSha256构建前后b40d2872552eea42da0ba84e140847d97652f1d75c3bb2267b1b5a45c56357b0且干净。
+NSIS：唯一一次package wrapper内部package:win exit0，官方verify多次exit0；Setup124723878 bytes，SHA256 07a3930ba79e313dee88924acb29271444b370703e28354acef8a7248077a990；helper外置ASAR，x64只导入KERNEL32.dll，无测试helper/probe；旧release73文件及旧交付已独立SHA256归档复验，没有删除。
+打包运行时：d3外部副本及d4仓库入口均3 PASS/2明确授权BLOCKED skip，单worker/retries0；窗口/app.isPackaged/IPC/SQLite/DPAPI重启/Projects revision/原生授权构建/取消Job后代通过，进程残留0。仅两份验收驱动同步Descendants+exact-PID/HWND BM_CLICK和动作期望；typecheck/lint/format全0，未改产品或重新打包。初始d/d2超时失败及诊断保留，d2精确内部原因未确立。
+真实安装：Windows11 Pro client x64 build26300非管理员；Sandbox Enabled但HypervisorPresent=false，未启动guest。只读preflight exit0，未带许可门控的安装调用exit1/BLOCKED，未执行Setup/升级/卸载/系统变更；Win10、Win11安装、Server当前CI均NOT_RUN。
+CI：本地desktop/** push、PR至main、dispatch、source→package→verify、Native Smoke/源码E2E/可弃用安装门控齐全；live ls-remote证实远端desktop仍dc1ebe2、main02b3ea9，远端默认workflow无dispatch；gh exit127。未push或dispatch。仅用户批准后执行git push origin HEAD:refs/heads/desktop/stage1-readiness并核对准确head_sha/jobs/产物。
+交付：delivery/EpoWork-Stage1-win-x64/含Setup、manifest、SHA256SUMS及六份必需报告；完整ZIP delivery/EpoWork-Stage1-win-x64.zip，124870985 bytes，71文件逐项哈希通过；ZIP SHA256 f9c5f5e931e416f9abf8654b03bed80b350267e8db10af2463441769227542d8；外部.sha256已生成。38处个人路径/主机字段脱敏，69文本筛查无问题；无个人DB/项目/key或原始诊断。第一次反斜线ZIP已哈希归档；后续缺.NET压缩程序集失败也保留，最终标准斜线ZIP通过。
+矩阵：SOURCE_VERIFICATION=PASS；PROCESS_CONTAINMENT=PASS（实际已测边界）；DATA_INTEGRITY=PASS；CURRENT_STABILITY=PASS；PACKAGE_BUILD=PASS；PACKAGED_RUNTIME=PASS_OFFLINE_CORE（2模型门槛BLOCKED）；INSTALLED_PRODUCT=BLOCKED；REMOTE_CI=BLOCKED；LIVE_PROVIDER=BLOCKED；STAGE1_RC=BLOCKED。
+证据：test-results/close-r2-final-20261207T031517Z/；构建源码及证据断点../EpoWork-checkpoint-R2-CDEF-20261207T124002Z，732/732；原artifact/source manifest哈希a2a77d910a368c6322d66472c9cb281ba599f491f1103014857c3b2b984295f3/d622a5c0732da4b1fca76e9cc6483f78812ea18510d148b85a9a9f45575f0b51，未覆盖或重绑。后补文档/测试驱动提交不改变安装包准确源码SHA。

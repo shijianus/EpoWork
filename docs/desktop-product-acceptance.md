@@ -4,11 +4,11 @@
 
 ## 总体结论
 
-**CLOSE-R2 IN_PROGRESS / CLOSE_R1=PASS（功能证据及负责人裁决）/ RC 放行 BLOCKED。** 本轮入口为干净分支 `desktop/stage1-readiness`、HEAD `e0b4410ed419b570d8ae1986eea651cd9e479215`。与最后完整通过的 `4193c11` 仅五份文档不同，无未验证产品源码变更。负责人本轮 FINAL DELIVERY 指示接受保留历史 Worker UNKNOWN 并进入 R2；不声称已补得其原始原因、code/signal。
+**CLOSE-R2 内部测试候选已交付 / CLOSE_R1=PASS（功能证据及负责人裁决）/ Stage1 RC=BLOCKED。** 二进制的准确源码为 `3489c72bdcc8fa22d1648163a88c3562c010b8f5`；干净源码上来源绑定 `source → package → verify` 全退出0，构建前后树哈希一致。NSIS Setup SHA256 为 `07a3930ba79e313dee88924acb29271444b370703e28354acef8a7248077a990`，124723878 bytes，未签名。没有重复打包或覆盖原始manifest。
 
-既有R1同源结果为smoke25/25、containment20/20 + protocol13/13、SQLite40/40、revision/审批78/78 + IPC21/21、取消15/15 + IPC21/21、源码Electron30/30及默认319 PASS / 3 live SKIP。本轮B已在干净 `121b5a8391db2d8a33210153d816cb5093d1da4d` 上重新串行执行十条完整回归，全部exit0，数量与基线一致；额外来源守卫5/5，23当前Job场景全部通过且清理前后残留0、清理错误0，无Worker异常。独立进程审计无候选产品/测试/构建残留。新证据目录为 `test-results/close-r2-final-20261207T031517Z/`。保存文档断点后以准确新SHA执行source→package→verify；当前尚未将NSIS/打包运行时记为通过。
+本轮十条串行回归在 `121b5a8391db2d8a33210153d816cb5093d1da4d` 全exit0：319 PASS/3 live SKIP、30/30源码E2E、25/25 Smoke，与基线一致；构建SHA仅后补四份文档。23当前Job场景无残留或清理错误，无Worker异常。实际win-unpacked EXE验收及修正驱动后的仓库入口复验均3 PASS/2授权BLOCKED skip，app.isPackaged=true，覆盖窗口/sandbox/IPC、SQLite/DPAPI重启、Projects revision、真实原生确认构建、取消和detached后代清理，后续进程残留0。此结果不代表NSIS实际安装或完整模型Chat/Work通过。证据目录 `test-results/close-r2-final-20261207T031517Z/`，交付目录 `delivery/EpoWork-Stage1-win-x64/`。
 
-历史Worker的缺失证据和原始失败均保留在TEST_REPORT.md，不再将通过重跑或缺失崩溃事件解释为原始原因已查明。实际安装、Win10/Win11覆盖、三家Provider及远端CI必须独立记录；DPR-04/05/07/08保持IN_PROGRESS，原P3–P10和ADR-009保留。
+构建后仅同步两份打包验收测试驱动并补文档；typecheck/lint/format及真实打包入口复验均通过。原生按钮操作期望由仅InvokePattern扩为允许BM_CLICK，保留实际授权目标和产品行为断言。历史Worker原始原因/code/signal仍未知，负责人接受保留进入R2，不重新归因。真实安装、Win10/11分别覆盖、三家live和当前远端CI仍BLOCKED；DPR-04/05/07/08及原P3～P10、ADR-009保留。
 
 原 Stage 1 初始 HEAD 为 `02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`。CLOSE-R0 从 `dc1ebe293b3171f3cc5de6850f319359f1d9dd7e` 恢复并建立 `48ebbb8` 本地断点，R1 入口分支 `desktop/stage1-readiness` 工作区干净；R1 不执行 fetch、push、merge main 或部署。环境为 Windows x64、OS build 10.0.26300、Node v24.14.0、pnpm 10.34.5；不外推为 Win10/Win11 全版本覆盖。
 
@@ -67,9 +67,9 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 | 项目                                     | 当前证据                                                                            | 结论                                                 |
 | ---------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | Windows 本机源码构建后的真实 Electron    | 2026-12-07 当前源码：sandbox、凭证、项目、任务、取消/崩溃/重启及 Job 生命周期自动化 | 30 PASS，0 failed/skipped/flaky（单 worker、零重试） |
-| 中文和空格的数据/项目目录                | fixture 使用真实中文及空格的数据/项目目录，已随上述 30 项执行                       | 源码通过；打包产物待复验                             |
-| Windows x64 NSIS                         | 尚未生成来源绑定的候选产物                                                          | R0/R1 不打包，待 R2 验收                             |
-| 实际安装后 EXE、非管理员启动、DPAPI 重启 | 验收脚本具备实际产物路径及 app.isPackaged 断言                                      | 尚未运行，BLOCKED                                    |
+| 中文和空格的数据/项目目录                | source30及packaged3使用实际中文/空格数据与项目目录                                  | 源码及打包核心通过；安装目录待验                     |
+| Windows x64 NSIS                         | source→package→verify绑定3489c72，真实Setup及四产物哈希核验                         | PASS，未签名内部候选                                 |
+| 实际安装后 EXE、非管理员启动、DPAPI 重启 | 非管理员win-unpacked EXE的DPAPI/SQLite重启已通过；Setup未运行                       | 打包核心PASS；实际安装BLOCKED                        |
 | 全新安装、旧版安装升级、异常安装、卸载   | 需要干净系统及旧安装基线；不能据打包结果推定                                        | BLOCKED                                              |
 | Windows 10 与 Windows 11 分别安装        | 当前仅一台宿主的源码窗口自动化                                                      | BLOCKED                                              |
 | 安装包签名                               | 未配置正式签名或公开发布                                                            | 仅内部未签名候选产物                                 |
@@ -79,7 +79,7 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 ## 安全边界与尚未放行项
 
 - 独立 Executor、路径规范化、最小环境和审批不是 OS 命令沙箱。默认受控模式不开放自主 Shell；用户授权的项目脚本仍可用本机账户权限访问项目外数据和网络。
-- 旧 taskkill 路径的历史探测证实父进程先退出时 detached 后代可能存活，探测后已独立清理。当前实际实现为 `windows-job.cpp`、`windows-job.ts` 与 ProcessSupervisor：目标挂入 Job 后再恢复，禁 breakaway，owner/ancestor 退出时清理并要求空 Job 确认。2026-12-07 在当前源码已验证的层级：已编译（MSVC 生产 helper、测试 helper 与 probe）、原生专项通过（smoke 25、containment 20 + protocol 13）、产品入口通过（真实 Executor IPC 21）、Electron 窗口通过（30 项，含 Main 正常/强制退出时的进程树回收）。未验证层级：NSIS 打包运行时中的 Job 生命周期、真实原生对话框点击、安装路径；不能宣称全部后代在任何环境下均可回收。Job 不隔离文件、网络或账号权限。
+- 旧 taskkill 路径的历史探测证实父进程先退出时 detached 后代可能存活，探测后已独立清理。当前实际实现为 `windows-job.cpp`、`windows-job.ts` 与 ProcessSupervisor：目标挂入 Job 后再恢复，禁 breakaway，owner/ancestor 退出时清理并要求空 Job 确认。2026-12-07 在当前源码已验证的层级：已编译（MSVC 生产 helper、测试 helper 与 probe）、原生专项通过（smoke 25、containment 20 + protocol 13）、产品入口通过（真实 Executor IPC 21）、Electron 窗口通过（30 项，含 Main 正常/强制退出时的进程树回收）。未验证层级：真实安装路径/升级/卸载及安装后的生命周期；R2已在打包EXE核心3场景中验证真实原生按钮、包内helper和detached取消，仓库入口复验通过。不能宣称全部后代在任何环境下均可回收。Job 不隔离文件、网络或账号权限。
 - 文件检查拒绝路径穿越、UNC/ADS/特殊路径、junction/symlink、硬链接及受保护文件；仍不证明能够防御同账户恶意进程在校验与操作间替换目录的所有竞态。
 - Windows DPAPI 不防御同一用户权限下所有恶意进程。系统存储不可用时拒绝持久化；不会启用可预测软件密钥 fallback。
 - 任务中断后仅恢复历史和 interrupted 状态，不自动重放副作用。数据维护恢复到新目录，原数据保留。
@@ -88,7 +88,7 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 
 ## 最少后续操作
 
-1. CLOSE-R2按A~H执行：负责人接受保留历史Worker UNKNOWN，当前源码必须通过新串行回归及来源绑定NSIS/打包EXE验收；所有原始失败与未知原因继续保留。
+1. 内部候选交付已完成：`delivery/EpoWork-Stage1-win-x64/`及ZIP，Setup SHA256 `07a3930ba79e313dee88924acb29271444b370703e28354acef8a7248077a990`；ZIP SHA256 `f9c5f5e931e416f9abf8654b03bed80b350267e8db10af2463441769227542d8`，71文件逐项核验。仅用户批准后push当前desktop分支，再核对准确head_sha的CI，不能借用旧main。
 2. 在另行安排的可弃用干净 Windows 环境，对准确源码 SHA/安装包 manifest 执行实际安装验收；另补 Windows 10、升级、异常退出/安装与卸载覆盖。保留 `source → package → verify` 来源绑定流程，不能复用旧安装包生成新manifest。
 3. 分别批准三家 Provider 的凭证、请求/Token/费用预算，再执行 live 小额协议验收及完整安装产物 AI 编程工作流。不要把真实 key 写入日志、Git 或聊天内容。
 4. 只有剩余门槛都有当前源码对应证据后才评估 Stage 1 RC；原始 P3–P10 后续路线继续保留。
