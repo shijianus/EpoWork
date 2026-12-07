@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-07 (Asia/Taipei)
 
+## CLOSE-R2 FINAL DELIVERY — current execution (2026-12-07)
+
+Stage A entry: clean branch `desktop/stage1-readiness`, HEAD `e0b4410ed419b570d8ae1986eea651cd9e479215`; `git diff 4193c11..HEAD --stat` contains only five documentation files. No unverified product, test, configuration or lockfile change was found. The project owner's current instruction accepts proceeding with the historical Worker UNKNOWN retained. **CLOSE_R1=PASS** records that disposition together with the prior A–E functional passes, without claiming the missing historical cause/code/signal was recovered. Earlier historical sections below remain intact.
+
+Current host: Windows 11 Pro x64 client, version 10.0.26300, build 26300 (not Windows Server or Windows 10). Node v24.14.0 and pnpm 10.34.5. Startup Git/version/CIM commands exited 0. Existing Playwright-related Node processes are MCP services; no repository build/test process was identified at entry and no process was killed. Sanitized process inventory: `test-results/close-r2-final-20261207T031517Z/processes-entry.json`.
+
+Stage B has not yet run. The first local evidence-wrapper invocation exited 1 before launching its first command: Node reported `EPERM` while replacing `a-commands.json` by rename in the OneDrive workspace. Its partial files are preserved. The evidence-only wrapper now writes its command index directly; the repeat uses distinct `a2-*` output names. No product source or test was changed for this capture failure. Its baseline is **319 PASS / 3 live SKIP**, **30/30 source Electron E2E**, **25/25 native Smoke**. All new commands will run sequentially, with real Provider flags explicitly disabled, keys removed from the child environment, and complete stdout/stderr, timestamps, command exit codes and hashes retained in the fresh evidence directory. Packaging, packaged runtime, actual installation, remote CI and live Providers remain independent unexecuted gates at this checkpoint.
+
 ## CLOSE-R1 continuation evidence correction (2026-12-07)
 
 Entry HEAD `0e4601db337ae9392c1107509de19fe1153afafe`, branch `desktop/stage1-readiness`; tracked, staged and untracked sets were empty. The handover's `48ebbb8` and 17/20 result describe an earlier state. All nine later local commits were retained. `git diff --name-status 4193c11 HEAD` lists only the five ledger/security/acceptance documents; production code, tests, configuration and lockfile are unchanged from the clean source recorded in `commands-final.json`.

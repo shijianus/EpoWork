@@ -4,8 +4,8 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-07 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R1 继续核验 IN_PROGRESS：A 功能测试已有同源 PASS，但原始 Vitest Worker 终止原因/code/signal 缺直接证据，R1-A 按明确验收要求 BLOCKED；B~E 既有同源 PASS 保留，本轮不推进后续阶段或 R2；DPR-04/05/07/08 保持 IN_PROGRESS
-项目总体进度: 本次继续会话接管HEAD为0e4601db337ae9392c1107509de19fe1153afafe，工作区干净。相对已执行完整回归的源码4193c11仅五份文档变更；既有功能PASS经原始日志、源码及SHA256核验保留。历史Worker终止原因缺直接记录，先前排除崩溃/产品/测试原因的措辞已撤回，CLOSE-R1恢复IN_PROGRESS。没有访问或更新远端；Stage 1总体IN_PROGRESS，RC放行BLOCKED。
+当前进行中的任务: CLOSE-R2 IN_PROGRESS：2026-12-07按项目负责人FINAL DELIVERY指示进入A~H；历史Worker UNKNOWN保留并由负责人接受进入R2，不声称原因已经查明；当前源码完整串行回归与来源绑定NSIS待执行；DPR-04/05/07/08保持IN_PROGRESS
+项目总体进度: 本轮入口HEAD e0b4410ed419b570d8ae1986eea651cd9e479215、分支desktop/stage1-readiness、工作区干净。与最后完整通过源码4193c11相比仅五份文档变化，无未经验证的产品源码改动。CLOSE_R1=PASS（既有A~E功能证据及负责人本轮对历史UNKNOWN的裁决）；当前稳定性以本轮重新执行结果为准。原P3~P10与ADR-009保留，Stage1 RC仍BLOCKED。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
@@ -20,7 +20,7 @@
 - 205 PASS / 源码Electron 18 PASS 是上一轮历史结果，不是本次修改通过记录。
 尚未验证的功能: NSIS打包运行时中的原生Job与真实原生对话框点击、Windows实机安装及安装后启动、Win10覆盖、真实外部LLM驱动Desktop Agent端到端。
 部署状态: 本次未部署、未打包、未推送；历史Windows CI和NSIS证据不代表本次修改通过。
-下一步行动: 继续CLOSE-R1-A的Worker历史终止调查；需要原始调用终止记录或同时期进程/崩溃trace，现存泛化错误不能恢复code/signal。A证据门槛未满足前不推进后续阶段。本轮不执行R2、NSIS、安装、真实付费API、push、merge或部署。
+下一步行动: 按本轮负责人指示执行CLOSE-R2 A~H；十条最终回归严格串行、单worker零重试、真实Provider授权关闭；通过后建立新源码断点并使用source→package→verify生成当前NSIS。历史Worker UNKNOWN保留，宿主安装/升级/卸载、付费API、push、merge或部署未获授权不执行。
 
 ---
 
@@ -2279,10 +2279,10 @@
 CI：main及desktop/** push、PR至main、workflow_dispatch；source→package→verify→离线E2E→显式可弃用Windows安装验收；contents:read；未push或dispatch，没有本次远端通过记录。
 验收：仅完成本地恢复/集成和工程检查，不提升任何WIP产品门槛为VERIFIED；建立本地断点提交后停止新增范围，进入CLOSE-R1。
 
-[ ] CLOSE-R1 — Windows Process Containment & Data Integrity Finalization
+[x] CLOSE-R1 — Windows Process Containment & Data Integrity Finalization
 阶段：DESKTOP-P1
 优先级：P0
-状态：IN_PROGRESS（2026-12-07继续核验：A功能专项及B~E已有同源PASS保留；原始Worker退出原因/code/signal缺直接证据，按明确验收门槛R1-A BLOCKED，撤回整体DONE；本轮不推进后续阶段或R2）
+状态：PASS（2026-12-07 R2 FINAL DELIVERY负责人指示接受既有A~E功能证据及历史Worker UNKNOWN进入R2；不声称查明原始原因/code/signal。以下继续核验的BLOCKED归因记录是本轮裁决前历史记录）
 接管基线：Prompt基线48ebbb8；实际接管HEAD b00af7088b0b9b8ea612b0a26d9b21bf1d1d99cf（其后已有5个本地断点1023b80/1422344/c3203e6/8032e29/b00af70），工作区仅tests/e2e/packaged.spec.ts一处未提交，staged与untracked为空；分支desktop/stage1-readiness。
 恢复快照：../EpoWork-recovery-close-r1-takeover-20261206T2254Z（新建，不复用旧R0快照）；48源码字节副本、二进制补丁、319原始证据、6交付文档、本地分支bundle；432/432 SHA256通过，manifest SHA256 ecba29c850bb81dcba6b70e0023f4355c0cfb13fa65e4df7fdd538210ec6e050；密钥筛查6处命中均为测试夹具或误报。
 R1-A Job Object：功能证据PASS；完整验收BLOCKED（历史Worker原因缺直接记录）。原生build --test exit0；smoke 25/25；containment 20/20 + protocol 13/13（b00af70上33/33，补强断言后再次33/33）；23场景报告passed、应急清理前后marker残留0、cleanupErrors 0。孙子进程改用release-file屏障 + 独立held-handle观察 + helper inspect成员证明；损坏helper的spawn UNKNOWN为同步异常（系统日志Wow64 1109记录加载器拒绝），现同时匹配ENOENT/stat与spawn错误并断言无残留进程；nested/breakaway在EpoWork Job直接目标上Win32 5拒绝，Node层held子进程出现在Job PID列表。
@@ -2313,5 +2313,5 @@ R1最终：数据122 PASS/6scope过滤、原生25 smoke+33完整suite、真实IP
 [ ] CLOSE-R2 — Frozen Source, NSIS, Packaged Runtime and Delivery
 阶段：DESKTOP-P1
 优先级：P0
-状态：TODO（本轮不开始；2026-12-06在b00af70中间源码上的九命令与交付草稿只作历史记录，不代表R2执行或完成；NSIS未构建、源码未冻结、无交付产物。CLOSE-R1-A证据门槛仍BLOCKED）
+状态：IN_PROGRESS（2026-12-07按负责人最终交付指示开始A~H；A入口干净HEAD e0b4410，与R1完整通过4193c11仅文档变化；当前回归、来源绑定NSIS与打包运行时尚待本轮执行，不能继承旧草稿为完成）
 范围：严格串行install --frozen-lockfile/typecheck/lint/format:check/test/db:migrate:local/build/build:desktop/test:e2e；通过后冻结准确源码提交、清空含义为外部归档旧release并构建全新NSIS、完整stdout/stderr及退出码、产物哈希/真实打包EXE/交付ZIP。不得以安装或Provider BLOCKED阻止独立交付；不得宣称Stage1 RC。

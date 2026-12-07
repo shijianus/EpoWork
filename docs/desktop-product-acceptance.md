@@ -4,13 +4,11 @@
 
 ## 总体结论
 
-**CLOSE-R1 IN_PROGRESS / R1-A 证据门槛 BLOCKED / RC 放行 BLOCKED。** 本次继续会话的实际 HEAD 是 `0e4601db337ae9392c1107509de19fe1153afafe`，工作区、索引及 untracked 为空；相对通过回归的源码 `4193c11` 仅五份文档变化。修改前已独立封存223份源码和368份原始证据，630/630 SHA256通过；前两份R1快照432/432及394/394亦重新校验一致。
+**CLOSE-R2 IN_PROGRESS / CLOSE_R1=PASS（功能证据及负责人裁决）/ RC 放行 BLOCKED。** 本轮入口为干净分支 `desktop/stage1-readiness`、HEAD `e0b4410ed419b570d8ae1986eea651cd9e479215`。与最后完整通过的 `4193c11` 仅五份文档不同，无未验证产品源码变更。负责人本轮 FINAL DELIVERY 指示接受保留历史 Worker UNKNOWN 并进入 R2；不声称已补得其原始原因、code/signal。
 
-2026-12-06 从 `48ebbb8` 恢复并建立1023b80、1422344、c3203e6、8032e29、b00af70本地断点；其后9a0b924及4193c11补强测试。在这些未变化的源码上，既有真实执行记录仍有效：smoke25/25、containment20/20 + protocol13/13、真实SQLite40/40、revision/审批78/78 + 实际Executor IPC21/21、取消15/15 + IPC21/21、源码Electron30/30，最终七条串行回归exit0（默认319 passed/3 live-gated skipped）。本次逐字节和哈希核验了这些原始记录，没有重新执行这些测试。原始17 PASS/3 FAIL、24项smoke和后续修复记录均保留。
+既有R1同源结果为smoke25/25、containment20/20 + protocol13/13、SQLite40/40、revision/审批78/78 + IPC21/21、取消15/15 + IPC21/21、源码Electron30/30及默认319 PASS / 3 live SKIP。本轮重新串行执行完整回归，随后以新的实际源码断点执行来源绑定NSIS、verify、真实打包EXE验收及完整交付。新证据目录为 `test-results/close-r2-final-20261207T031517Z/`；当前A断点尚未宣称这些后续步骤通过。
 
-2026-12-06 的原始 Vitest Worker 日志只有泛化错误，未记录退出code/signal、完整Worker stderr或终止来源。无node/electron崩溃事件不能排除崩溃；旧提交15+10项诊断并非原始Prompt2的20+13源码，注入故障的监视器还改变了异常处理。外部中断/超时只是候选解释，之前“排除原生崩溃/产品或测试原因”的措辞已撤回。按本轮必须取得完整退出原因的明确门槛，R1-A仍BLOCKED，不能宣告CLOSE-R1完成；需原始调用终止记录或同时期进程/崩溃trace才能补足。B~E既有同源PASS保留，本轮不推进后续阶段。完整修正见TEST_REPORT.md。
-
-NSIS 打包运行时、真实原生对话框点击、真实安装与三家 Provider 仍未通过，本轮未开始 R2。DPR-04/05/07/08 保持独立 IN_PROGRESS。
+历史Worker的缺失证据和原始失败均保留在TEST_REPORT.md，不再将通过重跑或缺失崩溃事件解释为原始原因已查明。实际安装、Win10/Win11覆盖、三家Provider及远端CI必须独立记录；DPR-04/05/07/08保持IN_PROGRESS，原P3–P10和ADR-009保留。
 
 原 Stage 1 初始 HEAD 为 `02b3ea925e00d1afd24d10093dbbd0a8f94ec5e1`。CLOSE-R0 从 `dc1ebe293b3171f3cc5de6850f319359f1d9dd7e` 恢复并建立 `48ebbb8` 本地断点，R1 入口分支 `desktop/stage1-readiness` 工作区干净；R1 不执行 fetch、push、merge main 或部署。环境为 Windows x64、OS build 10.0.26300、Node v24.14.0、pnpm 10.34.5；不外推为 Win10/Win11 全版本覆盖。
 
@@ -90,7 +88,7 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 
 ## 最少后续操作
 
-1. CLOSE-R1 保持 IN_PROGRESS：先补足原始 Worker 退出原因的直接证据；现存通过记录不替代此项调查。R2 本轮不开始。
+1. CLOSE-R2按A~H执行：负责人接受保留历史Worker UNKNOWN，当前源码必须通过新串行回归及来源绑定NSIS/打包EXE验收；所有原始失败与未知原因继续保留。
 2. 在另行安排的可弃用干净 Windows 环境，对准确源码 SHA/安装包 manifest 执行实际安装验收；另补 Windows 10、升级、异常退出/安装与卸载覆盖。保留 `source → package → verify` 来源绑定流程，不能复用旧安装包生成新manifest。
 3. 分别批准三家 Provider 的凭证、请求/Token/费用预算，再执行 live 小额协议验收及完整安装产物 AI 编程工作流。不要把真实 key 写入日志、Git 或聊天内容。
 4. 只有剩余门槛都有当前源码对应证据后才评估 Stage 1 RC；原始 P3–P10 后续路线继续保留。
