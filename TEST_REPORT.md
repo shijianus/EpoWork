@@ -8,7 +8,24 @@ Stage A entry: clean branch `desktop/stage1-readiness`, HEAD `e0b4410ed419b570d8
 
 Current host: Windows 11 Pro x64 client, version 10.0.26300, build 26300 (not Windows Server or Windows 10). Node v24.14.0 and pnpm 10.34.5. Startup Git/version/CIM commands exited 0. Existing Playwright-related Node processes are MCP services; no repository build/test process was identified at entry and no process was killed. Sanitized process inventory: `test-results/close-r2-final-20261207T031517Z/processes-entry.json`.
 
-Stage B has not yet run. The first local evidence-wrapper invocation exited 1 before launching its first command: Node reported `EPERM` while replacing `a-commands.json` by rename in the OneDrive workspace. Its partial files are preserved. The evidence-only wrapper now writes its command index directly; the repeat uses distinct `a2-*` output names. No product source or test was changed for this capture failure. Its baseline is **319 PASS / 3 live SKIP**, **30/30 source Electron E2E**, **25/25 native Smoke**. All new commands will run sequentially, with real Provider flags explicitly disabled, keys removed from the child environment, and complete stdout/stderr, timestamps, command exit codes and hashes retained in the fresh evidence directory. Packaging, packaged runtime, actual installation, remote CI and live Providers remain independent unexecuted gates at this checkpoint.
+Stage B **PASS**, executed strictly serially on clean `121b5a8391db2d8a33210153d816cb5093d1da4d`, from `2026-12-07T03:21:22.906Z` through the final Electron run. All ten commands exited 0 with no termination signal. `b-commands.json` retains exact commands, UTC times, stdout/stderr and 30 verified log digests. All four live authorization flags were explicitly `0`, API keys and inherited acceptance configuration were removed from child environments. No paid request was authorized.
+
+| Command                          | Exit | Observed                                                                                  |
+| -------------------------------- | ---- | ----------------------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile` | 0    | Locked workspace dependencies installed                                                   |
+| `pnpm typecheck`                 | 0    | All workspace checks passed                                                               |
+| `pnpm lint`                      | 0    | No lint error                                                                             |
+| `pnpm format:check`              | 0    | All matched files formatted                                                               |
+| `pnpm test`                      | 0    | 319 passed / 3 live skipped of 322; pre-suite native smoke 25 passed                      |
+| `pnpm test:windows-job:smoke`    | 0    | 25 passed                                                                                 |
+| `pnpm db:migrate:local`          | 0    | Local migration command completed                                                         |
+| `pnpm build`                     | 0    | Workspace build completed                                                                 |
+| `pnpm build:desktop`             | 0    | Renderer/Main/preload/Executor and production helper built                                |
+| `pnpm test:e2e`                  | 0    | Real source Electron windows: 30 passed, 0 failed/skipped/flaky; one worker, zero retries |
+
+`b-regression-audit.json` confirms unchanged baseline counts, sequential command times, no Worker anomaly and 23 current native containment reports all passed, with zero marked residuals before/after emergency cleanup and zero cleanup errors. Current reports and source Electron outputs were copied into this session's evidence directory before packaging. `b-process-audit.json` found zero candidate/test/build residual processes; external Playwright MCP services were excluded by identity. Additional `node --test scripts/desktop-acceptance.test.mjs` passed 5/5, exit 0; these are separate checks, not added to 319. Node SQLite experimental, bundle-size and CJS `import.meta` warnings remain in original logs and are not test failures.
+
+A capture-only failure before regression is preserved: the first evidence wrapper exited 1 on OneDrive `EPERM` replacing its own command index. The wrapper was changed to direct index writes and new output names. A subsequent checkpoint command exited 1 because Windows command-wrapper quoting split the commit message; the unchanged staged documentation was successfully committed using `git commit --file` in the separately logged `a3-*` attempt. No product implementation, test assertion or retry setting changed for either infrastructure failure. Packaging, packaged runtime, installation, remote CI and live Providers are still separate pending gates at this B checkpoint.
 
 ## CLOSE-R1 continuation evidence correction (2026-12-07)
 

@@ -4,7 +4,7 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-07 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R2 IN_PROGRESS：2026-12-07按项目负责人FINAL DELIVERY指示进入A~H；历史Worker UNKNOWN保留并由负责人接受进入R2，不声称原因已经查明；当前源码完整串行回归与来源绑定NSIS待执行；DPR-04/05/07/08保持IN_PROGRESS
+当前进行中的任务: CLOSE-R2 IN_PROGRESS：A/B完成，本轮十条串行回归全exit0，319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke；23当前Job场景无残留/清理错误，无Worker异常；C来源绑定NSIS下一步；DPR-04/05/07/08保持IN_PROGRESS
 项目总体进度: 本轮入口HEAD e0b4410ed419b570d8ae1986eea651cd9e479215、分支desktop/stage1-readiness、工作区干净。与最后完整通过源码4193c11相比仅五份文档变化，无未经验证的产品源码改动。CLOSE_R1=PASS（既有A~E功能证据及负责人本轮对历史UNKNOWN的裁决）；当前稳定性以本轮重新执行结果为准。原P3~P10与ADR-009保留，Stage1 RC仍BLOCKED。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
@@ -2313,5 +2313,5 @@ R1最终：数据122 PASS/6scope过滤、原生25 smoke+33完整suite、真实IP
 [ ] CLOSE-R2 — Frozen Source, NSIS, Packaged Runtime and Delivery
 阶段：DESKTOP-P1
 优先级：P0
-状态：IN_PROGRESS（2026-12-07按负责人最终交付指示开始A~H；A入口干净HEAD e0b4410，与R1完整通过4193c11仅文档变化；当前回归、来源绑定NSIS与打包运行时尚待本轮执行，不能继承旧草稿为完成）
+状态：IN_PROGRESS（2026-12-07 A/B完成：干净121b5a8391db2d8a33210153d816cb5093d1da4d上的十条最终回归全exit0；319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke，计数不变；来源守卫额外5/5；23场景无残留/清理错误、无Worker异常；原始证据test-results/close-r2-final-20261207T031517Z/；下一步文档断点冻结并source→package→verify。NSIS/打包运行时尚未宣称通过）
 范围：严格串行install --frozen-lockfile/typecheck/lint/format:check/test/db:migrate:local/build/build:desktop/test:e2e；通过后冻结准确源码提交、清空含义为外部归档旧release并构建全新NSIS、完整stdout/stderr及退出码、产物哈希/真实打包EXE/交付ZIP。不得以安装或Provider BLOCKED阻止独立交付；不得宣称Stage1 RC。

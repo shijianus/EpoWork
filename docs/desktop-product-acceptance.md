@@ -6,7 +6,7 @@
 
 **CLOSE-R2 IN_PROGRESS / CLOSE_R1=PASS（功能证据及负责人裁决）/ RC 放行 BLOCKED。** 本轮入口为干净分支 `desktop/stage1-readiness`、HEAD `e0b4410ed419b570d8ae1986eea651cd9e479215`。与最后完整通过的 `4193c11` 仅五份文档不同，无未验证产品源码变更。负责人本轮 FINAL DELIVERY 指示接受保留历史 Worker UNKNOWN 并进入 R2；不声称已补得其原始原因、code/signal。
 
-既有R1同源结果为smoke25/25、containment20/20 + protocol13/13、SQLite40/40、revision/审批78/78 + IPC21/21、取消15/15 + IPC21/21、源码Electron30/30及默认319 PASS / 3 live SKIP。本轮重新串行执行完整回归，随后以新的实际源码断点执行来源绑定NSIS、verify、真实打包EXE验收及完整交付。新证据目录为 `test-results/close-r2-final-20261207T031517Z/`；当前A断点尚未宣称这些后续步骤通过。
+既有R1同源结果为smoke25/25、containment20/20 + protocol13/13、SQLite40/40、revision/审批78/78 + IPC21/21、取消15/15 + IPC21/21、源码Electron30/30及默认319 PASS / 3 live SKIP。本轮B已在干净 `121b5a8391db2d8a33210153d816cb5093d1da4d` 上重新串行执行十条完整回归，全部exit0，数量与基线一致；额外来源守卫5/5，23当前Job场景全部通过且清理前后残留0、清理错误0，无Worker异常。独立进程审计无候选产品/测试/构建残留。新证据目录为 `test-results/close-r2-final-20261207T031517Z/`。保存文档断点后以准确新SHA执行source→package→verify；当前尚未将NSIS/打包运行时记为通过。
 
 历史Worker的缺失证据和原始失败均保留在TEST_REPORT.md，不再将通过重跑或缺失崩溃事件解释为原始原因已查明。实际安装、Win10/Win11覆盖、三家Provider及远端CI必须独立记录；DPR-04/05/07/08保持IN_PROGRESS，原P3–P10和ADR-009保留。
 
