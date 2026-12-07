@@ -92,3 +92,5 @@ CLOSE-R0 本地工程阶段完成：锁定安装、TypeScript、Lint、Format �
 2. 在另行安排的可弃用干净 Windows 环境，对准确源码 SHA/安装包 manifest 执行实际安装验收；另补 Windows 10、升级、异常退出/安装与卸载覆盖。保留 `source → package → verify` 来源绑定流程，不能复用旧安装包生成新manifest。
 3. 分别批准三家 Provider 的凭证、请求/Token/费用预算，再执行 live 小额协议验收及完整安装产物 AI 编程工作流。不要把真实 key 写入日志、Git 或聊天内容。
 4. 只有剩余门槛都有当前源码对应证据后才评估 Stage 1 RC；原始 P3–P10 后续路线继续保留。
+
+最终独立哈希复核（2026-12-07）：原始18a4e6c3仍在提交链中；四份实际产物、原始source/artifact manifest、70个交付清单文件与ZIP内71条目重新核验一致；159份当时已索引命令日志digest一致。最终进程扫描无候选/测试/helper/构建残留。详见test-results/closure-final-20261207/，本次只读复核没有重复测试或打包。二进制来源仍为3489c72；上一轮无NSIS/最终退出码的打包不补写为成功；安装、跨Windows版本、真实Provider与Stage1 RC仍BLOCKED。
