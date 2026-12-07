@@ -26,13 +26,17 @@ R2 内部 Setup 的构建来源仍是 `3489c72bdcc8fa22d1648163a88c3562c010b8f5`
 
 1. 构建机使用原 `scripts/desktop-acceptance.mjs verify`，需要精确 Git 工作树快照及 NSIS、主EXE、ASAR、原生helper四类产物，全部安全检查维持原样。仅下载旧CI的Setup和manifest无法执行这层完整验证。
 2. 独立验收机使用 `scripts/desktop-independent-verify.mjs verify`，显式提供可信来源的完整source SHA、Setup SHA256、manifest SHA256，核对四类产物及可选已安装目录的三文件size/hash。该工具验证所pin字节的一致性，不重建源码、不证明manifest真实性或Authenticode。新CI成功候选上传这四类文件、受控manifest、验证工具和有限验收摘要；失败仅上传固定结构的失败摘要。
-3. 普通用户使用 PowerShell `Get-FileHash -Algorithm SHA256`，将下载Setup/ZIP与独立可信渠道的预期SHA256比较；仅证明下载完整性。产品启动不需要用户安装Node或pnpm；独立验证工具自身使用Node。Git/Node/npm等项目构建工具链另行检测，缺少时应明确列出，不能宣称所有项目无需外部工具即可构建。
+3. 普通用户使用 PowerShell `Get-FileHash -Algorithm SHA256`，将下载Setup/ZIP与独立可信渠道的预期SHA256比较；仅证明下载完整性。产品使用内置Electron/Node运行时，启动设计不要求另装Node、pnpm或MSVC；无开发工具的干净环境行为待R3B实测。独立验证工具自身使用Node。Git/Node/npm等项目构建工具链另行检测，缺少时应明确列出，不能宣称所有项目无需外部工具即可构建。
 
 已观察的开发/验收工具运行版本为 CI Node22.23.5、pnpm10.34.5，以及本地 Node24.14.0；未升级依赖，不据此推定所有22/24小版本或无开发工具的系统都已实测。Actions内部运行其JavaScript action的Node24与setup-node提供的项目Node22是两层版本。
 
 CLOSE-R3B入口：用户批准后推送本轮本地准确提交，核对新run的head_sha与安装步骤；在授权干净Win11/Win10 x64环境分别补可见向导、默认目录、普通用户、实际快捷方式、默认数据目录、无开发工具启动、DPAPI/SQLite/helper与授权构建取消。升级必须先提供真实旧产物及manifest，使用单独Create/Upgrade收据流程；中断恢复、卸载保留、重装恢复分别留证。历史Worker原因继续UNKNOWN，live Provider全部关闭。不得通过静态脚本、Server结果或旧main CI代替这些环境门槛。
 
-证据：`test-results/close-r3a-20261208/`。以下R2历史记录保留其原有时间和结论。
+证据：`test-results/close-r3a-20261208/`。最终本地脚本115 PASS/1平台SKIP；真实DPAPI收据往返及Node原始临时路径的session创建通过。Typecheck/lint/format/diff通过；三次固定完整containment/protocol各33/33，3x23报告均无标记残留或清理错误。没有本地实际安装，修复后的远端结果待R3B。
+
+完整下载的CI验收ZIP（189条目）SHA256为`be3d5b6564400e522ad7d2bd18734df6eba794c820c376713022b990f765daab`，其中原manifest证实source before/after均2b22a9a，三安装文件hash/size与包记录一致。大安装包ZIP只下载78168064/124773347 bytes后按预算停止，不宣称本地完整下载核验。当前旧上传缺主EXE、ASAR、helper，因此不能用于完整独立verify；新CI上传清单已补足四类字节。CI签名探测出现Microsoft.PowerShell.Security模块加载失败，签名状态NOT_VERIFIED，不以shell退出0当作签名检查通过。
+
+以下R2历史记录保留其原有时间和结论。
 
 ## 总体结论
 

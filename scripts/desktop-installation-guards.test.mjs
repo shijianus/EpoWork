@@ -1,0 +1,376 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const scripts = path.dirname(fileURLToPath(import.meta.url));
+const fresh = path.join(scripts, "desktop-acceptance.ps1");
+const upgrade = path.join(scripts, "desktop-upgrade-acceptance.ps1");
+const common = path.join(scripts, "desktop-acceptance-common.ps1");
+const windows = { skip: process.platform !== "win32" };
+const flags = [
+  "RUN_LIVE_PROVIDER_TESTS",
+  "RUN_LIVE_OPENAI_TESTS",
+  "RUN_LIVE_ANTHROPIC_TESTS",
+  "RUN_LIVE_GEMINI_TESTS",
+];
+const scenarioNames = [
+  "fresh-install",
+  "visible-install-wizard",
+  "default-install-directory",
+  "chinese-space-install-path",
+  "non-admin-install",
+  "real-shortcuts",
+  "default-appdata-localappdata",
+  "dpapi-restart-rotation",
+  "sqlite-integrity",
+  "packaged-helper",
+  "authorized-build-cancel",
+  "interrupted-install-recovery",
+  "upgrade-migration",
+  "uninstall-retain",
+  "reinstall-recovery",
+];
+const literal = (text) => `'${text.replaceAll("'", "''")}'`;
+
+function temporary(run) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "epocanvas-installation-guards-"));
+  try {
+    return run(directory);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function powershell(body, env = process.env) {
+  // Guard tests never launch an installer, an uninstaller, Electron, or a build.
+  // Start from an inert Node environment before invoking any version/temp-root probe.
+  const childEnv = { ...env };
+  for (const name of Object.keys(childEnv)) {
+    if (/^NODE_OPTIONS$|^NODE_PATH$|KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL/i.test(name))
+      delete childEnv[name];
+  }
+  return spawnSync(
+    "powershell.exe",
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(
+        `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);\n${body}`,
+        "utf16le",
+      ).toString("base64"),
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+      maxBuffer: 2 * 1024 * 1024,
+      env: childEnv,
+    },
+  );
+}
+
+function json(result) {
+  assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
+  return JSON.parse(result.stdout.replace(/^\uFEFF/, "").trim());
+}
+
+function assertBlocked(file) {
+  const evidence = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  assert.equal(evidence.schemaVersion, 2);
+  assert.equal(evidence.scenarioSchemaVersion, 2);
+  assert.equal(evidence.status, "BLOCKED");
+  assert.equal(evidence.installerStarted, false);
+  assert.equal(evidence.liveFlagsApplied, false);
+  assert.deepEqual(evidence.liveFlags, Object.fromEntries(flags.map((name) => [name, "0"])));
+  assert.deepEqual(
+    evidence.scenarios.map((scenario) => scenario.name),
+    scenarioNames,
+  );
+  assert.ok(
+    evidence.scenarios.every((scenario) => ["BLOCKED", "MANUAL"].includes(scenario.status)),
+  );
+  return evidence;
+}
+
+test(
+  "all installation scripts parse; no process killing or arbitrary installation path interface",
+  windows,
+  () => {
+    const parsed = json(
+      powershell(`
+$results = @();
+foreach ($path in @(${[fresh, upgrade, common].map(literal).join(", ")})) {
+  $tokens = $null; $errors = $null;
+  $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors);
+  if ($errors.Count) { throw ($errors | Out-String) }
+  $commands = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ });
+  $parameters = @();
+  if ($ast.ParamBlock) { $parameters = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) }
+  $results += @{ path = $path; commands = $commands; parameters = $parameters };
+}
+ConvertTo-Json -InputObject $results -Depth 5 -Compress;
+`),
+    );
+    assert.equal(parsed.length, 3);
+    for (const entry of parsed) {
+      assert.ok(
+        !entry.commands.some((name) =>
+          /^(?:Stop-Process|taskkill(?:\.exe)?|Invoke-Expression|Restart-Computer)$/i.test(name),
+        ),
+      );
+    }
+    assert.ok(
+      !parsed[1].parameters.some((name) =>
+        /^(?:InstallDirectory|InstallPath|Force|SourceRepository)$/i.test(name),
+      ),
+    );
+    assert.equal(parsed[2].commands.filter((name) => name === "Start-Process").length, 0);
+  },
+);
+
+test(
+  "Playwright leaf and nested JSON suites are traversed with StrictMode enabled",
+  windows,
+  () => {
+    const result = json(
+      powershell(`
+. ${literal(common)};
+Set-StrictMode -Version Latest;
+$report = '{"suites":[{"title":"leaf","specs":[{"title":"direct"}]},{"title":"nested","suites":[{"title":"child","specs":[{"title":"inside"}]}]},{"title":"empty"}]}' | ConvertFrom-Json;
+$specs = @(Get-DesktopAcceptancePlaywrightCases -Suites @($report.suites));
+ConvertTo-Json -InputObject @($specs | ForEach-Object { $_.title }) -Compress;
+`),
+    );
+    assert.deepEqual(result, ["direct", "inside"]);
+  },
+);
+
+test(
+  "fresh requires every explicit install gate and never resolves the nonexistent executable",
+  windows,
+  () => {
+    temporary((directory) => {
+      for (const gates of [
+        [],
+        ["AllowInstall", "ConfirmIsolatedWindowsHost"],
+        ["AllowInstall", "ConfirmDisposableHost"],
+        ["ConfirmIsolatedWindowsHost", "ConfirmDisposableHost"],
+      ]) {
+        const output = path.join(directory, `case-${gates.join("-") || "none"}`);
+        const result = powershell(`
+try {
+  & ${literal(fresh)} -Installer ${literal(path.join(directory, "never-run.exe"))} -Manifest ${literal(path.join(directory, "missing.json"))} -ExpectedSourceSha ${literal("a".repeat(40))} -OutputDirectory ${literal(output)} ${gates.map((gate) => `-${gate}`).join(" ")};
+  throw 'Expected an explicit-gate refusal';
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 19 }
+`);
+        assert.equal(result.status, 19);
+        const evidence = assertBlocked(path.join(output, "installed-acceptance.json"));
+        assert.match(evidence.error, /No installer was run/);
+        assert.equal(evidence.uninstallStarted, false);
+        assert.equal(evidence.runId, undefined);
+      }
+    });
+  },
+);
+
+test(
+  "upgrade defaults to refusal and cannot Create without a genuine older artifact",
+  windows,
+  () => {
+    temporary((directory) => {
+      for (const [mode, extra] of [
+        ["Upgrade", ""],
+        ["Create", ""],
+        ["Create", "-AllowInstall -ConfirmIsolatedWindowsHost -ConfirmDisposableHost"],
+      ]) {
+        const output = path.join(directory, `${mode}-${extra ? "missing-baseline" : "no-opt-in"}`);
+        const result = powershell(`
+try { & ${literal(upgrade)} -Mode ${mode} -OutputDirectory ${literal(output)} ${extra}; throw 'Expected refusal' }
+catch { [Console]::Error.WriteLine($_.Exception.Message); exit 19 }
+`);
+        assert.equal(result.status, 19);
+        const evidence = assertBlocked(
+          path.join(output, `upgrade-acceptance-${mode.toLowerCase()}.json`),
+        );
+        assert.match(
+          evidence.error,
+          extra ? /genuine older installer\/manifest/ : /No installer was run/,
+        );
+        assert.equal(evidence.ownershipReceipt, undefined);
+      }
+    });
+  },
+);
+
+test(
+  "offline environment sets all four flags to zero, clears provider inputs, and restores after failure",
+  windows,
+  () => {
+    const result = json(
+      powershell(`
+. ${literal(common)};
+$names = @(${flags.map(literal).join(", ")}, 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'EPOCANVAS_TEST_PROVIDER_URL', 'EPOCANVAS_ACCEPTANCE_EXE');
+foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, 'fixture-only-not-real', 'Process') }
+$before = Enter-DesktopAcceptanceEnvironment;
+try {
+  foreach ($name in @(${flags.map(literal).join(", ")})) {
+    if ([Environment]::GetEnvironmentVariable($name, 'Process') -ne '0') { throw 'Live flag was not zero' }
+  }
+  foreach ($name in @('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'EPOCANVAS_TEST_PROVIDER_URL', 'EPOCANVAS_ACCEPTANCE_EXE')) {
+    if ([Environment]::GetEnvironmentVariable($name, 'Process')) { throw 'Provider or inherited acceptance input survived' }
+  }
+  $env:EPOCANVAS_ACCEPTANCE_EXE = 'new-fixture-path';
+  try { throw 'intentional-guard-test-failure' } catch { }
+} finally { Restore-DesktopAcceptanceEnvironment $before }
+foreach ($name in $names) {
+  if ([Environment]::GetEnvironmentVariable($name, 'Process') -ne 'fixture-only-not-real') { throw 'Original process environment was not restored' }
+}
+ConvertTo-Json -InputObject @{ restored = $true; realProviderCalls = 0 } -Compress;
+`),
+    );
+    assert.equal(result.restored, true);
+  },
+);
+
+test(
+  "Node temp spelling survives directory creation and DPAPI receipt round trip with different TEMP/TMP",
+  windows,
+  () => {
+    temporary((directory) => {
+      const temp = path.join(directory, "TEMP selection 空格");
+      const tmp = path.join(directory, "TMP selection 空格");
+      fs.mkdirSync(temp);
+      fs.mkdirSync(tmp);
+      const env = { ...process.env, TEMP: temp, TMP: tmp };
+      delete env.NODE_OPTIONS;
+      delete env.NODE_PATH;
+      const expected = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          "import os from 'node:os'; process.stdout.write(JSON.stringify(os.tmpdir()));",
+        ],
+        { encoding: "utf8", windowsHide: true, env },
+      );
+      assert.equal(expected.status, 0, expected.stderr);
+      const nodeTempRoot = JSON.parse(expected.stdout);
+      const result = json(
+        powershell(
+          `
+. ${literal(common)};
+$roots = Get-DesktopAcceptanceTemporaryRoots;
+$pathStages = @{ getFullPath = [IO.Path]::GetFullPath($roots.node); joinPath = (Join-Path $roots.node 'path-probe'); combine = [IO.Path]::Combine($roots.node, 'path-probe') };
+# Simulate a distinct .NET root without allowing it to select the operation path.
+$roots.dotNet = ${literal(tmp === nodeTempRoot ? temp : tmp)};
+$fixtureHost = @{ userSid = 'guard-unit-user'; machineIdentitySha256 = 'guard-unit-host'; computerName = 'guard-unit-computer' };
+$freshRun = New-DesktopAcceptanceRun -Kind fresh -HostIdentity $fixtureHost -TemporaryRoot $roots.node;
+$upgradeRun = New-DesktopAcceptanceRun -Kind upgrade -HostIdentity $fixtureHost -TemporaryRoot $roots.node;
+$probePath = [IO.Path]::Combine($roots.node, ('path-probe-' + [guid]::NewGuid().ToString('N')));
+$probeInfo = New-Item -ItemType Directory -Path $probePath -ErrorAction Stop;
+$pathStages.newItemFullName = $probeInfo.FullName;
+# Inert text files exercise real DPAPI ownership serialization and identity checks.
+# This unit fixture is not installer or migration evidence, and runs no executable.
+$ownedPath = [IO.Path]::Combine($upgradeRun.root, 'guard-owned.txt');
+$dataPath = [IO.Path]::Combine($upgradeRun.userDataDirectory, 'guard-data.txt');
+$archiveDirectory = [IO.Path]::Combine($upgradeRun.root, 'baseline-artifacts');
+New-Item -ItemType Directory -Path $archiveDirectory -ErrorAction Stop | Out-Null;
+$installerFixturePath = [IO.Path]::Combine($archiveDirectory, 'installer-fixture.txt');
+$manifestFixturePath = [IO.Path]::Combine($archiveDirectory, 'manifest-fixture.txt');
+foreach ($fixturePath in @($ownedPath, $dataPath, $installerFixturePath, $manifestFixturePath)) { [IO.File]::WriteAllText($fixturePath, 'inert guard fixture; no installer ran') }
+$owned = Get-DesktopAcceptanceFile $ownedPath;
+$data = Get-DesktopAcceptanceFile $dataPath;
+$installerFixture = Get-DesktopAcceptanceFile $installerFixturePath;
+$manifestFixture = Get-DesktopAcceptanceFile $manifestFixturePath;
+$upgradeRun.phase = 'CREATED';
+$upgradeRun.installedFiles = @($owned);
+$upgradeRun.uninstaller = $owned;
+$upgradeRun.dataFiles = @($data);
+$upgradeRun.baseline = @{ sourceSha = ('a' * 40); installer = $installerFixture; manifest = $manifestFixture; installerArchive = $installerFixture; manifestArchive = $manifestFixture };
+$upgradeRun.history = @(@{ stage = 'CREATE'; installerExitCode = 0; sourceSha = $upgradeRun.baseline.sourceSha; scope = 'UNIT_FIXTURE_ONLY_NO_INSTALLER_RAN' });
+$receiptBinding = Write-DesktopUpgradeReceipt -Run $upgradeRun -Create;
+$restored = Read-DesktopUpgradeReceipt -Receipt $receiptBinding.path -RunId $upgradeRun.runId -HostIdentity $fixtureHost -TemporaryRoot $roots.node;
+ConvertTo-Json -InputObject @{ roots = $roots; pathStages = $pathStages; freshRoot = $freshRun.root; freshDataRoot = $freshRun.userDataDirectory; upgradeRoot = $upgradeRun.root; upgradeDataRoot = $upgradeRun.userDataDirectory; receiptRoot = $restored.root; receiptDataRoot = $restored.userDataDirectory } -Depth 5 -Compress;
+`,
+          env,
+        ),
+      );
+      const diagnostics = JSON.stringify(result.pathStages);
+      assert.equal(result.roots.node, nodeTempRoot, diagnostics);
+      assert.equal(result.roots.selectedSource, "node:os.tmpdir()");
+      for (const root of [result.freshRoot, result.upgradeRoot, result.receiptRoot]) {
+        assert.equal(path.dirname(root), path.resolve(nodeTempRoot), diagnostics);
+        assert.equal(path.relative(nodeTempRoot, root).startsWith(".."), false, diagnostics);
+      }
+      assert.equal(result.receiptRoot, result.upgradeRoot);
+      assert.equal(result.receiptDataRoot, result.upgradeDataRoot);
+      const containment = json(
+        spawnSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const dataRoots = JSON.parse(process.argv[1]);
+const temporaryRoot = os.tmpdir();
+for (const dataRoot of dataRoots) {
+  // Match sessionRoot()'s lexical boundary exactly, then create a real session.
+  const relative = path.relative(temporaryRoot, dataRoot);
+  assert.equal(path.isAbsolute(dataRoot), true);
+  assert.equal(relative.startsWith('..') || path.isAbsolute(relative), false, relative);
+  assert.equal(fs.statSync(dataRoot).isDirectory(), true);
+  const session = fs.mkdtempSync(path.join(dataRoot, '验收 session '));
+  assert.equal(path.relative(temporaryRoot, session).startsWith('..'), false);
+}
+process.stdout.write(JSON.stringify({ temporaryRoot, checked: dataRoots.length }));`,
+            JSON.stringify([result.freshDataRoot, result.upgradeDataRoot, result.receiptDataRoot]),
+          ],
+          { encoding: "utf8", windowsHide: true, env },
+        ),
+      );
+      assert.equal(containment.temporaryRoot, nodeTempRoot);
+      assert.equal(containment.checked, 3);
+    });
+  },
+);
+
+test(
+  "upgrade guards reject same/lower versions, relabeling, external paths and unsealed ownership",
+  windows,
+  () => {
+    temporary((directory) => {
+      const result = json(
+        powershell(`
+. ${literal(common)};
+$old = @{ version = '1.2.3'; sourceDirty = $false; sourceSha = 'old'; sourceTreeSha256 = 'old-tree'; installer = @{ sha256 = 'old-installer' }; artifacts = @(@{ type = 'packaged-main-exe'; sha256 = 'old-exe' }, @{ type = 'packaged-asar'; sha256 = 'old-asar' }) };
+$denied = 0;
+foreach ($version in @('1.2.3', '1.2.2', '1.2.4-rc.1')) {
+  $candidate = @{ version = $version; sourceDirty = $false; sourceSha = 'new'; sourceTreeSha256 = 'new-tree'; installer = @{ sha256 = 'new-installer' }; artifacts = @(@{ type = 'packaged-main-exe'; sha256 = 'new-exe' }, @{ type = 'packaged-asar'; sha256 = 'new-asar' }) };
+  try { Assert-DesktopAcceptanceVersionStep $old $candidate } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+}
+$candidate.version = '1.2.4'; $candidate.sourceSha = 'old';
+try { Assert-DesktopAcceptanceVersionStep $old $candidate } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+$runId = '0123456789abcdef0123456789abcdef';
+try { Read-DesktopUpgradeReceipt -Receipt ${literal(path.join(directory, "external.dpapi"))} -RunId $runId -HostIdentity @{} -TemporaryRoot ${literal(directory)} | Out-Null }
+catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+$isolated = New-DesktopAcceptanceRun -Kind upgrade -HostIdentity @{} -TemporaryRoot ${literal(directory)};
+$receipt = Join-Path $isolated.root 'upgrade-owner.dpapi';
+[IO.File]::WriteAllBytes($receipt, [byte[]]@(1, 2, 3));
+try { Read-DesktopUpgradeReceipt -Receipt $receipt -RunId $isolated.runId -HostIdentity @{} -TemporaryRoot ${literal(directory)} | Out-Null }
+catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+ConvertTo-Json -InputObject @{ denied = $denied; installerExecutions = 0 } -Compress;
+`),
+      );
+      assert.equal(result.denied, 6);
+    });
+  },
+);
