@@ -2292,6 +2292,7 @@ R1-C Revision：PASS。local-executor 35 + agent-core 43 = 78/78；真实Executo
 R1-D Cancellation：PASS。确定性启动屏障/重复取消2 + protocol 13 = 15/15；真实入口IPC 21/21（队列取消、构建取消等待真实进程树退出、executor崩溃报告interrupted）。
 R1-E Product integration：PASS。build:desktop exit0；真实Electron窗口（Chromium sandbox开启）30/30，0 failed/skipped/flaky；Main正常/强制退出场景中Main、Executor、构建父进程与detached后代均在应急清理前被held-handle观察器确认消失。
 最终回归：在代码提交4193c11上严格串行执行七条命令，全部exit0：typecheck、lint、format:check、test（319 passed/3 live-gated skipped，内含smoke 25与containment 20 + protocol 13；23场景报告passed、残留0、cleanupErrors 0）、test:windows-job:smoke（25/25）、build:desktop、test:e2e（30 passed，0 failed/skipped/flaky）。账本写入后format:check与lint复跑均exit0；typecheck与测试未重复（无TypeScript输入变化）。
+证据封存：../EpoWork-recovery-close-r1-takeover-final-20261207T000111Z（本次会话全部命令日志与索引、两次Electron运行产物、最终及17:45原始场景报告、本地分支bundle与最终refs；SHA256清单及其校验结果在目录内）。
 本轮提交（仅本地）：9a0b924 损坏helper断言补强；4193c11 packaged验收改用实际Main PID（仅静态检查，打包执行属R2）；账本收口提交见git log。未push、未merge、未部署、未打包、未发真实Provider请求；未开始R2。
 边界：Job Objects不等于OS沙箱；普通revision不防御同账户恶意进程全部TOCTOU；SQLite原子事务不等于外部Shell/HTTP exactly-once；原子提交之后的取消不能撤销已保存文件。源码E2E以替换dialog.showMessageBox方式自动化原生确认，真实原生按钮点击仅在打包专用套件、本轮未执行。P1-15及P3–P10规划保留；未通过P0不得进入安装包放行。
 
