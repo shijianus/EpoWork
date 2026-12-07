@@ -4,14 +4,14 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-08 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R3A独立CI与安装验收；指定run47866047463准确head已核实，Ubuntu成功，Windows源码E2E运行中；Win10/11隔离安装环境BLOCKED，live全部关闭
+当前进行中的任务: CLOSE-R3A独立CI与安装验收；run47866047463准确head2b22a9a，Ubuntu及Windows源码/打包通过，安装核心3失败；临时目录根因修复与独立证据工具本地验证中；Win10/11环境BLOCKED，live全部关闭
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
 阻塞任务:
 - P1-15 (Cloudflare 远端开发环境部署): 保持 BLOCKED，未获用户明确批准不执行远端部署
 - P2-02 / P2-03 / P2-04 / P2-19 真实外部模型 API 验收: 缺少 OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY
-- DESK-11: 旧 GitHub Actions `windows-latest` 的 NSIS 打包与 Electron 测试仅为历史证据；本次修改没有对应的远端CI通过记录，真实安装向导和安装后首次启动仍未验收。
+- DESK-11: CLOSE-R3A指定run47866047463准确head2b22a9a，Ubuntu/来源绑定NSIS/源码Electron30项通过；Server2025实际静默安装成功但3核心fixture因临时目录跨运行时不一致失败。Win10/11客户端、向导、升级及恢复仍BLOCKED，不能以旧main或上传成功替代。
 - DESK-12 (Desktop真实模型对话+Agent改文件端到端): 三家live均未获付费调用授权，真实Provider验收未执行；历史源码离线结果不替代当前源码、安装产物或真实模型验收。
 技术债务: Stage 1 接管确认凭证 fallback、IPC 来源验证、Projects 执行进程、审批和取消收口存在缺陷；旧 VERIFIED 记录仅代表当时测试覆盖，新增 DPR 关联修复，不作为本轮放行依据
 已验证功能（历史记录；本次修改不直接继承）:
@@ -807,8 +807,8 @@
 依赖：DESK-10
 验收标准：Windows NSIS Setup `.exe` 打包成功并在真实 Windows 10/11 安装启动无报错
 测试方式：Windows 环境或 GitHub Actions `windows-latest` 执行 `pnpm package:win` 后实机安装启动
-测试结果：GitHub Actions 47531851515 的 `windows-latest` 上 `pnpm package:win` 和 `pnpm test:e2e` 均通过。
-备注：已上传 `epocanvas-windows-installer`，安装向导和安装后首次启动待验收。
+测试结果：CLOSE-R3A当前开发分支run47866047463/head2b22a9a：Server2025来源绑定package/verify、源码Electron30/30通过；NSIS静默新安装及EXE/ASAR/helper核对通过，安装核心3FAIL/2授权SKIP（Node与.NET临时目录根不一致，fixture在启动前拒绝）。
+备注：完整安装验收仍BLOCKED；当前run失败上传的artifact不得视为成功候选。Win10/11客户端、可见向导、默认路径/快捷方式、升级、卸载保留/重装与中断恢复各自待证。
 
 [ ] DESK-12 — Stage 1 真实模型端到端验收 (安装 EXE → 真实对话 → Agent 改文件 → 构建)
 阶段：DESKTOP-P1
@@ -2232,7 +2232,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：DESK-01, DESK-02, DESK-06, DESK-07
-测试结果：旧taskkill路径的detached后代缺陷由Win32 Job helper替换。原子JOB_LIST+CREATE_SUSPENDED、ready/go/finish、禁止breakaway、held-HANDLE退出确认与空Job检查均有实现。当前smoke25/25、containment20/20+protocol13/13、真实入口IPC21/21、源码Electron30/30通过；23场景清理前后均零标记残留。实际打包EXE的原生授权与detached取消亦通过；分配失败fail-closed、嵌套Job及helper句柄关闭有真实WinAPI证据。结论限已测Win11运行环境，不代表Win10、安装版本或OS权限/文件/网络隔离；完整跨系统及安装门槛未齐，保持IN_PROGRESS。
+测试结果：旧taskkill路径的detached后代缺陷由Win32 Job helper替换。原子JOB_LIST+CREATE_SUSPENDED、ready/go/finish、禁止breakaway、held-HANDLE退出确认与空Job检查均有实现。当前smoke25/25、containment20/20+protocol13/13、真实入口IPC21/21、源码Electron30/30通过；23场景清理前后均零标记残留。实际打包EXE的原生授权与detached取消亦通过；分配失败fail-closed、嵌套Job及helper句柄关闭有真实WinAPI证据。R3A指定CI在Server2025的原生smoke及源码30项通过，但安装核心在启动前被temp边界拒绝，不能继承为安装版审批/取消通过。结论限已测运行环境，不代表Win10、安装版本或OS权限/文件/网络隔离；完整跨系统及安装门槛未齐，保持IN_PROGRESS。
 缺陷：Projects在main直接执行；写入非默认审批；unknown tools策略、审批复用、进程树取消覆盖不足；cancel提前写终态。
 验收：Projects/Work受控子进程契约；默认禁止自主Shell；trusted项目执行明确授权且不冒充OS沙箱；逐次绑定审批；path/Junction/UNC/敏感文件防护；cancel清理后终态。
 
@@ -2257,7 +2257,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：DESK-09, DESK-10, DESK-11, DESK-12
-测试结果：当前源码Electron30/30零重试；3489c72来源绑定NSIS构建exit0，实际打包核心3 PASS/2真实模型BLOCKED skip，后续仅修验收驱动并复验通过。完整EXE/ASAR/helper及manifest哈希重新计算一致。未执行NSIS实际安装、升级/卸载、失败恢复与Win10/Win11分别安装；无当前远端CI，保持IN_PROGRESS。
+测试结果：当前源码Electron30/30零重试；3489c72来源绑定NSIS构建exit0，实际打包核心3 PASS/2真实模型BLOCKED skip，后续仅修验收驱动并复验通过。完整EXE/ASAR/helper及manifest哈希重新计算一致。R3A准确2b22a9a的远端run47866047463：Ubuntu/Server原生smoke/离线测试/来源绑定package+verify/源码30项通过；Server静默安装成功后3核心fixture因跨运行时temp根不一致FAIL。Win10/Win11分别安装、向导/默认路径、升级/卸载/恢复仍未完成，保持IN_PROGRESS。
 验收：G1-G13逐项证据；真实窗口截图；产物NSIS+SHA256+源码SHA；安装/首次启动/升级/卸载/Win10及Win11覆盖分别记录。未执行项保持BLOCKED。
 
 [ ] DPR-08 — Web回归、账本同步与阶段交付
@@ -2324,3 +2324,23 @@ CI：本地desktop/** push、PR至main、dispatch、source→package→verify、
 交付：delivery/EpoWork-Stage1-win-x64/含Setup、manifest、SHA256SUMS及六份必需报告；完整ZIP delivery/EpoWork-Stage1-win-x64.zip，124870985 bytes，71文件逐项哈希通过；ZIP SHA256 f9c5f5e931e416f9abf8654b03bed80b350267e8db10af2463441769227542d8；外部.sha256已生成。38处个人路径/主机字段脱敏，69文本筛查无问题；无个人DB/项目/key或原始诊断。第一次反斜线ZIP已哈希归档；后续缺.NET压缩程序集失败也保留，最终标准斜线ZIP通过。
 矩阵：SOURCE_VERIFICATION=PASS；PROCESS_CONTAINMENT=PASS（实际已测边界）；DATA_INTEGRITY=PASS；CURRENT_STABILITY=PASS；PACKAGE_BUILD=PASS；PACKAGED_RUNTIME=PASS_OFFLINE_CORE（2模型门槛BLOCKED）；INSTALLED_PRODUCT=BLOCKED；REMOTE_CI=BLOCKED；LIVE_PROVIDER=BLOCKED；STAGE1_RC=BLOCKED。
 证据：test-results/close-r2-final-20261207T031517Z/；构建源码及证据断点../EpoWork-checkpoint-R2-CDEF-20261207T124002Z，732/732；原artifact/source manifest哈希a2a77d910a368c6322d66472c9cb281ba599f491f1103014857c3b2b984295f3/d622a5c0732da4b1fca76e9cc6483f78812ea18510d148b85a9a9f45575f0b51，未覆盖或重绑。后补文档/测试驱动提交不改变安装包准确源码SHA。
+
+[ ] CLOSE-R3A — Independent CI & Installed Product Acceptance
+阶段：DESKTOP-P1
+优先级：P0
+状态：IN_PROGRESS（当前CI安装验收FAIL；本地脚本修复复验中；跨客户端/升级/恢复保持BLOCKED）
+接管：入口及live远端desktop ref均2b22a9a7b2e24999dc5fa33325d3808f1661087c，干净；3489c72至2b22a9a仅5文档+2打包测试驱动差异。原Setup/ZIP/manifest保留且SHA256重新计算一致，无未提交入口修改需要备份。
+CI：run47866047463准确head2b22a9a，Ubuntu verify成功；Server2025 Datacenter x64/26100/Node22.23.5原生smoke、单worker零重试测试、来源绑定package/verify及源码Electron30/30通过。安装step13失败；NSIS和三安装文件核对成功，但3核心在fixture初始化因.NET与Node temp文本边界不一致失败，2授权跳过，未证卸载保留。原始Windows日志与2产物元数据已取回；不以always上传成功视为候选PASS。
+范围修复：Node唯一temp源贯穿fresh/upgrade收据，保留fixture安全检查；15独立场景；同run/host/user DPAPI升级身份与真实严格更旧版本门槛；四live flags0/凭证移除恢复；独立三pin四产物验证及隐私白名单export；CI候选与失败摘要分流。原完整verify与产品实现不改。
+当前验证：A本地提交14f0c0a；原生smoke25/25；预先固定3次containment20+protocol13均33/33，exit0/signal null，未加诊断异常处理器。独立验证工具第一轮86PASS/1平台SKIP及原四产物export0；最终脚本第一轮114PASS/1FAIL/1SKIP（短名SMARTK~1被.NET展开成长名，已复现且在修），typecheck/lint0；2账本格式/EOF待收尾，原始失败保留。
+REMOTE_CI=FAIL：remote-final/run.json/jobs.json及原Windows日志step13。
+CI_PACKAGE=BUILD_VERIFY_PASS_FAILED_RUN：CI Setup SHA256 adb1e00b9a0edbb82ed703ff1837baa3212206e373fc51b1cd22743998dbcfdc绑定2b22a9a；上传artifact不是成功发布。
+SERVER_INSTALLED_CORE=FAIL：3核心在启动前被temp guard拒绝，不能外推产品启动/DPAPI/helper/构建取消通过。
+WIN11_INSTALLED_PRODUCT=BLOCKED：preflight非提权Win11/26300，Sandbox Enabled但HypervisorPresent=false，无guest，无宿主安装。
+WIN10_INSTALLED_PRODUCT=BLOCKED：无授权Win10验收机。
+INTERACTIVE_INSTALL=BLOCKED：可见向导、默认目录、实际快捷方式/默认数据根与无工具系统启动未测。
+UPGRADE_MIGRATION=BLOCKED：无真实旧版本基线，不能伪造版本或以同版本重打包替代。
+UNINSTALL_RETENTION=BLOCKED：当前CI未产生实际SQLite/vault保留及重装恢复证据。
+INSTALL_FAILURE_RECOVERY=BLOCKED：未执行受控安装中断及失败重试。
+证据：test-results/close-r3a-20261208/；remote-final/、b-stability-commands.json、b02/b03/b04各自-native/、c-independent-commands.json、d-final-code-commands.json及preflight/preflight.json。历史Worker原因UNKNOWN，不重新无限归因；DPR-04/07保持IN_PROGRESS，DESK-11保持BLOCKED。live全部关闭，未在日常宿主安装/卸载，未改Hyper-V/BIOS或重启，未push/dispatch/merge/deploy。
+R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha和安装核心；另以授权干净Win11/Win10环境及真实旧产物补全部独立场景。原内部候选3489c72、Setup07a3930…、ZIPf9c5f5e…及manifest身份不变。

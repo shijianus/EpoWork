@@ -1,6 +1,38 @@
 # Desktop Stage 1 Product Readiness — 验收与交付记录
 
-日期：2026-12-07（Asia/Taipei）。产品：EpoCanvas AI Workspace；版本沿用 0.1.0 Alpha，未新增正式版本号。
+日期：2026-12-08（Asia/Taipei）。产品：EpoCanvas AI Workspace；版本沿用 0.1.0 Alpha，未新增正式版本号。
+
+## CLOSE-R3A 当前独立验收
+
+指定运行 [47866047463](https://github.com/shijianus/EpoWork/actions/runs/47866047463) 的源码是 `2b22a9a7b2e24999dc5fa33325d3808f1661087c`，分支为 `desktop/stage1-readiness`。Ubuntu verify 通过；Windows Server 2025 x64、Node22.23.5 上 smoke、单 worker 零重试离线测试、来源绑定构建、NSIS verify 和源码 Electron30/30通过。已安装核心套件3失败/2授权跳过，整个运行FAIL；上传成功不能改变此结论。日志中的首个错误是验收 fixture 拒绝保留数据目录不在 Node `os.tmpdir()` 下，随后缺 SQLite/vault 是下游结果。脚本原用 .NET 临时目录创建路径，本轮统一为 Node 临时目录来源，fixture 的边界检查保留。修复后的远端安装结果须由后续准确SHA的运行给出。
+
+R2 内部 Setup 的构建来源仍是 `3489c72bdcc8fa22d1648163a88c3562c010b8f5`，SHA256 `07a3930ba79e313dee88924acb29271444b370703e28354acef8a7248077a990`；原 ZIP SHA256 `f9c5f5e931e416f9abf8654b03bed80b350267e8db10af2463441769227542d8`。当前 CI 的另一次 Setup SHA256 是 `adb1e00b9a0edbb82ed703ff1837baa3212206e373fc51b1cd22743998dbcfdc`，绑定 `2b22a9a…`。它来自失败运行，不能替换内部候选或重写其构建来源。
+
+| 门槛                     | 当前结果及独立证据                                                            |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| REMOTE_CI                | FAIL：指定run安装验收step13退出1，其余相关测试通过                            |
+| CI_PACKAGE               | BUILD_VERIFY_PASS：实际Setup哈希见上；该run整体失败，非成功发布               |
+| SERVER_INSTALLED_CORE    | FAIL：NSIS安装和文件核对成功，3核心测试在fixture初始化被拒绝，未证明产品启动  |
+| WIN11_INSTALLED_PRODUCT  | BLOCKED：本地为Win11 x64，Sandbox HypervisorPresent=false；未在日常主机安装   |
+| WIN10_INSTALLED_PRODUCT  | BLOCKED：无授权Win10 x64验收机                                                |
+| INTERACTIVE_INSTALL      | BLOCKED：未观察可见NSIS向导、默认安装目录和实际快捷方式启动                   |
+| UPGRADE_MIGRATION        | BLOCKED：无真实可追溯的更旧版本基线；新脚本只接受本轮创建并登记身份的隔离安装 |
+| UNINSTALL_RETENTION      | BLOCKED：指定CI未产生实际DB/vault保留证据，未执行成功的保留/重装验证          |
+| INSTALL_FAILURE_RECOVERY | BLOCKED：未实际执行受控中断与重试恢复                                         |
+
+新安装脚本单独记录15个场景。中文/空格路径的静默安装不覆盖可见向导或默认目录；覆盖到独立路径的测试数据不证明默认APPDATA/LOCALAPPDATA行为；提权runner不证明普通用户启动。仅在对应实际场景观察通过后才改变各门槛。`PASS_WITH_MANUAL_SCENARIOS` 仅表示脚本覆盖的核心通过，手工门槛仍保留。
+
+来源验证分三层：
+
+1. 构建机使用原 `scripts/desktop-acceptance.mjs verify`，需要精确 Git 工作树快照及 NSIS、主EXE、ASAR、原生helper四类产物，全部安全检查维持原样。仅下载旧CI的Setup和manifest无法执行这层完整验证。
+2. 独立验收机使用 `scripts/desktop-independent-verify.mjs verify`，显式提供可信来源的完整source SHA、Setup SHA256、manifest SHA256，核对四类产物及可选已安装目录的三文件size/hash。该工具验证所pin字节的一致性，不重建源码、不证明manifest真实性或Authenticode。新CI成功候选上传这四类文件、受控manifest、验证工具和有限验收摘要；失败仅上传固定结构的失败摘要。
+3. 普通用户使用 PowerShell `Get-FileHash -Algorithm SHA256`，将下载Setup/ZIP与独立可信渠道的预期SHA256比较；仅证明下载完整性。产品启动不需要用户安装Node或pnpm；独立验证工具自身使用Node。Git/Node/npm等项目构建工具链另行检测，缺少时应明确列出，不能宣称所有项目无需外部工具即可构建。
+
+已观察的开发/验收工具运行版本为 CI Node22.23.5、pnpm10.34.5，以及本地 Node24.14.0；未升级依赖，不据此推定所有22/24小版本或无开发工具的系统都已实测。Actions内部运行其JavaScript action的Node24与setup-node提供的项目Node22是两层版本。
+
+CLOSE-R3B入口：用户批准后推送本轮本地准确提交，核对新run的head_sha与安装步骤；在授权干净Win11/Win10 x64环境分别补可见向导、默认目录、普通用户、实际快捷方式、默认数据目录、无开发工具启动、DPAPI/SQLite/helper与授权构建取消。升级必须先提供真实旧产物及manifest，使用单独Create/Upgrade收据流程；中断恢复、卸载保留、重装恢复分别留证。历史Worker原因继续UNKNOWN，live Provider全部关闭。不得通过静态脚本、Server结果或旧main CI代替这些环境门槛。
+
+证据：`test-results/close-r3a-20261208/`。以下R2历史记录保留其原有时间和结论。
 
 ## 总体结论
 
