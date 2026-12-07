@@ -2344,3 +2344,7 @@ UNINSTALL_RETENTION=BLOCKED：当前CI未产生实际SQLite/vault保留及重装
 INSTALL_FAILURE_RECOVERY=BLOCKED：未执行受控安装中断及失败重试。
 证据：test-results/close-r3a-20261208/；remote-final/、b-stability-commands.json、b02/b03/b04各自-native/、c-independent-commands.json、d-final-code-commands.json及preflight/preflight.json。历史Worker原因UNKNOWN，不重新无限归因；DPR-04/07保持IN_PROGRESS，DESK-11保持BLOCKED。live全部关闭，未在日常宿主安装/卸载，未改Hyper-V/BIOS或重启，未push/dispatch/merge/deploy。
 R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha和安装核心；另以授权干净Win11/Win10环境及真实旧产物补全部独立场景。原内部候选3489c72、Setup07a3930…、ZIPf9c5f5e…及manifest身份不变。
+本地代码断点：762523a360cc62e37ae107c8646d062b4614cb7e（已验证的CI/独立验证/安装与升级守卫，非远端通过SHA）；后续仅账本收口。g01..g07全部exit0，35个当时索引命令日志及8原产物/manifest匹配，产品/lockfile未改，固定3轮场景证据无残留。
+实际CI证据：验收artifact16082445003完整6664124 bytes/SHA256 be3d5b6564400e522ad7d2bd18734df6eba794c820c376713022b990f765daab；189条目有100处未脱敏路径字段及截图/trace，未据文件名发现vault/DB/.env条目但不宣称完成秘密内容审计。原包manifest SHA256 0b1f1c653cb8be6e909eb939aefc29f6257a258cd9ab5be1edb4ed72d3a9cb5b；CI三安装文件size/hash与它一致。大installer ZIP仅78168064/124773347 bytes后按预算主动停止，不能作完整下载验证。旧上传缺主EXE/ASAR/helper；CI Authenticode模块加载失败，签名NOT_VERIFIED。新候选上传四类产物和受控完整性材料，原始verify不弱化。
+独立摘要：remote-final/ci-independent-audit.json与public-failure/evidence-summary.json已实际生成并核对，均保留FAIL/NOT_RUN及来源绑定边界，无原始私人路径复制或对外上传。最终HEAD/工作区及全证据SHA清单由最后只读封存写入final-refs.json与证据清单；不自我重绑原NSIS源码。
+执行预算：16个命令批次以内；另3次浏览器读取和1次停止本轮只读下载，总实际执行控制动作不超过20。最终本地提交后停止新增工作，R3B需要新的授权环境/旧版本基线与用户批准push。
