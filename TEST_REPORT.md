@@ -1,8 +1,22 @@
 # Test & Verification Report
 
-Last updated: 2026-12-07 (Asia/Taipei)
+Last updated 2026-12-08 (Asia/Taipei).
 
-## CLOSE-R2 FINAL DELIVERY — current execution (2026-12-07)
+## CLOSE-R3B — Native provider and desktop product acceptance
+
+The resumed branch is `desktop/stage1-readiness` at `4e212f7a6eacf4f9a3cb916ec026405bfda64b8a`. The working tree already contained provider, budget, desktop and evidence-driver changes. No provider had an approved model, spending amount and complete scope for this run. The test processes ran with all four live switches disabled and credential inputs removed.
+
+| Resumed baseline check                                                                                                                                  | Observed result                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SHA-256 of R2 Setup, EXE, ASAR, production helper, delivery ZIP and artifact manifest                                                                   | All six matched the R2 pins. All 12 command logs indexed in the four prior R3B batches matched their recorded digests.                                 |
+| `pnpm exec playwright test tests/e2e/offline.spec.ts --grep R3B --workers=1 --retries=0`                                                                | 1 passed in 8.3 s on the inherited desktop bundle. The earlier run failed at the stale `Configured` locator. The current assertion checks `KEY_SAVED`. |
+| `node --test scripts/desktop-live-evidence.test.mjs`                                                                                                    | The inherited verifier passed 46 synthetic, SQLite and Git tests.                                                                                      |
+| `pnpm db:migrate:local`                                                                                                                                 | Exit 0. Wrangler reported no migrations to apply to the local database.                                                                                |
+| `powershell.exe -NoProfile -NonInteractive -File scripts/windows-sandbox-preflight.ps1 -OutputDirectory test-results/close-r3b-20261208/host-preflight` | Exit 0, result `BLOCKED_OR_UNKNOWN`. No guest or installer was launched.                                                                               |
+
+Records are under `test-results/close-r3b-20261208/`, including `resume-baseline-integrity.json`, `05-resume-baseline-commands.json` and `host-preflight/preflight.json`. The two inherited typecheck failures and first window failure remain in batches 02–04. A separate local build worktree holds the R3B candidate so the R2 artifact paths and hashes remain reproducible.
+
+## CLOSE-R2 FINAL DELIVERY — historical execution (2026-12-07)
 
 Stage A entry: clean branch `desktop/stage1-readiness`, HEAD `e0b4410ed419b570d8ae1986eea651cd9e479215`; `git diff 4193c11..HEAD --stat` contains only five documentation files. No unverified product, test, configuration or lockfile change was found. The project owner's current instruction accepts proceeding with the historical Worker UNKNOWN retained. **CLOSE_R1=PASS** records that disposition together with the prior A–E functional passes, without claiming the missing historical cause/code/signal was recovered. Earlier historical sections below remain intact.
 
