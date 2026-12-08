@@ -18,7 +18,8 @@
     "@ai-workspace/contracts": "workspace:*",
     "@ai-workspace/model-registry": "workspace:*",
     "@ai-workspace/shared": "workspace:*",
-    "ai": "^7.0.173"
+    "ai": "^7.0.173",
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

@@ -408,6 +408,9 @@ importers:
       ai:
         specifier: ^7.0.173
         version: 7.0.176(zod@3.25.76)
+      zod:
+        specifier: ^3.25.0
+        version: 3.25.76
     devDependencies:
       typescript:
         specifier: ^5.9.3
