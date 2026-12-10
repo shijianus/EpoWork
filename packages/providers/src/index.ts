@@ -4,6 +4,7 @@ export * from "./google.js";
 export * from "./openai.js";
 export * from "./registry.js";
 export * from "./retry.js";
+export * from "./usage.js";
 export * from "./types.js";
 export { ProviderError } from "./transport.js";
 export { jsonSchema, tool } from "ai";

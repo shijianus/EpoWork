@@ -79,6 +79,7 @@ function usageRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function safePartialUsage(error: unknown): {
+  state?: "INVALID";
   inputTokens: number | undefined;
   outputTokens: number | undefined;
   reasoningTokens?: number;
@@ -91,6 +92,7 @@ function safePartialUsage(error: unknown): {
     return { inputTokens: undefined, outputTokens: undefined };
   const partial = error.details.partialUsage;
   return {
+    ...(partial.state === "INVALID" ? { state: "INVALID" } : {}),
     inputTokens: reportedTokenCount(partial.inputTokens) ? partial.inputTokens : undefined,
     outputTokens: reportedTokenCount(partial.outputTokens) ? partial.outputTokens : undefined,
     ...(reportedTokenCount(partial.reasoningTokens)
@@ -162,6 +164,7 @@ export class NativeAgentLoop implements AgentAdapter {
     let budget: AcceptanceBudget | undefined;
     const nativeResponseIds: NativeResponseId[] = [];
     let stepToolRoundCounted = false;
+    let dispatchId: string | undefined;
     const usage = () => {
       const snapshot = budget?.snapshot();
       return {
@@ -170,11 +173,34 @@ export class NativeAgentLoop implements AgentAdapter {
         inputTokens: snapshot?.inputTokens ?? 0,
         outputTokens: snapshot?.outputTokens ?? 0,
         usageKnown: snapshot?.usageKnown ?? true,
+        usageState: snapshot?.usageState ?? "NOT_DISPATCHED",
       };
     };
     let finalMessage = "";
     let failure: unknown;
     let cleanupFailed = false;
+    const settleFailure = async (error: unknown): Promise<unknown> => {
+      if (budget?.hasPendingUsage()) {
+        try {
+          budget.recordIncompleteUsage(safePartialUsage(error));
+        } catch (settlementError) {
+          error = settlementError;
+        } finally {
+          await emit("run.progress", {
+            providerRequest: true,
+            dispatchId,
+            ...usage(),
+            nativeResponseIds,
+          });
+        }
+      }
+      if (usageRecord(error) && error.code === "PROVIDER_USAGE_UNAVAILABLE")
+        return Object.assign(
+          new Error("PROVIDER_USAGE_UNKNOWN: Provider token counts are missing or invalid"),
+          { code: "PROVIDER_USAGE_UNKNOWN" },
+        );
+      return error;
+    };
     let completedSteps = 0;
     let lastStepRequestedTools = false;
     let finalStepHasText = false;
@@ -506,12 +532,14 @@ export class NativeAgentLoop implements AgentAdapter {
             byteEstimate({ system: instructions, messages, tools: toolDefinitions }) + 2048;
           if (inputReserve >= modelDefinition.capabilities.contextWindow)
             throw new Error("Run exceeded model context window before next model call");
-          return runBudget.reserve(inputReserve, {
+          const reservation = runBudget.reserve(inputReserve, {
             maxOutputTokens: Math.min(
               modelDefinition.maxOutputTokens,
               modelDefinition.capabilities.contextWindow - inputReserve,
             ),
           });
+          dispatchId = createId("dsp");
+          return reservation;
         },
         onLanguageModelCallEnd: async (step) => {
           if (terminal) return;
@@ -551,7 +579,12 @@ export class NativeAgentLoop implements AgentAdapter {
                   ),
             );
           } finally {
-            await emit("run.progress", { providerRequest: true, ...usage() });
+            await emit("run.progress", {
+              providerRequest: true,
+              dispatchId,
+              ...usage(),
+              nativeResponseIds,
+            });
           }
         },
         onStepFinish: (step) => {
@@ -582,24 +615,15 @@ export class NativeAgentLoop implements AgentAdapter {
             });
             throw new Error(`Tool ${part.toolName} was denied or failed`);
           } else if (part.type === "error") {
-            if (usageRecord(part.error) && part.error.code === "PROVIDER_USAGE_UNAVAILABLE") {
-              try {
-                runBudget.recordIncompleteUsage(safePartialUsage(part.error));
-              } finally {
-                await emit("run.progress", { providerRequest: true, ...usage() });
-              }
-              throw Object.assign(
-                new Error("PROVIDER_USAGE_UNKNOWN: Provider token counts are missing or invalid"),
-                { code: "PROVIDER_USAGE_UNKNOWN" },
-              );
-            }
+            if (usageRecord(part.error) && part.error.code === "PROVIDER_USAGE_UNAVAILABLE")
+              throw part.error;
             if (
               part.error instanceof Error &&
               /^(Acceptance |Run exceeded |Invalid run budget)/.test(part.error.message)
             )
               throw part.error;
-            const error = new ProviderError(input.providerId, part.error, signal);
-            throw new Error(`${error.code}: ${error.message}`);
+            const providerError = new ProviderError(input.providerId, part.error, signal);
+            throw new Error(`${providerError.code}: ${providerError.message}`);
           } else if (part.type === "abort")
             throw signal.reason ?? new Error("Provider aborted the run");
           else if (part.type === "finish") {
@@ -623,7 +647,8 @@ export class NativeAgentLoop implements AgentAdapter {
       if (!finalStepHasText) throw new Error("Model completed without a final response");
       await emit("message.completed", { text: finalMessage });
     } catch (error) {
-      if (!cleanupFailed) failure = signal.aborted ? (signal.reason ?? error) : error;
+      const settledError = await settleFailure(error);
+      if (!cleanupFailed) failure = signal.aborted ? (signal.reason ?? settledError) : settledError;
     } finally {
       if (runTimer) clearTimeout(runTimer);
       this.approvals.finishRun(input.runId);

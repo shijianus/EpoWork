@@ -1,5 +1,6 @@
 import { ProviderIdSchema } from "@ai-workspace/contracts";
 import { z } from "zod";
+import { inspectUsage, isTokenCount, type UsageState } from "./usage.js";
 
 const boundedInteger = (maximum: number) => z.number().int().min(1).max(maximum);
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
@@ -79,12 +80,14 @@ export interface AcceptanceBudgetSnapshot {
   inputTokens: number;
   outputTokens: number;
   usageKnown: boolean;
+  usageState?: UsageState;
   blocked: boolean;
   /** Included so restoring a snapshot cannot reset tool or wall-clock consumption. */
   toolRounds: number;
   startedAt: number;
 }
 export interface AcceptanceUsage {
+  state?: UsageState;
   inputTokens: number | undefined;
   outputTokens: number | undefined;
   reasoningTokens?: number;
@@ -95,14 +98,13 @@ const snapshotSchema = z
     inputTokens: z.number().int().nonnegative().safe(),
     outputTokens: z.number().int().nonnegative().safe(),
     usageKnown: z.boolean(),
+    usageState: z.enum(["KNOWN", "PARTIAL", "UNKNOWN", "INVALID", "NOT_DISPATCHED"]).optional(),
     blocked: z.boolean(),
     toolRounds: z.number().int().nonnegative(),
     startedAt: z.number().finite(),
   })
   .strict();
-function tokenCount(value: number | undefined): value is number {
-  return value !== undefined && Number.isSafeInteger(value) && value >= 0;
-}
+const tokenCount = isTokenCount;
 
 /** In-memory accounting only. A request reservation is never refunded after error or cancellation. */
 export class AcceptanceBudget {
@@ -115,6 +117,7 @@ export class AcceptanceBudget {
   private outputTokens = 0;
   private toolRounds = 0;
   private usageKnown = true;
+  private usageState: UsageState = "NOT_DISPATCHED";
   private blocked = false;
   private pending?: { inputUpperBound: number; maxOutputTokens: number };
   private toolRoundAvailable = false;
@@ -129,11 +132,16 @@ export class AcceptanceBudget {
       "version" in authorization
         ? parseAcceptanceAuthorization(authorization, now)
         : parseAcceptanceLimits(authorization, now);
-    this.limits = AcceptanceLimitsSchema.parse(
-      Object.fromEntries(
-        Object.keys(limitShape).map((key) => [key, parsed[key as keyof typeof parsed]]),
-      ),
-    );
+    this.limits = AcceptanceLimitsSchema.parse({
+      expiresAt: parsed.expiresAt,
+      maxRequests: parsed.maxRequests,
+      maxInputTokens: parsed.maxInputTokens,
+      maxOutputTokens: parsed.maxOutputTokens,
+      maxTotalTokens: parsed.maxTotalTokens,
+      maxAgentToolRounds: parsed.maxAgentToolRounds,
+      maxDurationMs: parsed.maxDurationMs,
+      retryPolicy: parsed.retryPolicy,
+    });
     const snapshot = options.snapshot ? snapshotSchema.parse(options.snapshot) : undefined;
     if (
       snapshot &&
@@ -154,6 +162,11 @@ export class AcceptanceBudget {
       this.outputTokens = snapshot.outputTokens;
       this.toolRounds = snapshot.toolRounds;
       this.usageKnown = snapshot.usageKnown;
+      this.usageState =
+        snapshot.usageState ??
+        (snapshot.usageKnown ? (snapshot.requests ? "KNOWN" : "NOT_DISPATCHED") : "UNKNOWN");
+      if (snapshot.usageKnown !== ["KNOWN", "NOT_DISPATCHED"].includes(this.usageState))
+        throw new Error("Invalid acceptance usage state");
       this.blocked = snapshot.blocked || !snapshot.usageKnown;
       if (
         this.requests > this.limits.maxRequests ||
@@ -209,65 +222,67 @@ export class AcceptanceBudget {
     if (maxOutputTokens < 1) this.fail("Acceptance total-token budget exceeded");
     this.requests += 1;
     this.usageKnown = false;
+    this.usageState = "UNKNOWN";
     this.pending = { inputUpperBound, maxOutputTokens };
     this.toolRoundAvailable = true;
     return { maxOutputTokens };
   }
-  recordUsage(usage: AcceptanceUsage): void {
-    const pending = this.pending;
-    if (!pending) this.fail("Acceptance usage has no pending provider request");
-    this.pending = undefined;
-    const inputTokens = usage.inputTokens;
-    const outputTokens = usage.outputTokens;
-    if (tokenCount(inputTokens)) this.inputTokens += inputTokens;
-    if (tokenCount(outputTokens)) this.outputTokens += outputTokens;
-    this.usageKnown = tokenCount(inputTokens) && tokenCount(outputTokens);
-    if (!tokenCount(inputTokens) || !tokenCount(outputTokens))
-      this.fail("Acceptance provider usage is unknown or invalid");
-    if (
-      usage.reasoningTokens !== undefined &&
-      (!tokenCount(usage.reasoningTokens) || usage.reasoningTokens > outputTokens)
-    )
-      this.fail("Invalid acceptance reasoning-token detail");
-    // Provider outputTokens already includes reasoningTokens; never add the detail again.
-    if (
-      inputTokens > pending.inputUpperBound ||
-      outputTokens > pending.maxOutputTokens ||
-      this.inputTokens > this.limits.maxInputTokens ||
-      this.inputTokens + this.outputTokens > this.limits.maxTotalTokens
-    )
-      this.fail("Acceptance provider usage exceeded the reserved token budget");
-    this.assertActive();
+  hasPendingUsage(): boolean {
+    return this.pending !== undefined;
   }
-  /** Preserve individually verified usage from an incomplete provider response, then fail closed. */
-  recordIncompleteUsage(usage: AcceptanceUsage): void {
+  private settle(usage: AcceptanceUsage, complete: boolean): void {
     const pending = this.pending;
     if (!pending) this.fail("Acceptance usage has no pending provider request");
     this.pending = undefined;
-    const inputTokens = usage.inputTokens;
-    const outputTokens = usage.outputTokens;
-    const inputValid = tokenCount(inputTokens);
-    const outputValid = tokenCount(outputTokens);
-    if (inputValid) this.inputTokens += inputTokens;
-    if (outputValid) this.outputTokens += outputTokens;
-    this.usageKnown = false;
-    this.blocked = true;
-    if (
-      (usage.inputTokens !== undefined && !inputValid) ||
-      (usage.outputTokens !== undefined && !outputValid) ||
-      (usage.reasoningTokens !== undefined &&
+    const measured = inspectUsage(usage, complete);
+    if (usage.state === "INVALID") measured.state = "INVALID";
+    const { inputTokens, outputTokens } = measured;
+    if (inputTokens !== undefined) {
+      if (!tokenCount(this.inputTokens + inputTokens)) this.fail("Invalid acceptance input total");
+      this.inputTokens += inputTokens;
+    }
+    if (outputTokens !== undefined) {
+      if (!tokenCount(this.outputTokens + outputTokens))
+        this.fail("Invalid acceptance output total");
+      this.outputTokens += outputTokens;
+    }
+    this.usageState = measured.state;
+    this.usageKnown = measured.state === "KNOWN";
+    if (!this.usageKnown) this.blocked = true;
+    if (measured.state === "INVALID") {
+      if (
+        usage.reasoningTokens !== undefined &&
         (!tokenCount(usage.reasoningTokens) ||
-          !outputValid ||
-          usage.reasoningTokens > usage.outputTokens!))
-    )
-      this.fail("Acceptance provider partial usage is invalid");
+          (outputTokens !== undefined && usage.reasoningTokens > outputTokens))
+      )
+        this.fail("Invalid acceptance reasoning-token detail");
+      this.fail(
+        complete
+          ? "Acceptance provider usage is unknown or invalid"
+          : "Acceptance provider partial usage is invalid",
+      );
+    }
     if (
-      (inputValid && usage.inputTokens! > pending.inputUpperBound) ||
-      (outputValid && usage.outputTokens! > pending.maxOutputTokens) ||
+      (inputTokens !== undefined && inputTokens > pending.inputUpperBound) ||
+      (outputTokens !== undefined && outputTokens > pending.maxOutputTokens) ||
       this.inputTokens > this.limits.maxInputTokens ||
+      !tokenCount(this.inputTokens + this.outputTokens) ||
       this.inputTokens + this.outputTokens > this.limits.maxTotalTokens
     )
-      this.fail("Acceptance provider partial usage exceeded the reserved token budget");
+      this.fail(
+        complete
+          ? "Acceptance provider usage exceeded the reserved token budget"
+          : "Acceptance provider partial usage exceeded the reserved token budget",
+      );
+    if (complete && !this.usageKnown) this.fail("Acceptance provider usage is unknown or invalid");
+    if (complete) this.assertActive();
+  }
+  recordUsage(usage: AcceptanceUsage): void {
+    this.settle(usage, true);
+  }
+  /** Preserve validated lower bounds once; an incomplete response permanently blocks this grant. */
+  recordIncompleteUsage(usage: AcceptanceUsage): void {
+    this.settle(usage, false);
   }
   snapshot(): AcceptanceBudgetSnapshot {
     const now = this.now();
@@ -276,6 +291,7 @@ export class AcceptanceBudget {
       inputTokens: this.inputTokens,
       outputTokens: this.outputTokens,
       usageKnown: this.usageKnown,
+      usageState: this.usageState,
       blocked:
         this.blocked ||
         !this.usageKnown ||

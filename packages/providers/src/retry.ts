@@ -51,6 +51,7 @@ export function providerFailureReason(err: unknown): "context" | "quota" | "mode
         code === "enforced_spend_limit_reached" ||
         code === "billing_hard_limit_reached" ||
         code === "organization_spend_limit_exceeded" ||
+        code === "project_spend_limit_exceeded" ||
         code === "contract_spend_limit_reached",
     )
   )

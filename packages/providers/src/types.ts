@@ -53,6 +53,6 @@ export interface NativeProviderAdapter {
     modelId: string,
     apiKey: string,
     onResponseId?: NativeResponseIdObserver,
-  ): LanguageModel;
+  ): Exclude<LanguageModel, string>;
   listRemoteModels?(apiKey: string, signal?: AbortSignal): Promise<string[]>;
 }

@@ -3,13 +3,14 @@ import { getModelById } from "@ai-workspace/model-registry";
 import { wrapLanguageModel } from "ai";
 import { providerFailureReason, withTransientRetry } from "./retry.js";
 import type { NativeProviderOptions, NativeResponseIdObserver } from "./types.js";
+import { inspectUsage, isTokenCount, isUsageRecord, type ProviderUsage } from "./usage.js";
 
-const count = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && Number(value) >= 0;
+const count = isTokenCount;
 const nativeId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
 
 type PartialProviderUsage = {
+  state?: ProviderUsage["state"];
   inputTokens?: number;
   outputTokens?: number;
   reasoningTokens?: number;
@@ -22,48 +23,76 @@ function nativePartialUsage(
     outputTokens: { total?: number; reasoning?: number };
     raw?: Record<string, unknown>;
   },
-): PartialProviderUsage | undefined {
+): ProviderUsage {
   const raw = usage.raw;
-  const partial: PartialProviderUsage = {};
-  const optionalCount = (value: unknown) => value == null || count(value);
-  if (providerId === "google" && raw) {
-    const prompt = raw.promptTokenCount;
-    const toolPrompt = raw.toolUsePromptTokenCount;
-    const candidates = raw.candidatesTokenCount;
-    const thoughts = raw.thoughtsTokenCount;
-    if (count(prompt) && optionalCount(toolPrompt)) {
-      const input = prompt + Number(toolPrompt ?? 0);
-      if (count(input)) partial.inputTokens = input;
+  if (!raw) return { state: "UNKNOWN" };
+  let invalid = false;
+  const sum = (main: unknown, extras: unknown[]): number | undefined => {
+    if (main !== undefined && !count(main)) invalid = true;
+    if (extras.some((value) => value != null && !count(value))) invalid = true;
+    if (!count(main) || extras.some((value) => value != null && !count(value))) return;
+    let total = main;
+    for (const value of extras) if (count(value)) total += value;
+    if (!count(total)) {
+      invalid = true;
+      return;
     }
-    if (count(candidates) && optionalCount(thoughts)) {
-      const output = candidates + Number(thoughts ?? 0);
-      if (count(output)) partial.outputTokens = output;
-    }
-    if (count(thoughts)) partial.reasoningTokens = thoughts;
-  } else if (providerId === "anthropic" && raw) {
-    const input = raw.input_tokens;
-    const cacheCreate = raw.cache_creation_input_tokens;
-    const cacheRead = raw.cache_read_input_tokens;
-    const output = raw.output_tokens;
+    return total;
+  };
+  let input: unknown;
+  let output: unknown;
+  let reasoning: unknown;
+  let total: unknown;
+  if (providerId === "google") {
+    input = sum(raw.promptTokenCount, [raw.toolUsePromptTokenCount]);
+    output = sum(raw.candidatesTokenCount, [raw.thoughtsTokenCount]);
+    reasoning = raw.thoughtsTokenCount ?? undefined;
+    total = raw.totalTokenCount ?? undefined;
+    if (
+      raw.cachedContentTokenCount != null &&
+      (!count(raw.cachedContentTokenCount) || (count(input) && raw.cachedContentTokenCount > input))
+    )
+      invalid = true;
+  } else {
+    input =
+      providerId === "anthropic"
+        ? sum(raw.input_tokens, [raw.cache_creation_input_tokens, raw.cache_read_input_tokens])
+        : raw.input_tokens;
+    output = raw.output_tokens;
     const details = raw.output_tokens_details;
-    const reasoning =
-      details && typeof details === "object"
-        ? (details as Record<string, unknown>).thinking_tokens
-        : undefined;
-    if (count(input) && optionalCount(cacheCreate) && optionalCount(cacheRead)) {
-      const totalInput = input + Number(cacheCreate ?? 0) + Number(cacheRead ?? 0);
-      if (count(totalInput)) partial.inputTokens = totalInput;
-    }
-    if (count(output)) partial.outputTokens = output;
-    if (count(reasoning)) partial.reasoningTokens = reasoning;
+    reasoning = isUsageRecord(details)
+      ? details[providerId === "openai" ? "reasoning_tokens" : "thinking_tokens"]
+      : undefined;
+    total = providerId === "openai" ? (raw.total_tokens ?? undefined) : undefined;
+    if (
+      providerId === "anthropic" &&
+      raw.iterations != null &&
+      (!Array.isArray(raw.iterations) || raw.iterations.length !== 0)
+    )
+      invalid = true;
+    const cache = raw.input_tokens_details;
+    if (
+      providerId === "openai" &&
+      isUsageRecord(cache) &&
+      cache.cached_tokens != null &&
+      (!count(cache.cached_tokens) || (count(input) && cache.cached_tokens > input))
+    )
+      invalid = true;
   }
-  return Object.keys(partial).length ? partial : undefined;
+  const measured = inspectUsage({
+    inputTokens: input,
+    outputTokens: output,
+    reasoningTokens: reasoning,
+    totalTokens: total,
+  });
+  if (invalid) measured.state = "INVALID";
+  return measured;
 }
 
-function usageUnavailable(partialUsage?: PartialProviderUsage): Error {
+function usageUnavailable(usage?: ProviderUsage): Error {
   return Object.assign(new Error("Provider usage unavailable"), {
     code: "PROVIDER_USAGE_UNAVAILABLE",
-    ...(partialUsage ? { details: { partialUsage } } : {}),
+    ...(usage ? { details: { partialUsage: usage, usageState: usage.state } } : {}),
   });
 }
 
@@ -75,59 +104,19 @@ function validateNativeUsage(
     raw?: Record<string, unknown>;
   },
 ): void {
-  const input = usage.inputTokens.total;
-  const output = usage.outputTokens.total;
-  const reasoning = usage.outputTokens.reasoning;
-  const raw = usage.raw;
-  const optionalCount = (value: unknown) => value == null || count(value);
-  let valid =
-    count(input) &&
-    count(output) &&
-    count(input + output) &&
-    [usage.inputTokens.cacheRead, usage.inputTokens.cacheWrite].every(optionalCount) &&
-    Number(usage.inputTokens.cacheRead ?? 0) + Number(usage.inputTokens.cacheWrite ?? 0) <= input &&
-    (reasoning === undefined || (count(reasoning) && reasoning <= output));
-  if (valid && providerId === "google") {
-    valid =
-      !!raw &&
-      count(raw.promptTokenCount) &&
-      count(raw.candidatesTokenCount) &&
-      [raw.thoughtsTokenCount, raw.toolUsePromptTokenCount, raw.cachedContentTokenCount].every(
-        optionalCount,
-      ) &&
-      input === Number(raw.promptTokenCount) + Number(raw.toolUsePromptTokenCount ?? 0) &&
-      output === Number(raw.candidatesTokenCount) + Number(raw.thoughtsTokenCount ?? 0) &&
-      (raw.cachedContentTokenCount == null || Number(raw.cachedContentTokenCount) <= input!);
-  } else if (valid && providerId === "anthropic") {
-    valid =
-      !!raw &&
-      count(raw.input_tokens) &&
-      count(raw.output_tokens) &&
-      [raw.cache_creation_input_tokens, raw.cache_read_input_tokens].every(optionalCount) &&
-      input ===
-        Number(raw.input_tokens) +
-          Number(raw.cache_creation_input_tokens ?? 0) +
-          Number(raw.cache_read_input_tokens ?? 0) &&
-      output === raw.output_tokens &&
-      // Compaction/advisor/fallback iterations need separate model and billing attribution.
-      // They are not part of this adapter's exposed single-model path.
-      (raw.iterations == null || (Array.isArray(raw.iterations) && raw.iterations.length === 0));
-  } else if (valid && providerId === "openai") {
-    valid =
-      !!raw &&
-      count(raw.input_tokens) &&
-      count(raw.output_tokens) &&
-      input === raw.input_tokens &&
-      output === raw.output_tokens;
-  }
-  const total =
-    providerId === "google"
-      ? raw?.totalTokenCount
-      : providerId === "openai"
-        ? raw?.total_tokens
-        : undefined;
-  if (!valid || (total != null && (!count(total) || total !== input! + output!))) {
-    throw usageUnavailable(nativePartialUsage(providerId, usage));
+  const measured = nativePartialUsage(providerId, usage);
+  if (measured.state !== "KNOWN") throw usageUnavailable(measured);
+  const normalized = inspectUsage({
+    inputTokens: usage.inputTokens.total,
+    outputTokens: usage.outputTokens.total,
+    reasoningTokens: usage.outputTokens.reasoning,
+  });
+  if (
+    normalized.state !== "KNOWN" ||
+    normalized.inputTokens !== measured.inputTokens ||
+    normalized.outputTokens !== measured.outputTokens
+  ) {
+    throw usageUnavailable({ ...measured, state: "INVALID" });
   }
 }
 
@@ -234,21 +223,21 @@ export class ProviderError extends Error {
     this.name = timeout ? "TimeoutError" : abort ? "AbortError" : "ProviderError";
     this.statusCode = statusCode;
     this.code = failure[0];
-    if (this.code === "PROVIDER_USAGE_UNAVAILABLE" && error && typeof error === "object") {
-      const details = (error as { details?: unknown }).details;
-      const candidate =
-        details && typeof details === "object"
-          ? (details as { partialUsage?: unknown }).partialUsage
-          : undefined;
-      if (candidate && typeof candidate === "object") {
-        const partialUsage: PartialProviderUsage = {};
-        const source = candidate as Record<string, unknown>;
-        for (const key of ["inputTokens", "outputTokens", "reasoningTokens"] as const) {
-          const value = source[key];
-          if (count(value)) partialUsage[key] = value;
-        }
-        if (Object.keys(partialUsage).length) this.details = { partialUsage };
+    if (
+      this.code === "PROVIDER_USAGE_UNAVAILABLE" &&
+      isUsageRecord(error) &&
+      isUsageRecord(error.details) &&
+      isUsageRecord(error.details.partialUsage)
+    ) {
+      const source = error.details.partialUsage;
+      const partialUsage: PartialProviderUsage = {};
+      for (const key of ["inputTokens", "outputTokens", "reasoningTokens"] as const) {
+        const value = source[key];
+        if (count(value)) partialUsage[key] = value;
       }
+      if (source.state === "INVALID" || source.state === "PARTIAL" || source.state === "UNKNOWN")
+        partialUsage.state = source.state;
+      if (Object.keys(partialUsage).length) this.details = { partialUsage };
     }
   }
 }

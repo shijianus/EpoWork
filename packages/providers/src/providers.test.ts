@@ -56,6 +56,7 @@ describe("providers registry and retry policy", () => {
     { error: { code: "insufficient_quota" } },
     { error: { details: { error_code: "enforced_spend_limit_reached" } } },
     { error: { code: "organization_spend_limit_exceeded" } },
+    { error: { code: "project_spend_limit_exceeded" } },
     { error: { details: { error_code: "contract_spend_limit_reached" } } },
   ])("never retries quota/credit/spend errors: %j", async (data) => {
     const failure = Object.assign(new Error("private upstream message"), { statusCode: 429, data });
