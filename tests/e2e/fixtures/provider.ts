@@ -5,7 +5,7 @@ import { testKey } from "./desktop";
 
 export type ProviderStep =
   | { tool: string; input: Record<string, unknown>; allowUnadvertised?: boolean }
-  | { text: string; hold?: boolean }
+  | { text: string; hold?: boolean; outputLimit?: boolean }
   | { status: 401 | 429 | 500; message: string };
 
 // Deterministic, local Responses-protocol fixture. Only model output is controlled;
@@ -159,10 +159,12 @@ export class OfflineProvider {
       };
     }
     emit("response.output_item.done", { output_index: 0, item: output });
-    emit("response.completed", {
+    const incomplete = "text" in step && step.outputLimit === true;
+    emit(incomplete ? "response.incomplete" : "response.completed", {
       response: {
         ...base,
-        status: "completed",
+        status: incomplete ? "incomplete" : "completed",
+        ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
         output: [output],
         usage: {
           input_tokens: 12,

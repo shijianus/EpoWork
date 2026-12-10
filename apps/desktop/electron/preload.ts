@@ -1,3 +1,5 @@
+import type { AcceptanceAuthorization } from "@ai-workspace/providers";
+import type { DesktopAcceptanceStore, DesktopScope } from "./acceptance-store.js";
 import type { AgentEvent, ProviderId } from "@ai-workspace/contracts";
 import { contextBridge, ipcRenderer } from "electron";
 
@@ -26,6 +28,14 @@ export interface DesktopBridge {
         available?: boolean;
         error?: string;
       }>;
+      acceptance: ReturnType<DesktopAcceptanceStore["list"]>;
+      connections: Array<{
+        providerId: ProviderId;
+        modelId: string;
+        state: string;
+        message?: string;
+        checkedAt?: string;
+      }>;
       modelPreferences: {
         defaultProviderId: ProviderId;
         defaultModelId: string;
@@ -33,6 +43,12 @@ export interface DesktopBridge {
         reasoningEffort: "low" | "medium" | "high" | null;
       };
     }>;
+    authorizeAcceptance(
+      input: Omit<
+        AcceptanceAuthorization,
+        "version" | "id" | "approvedAt" | "expiresAt" | "retryPolicy"
+      > & { scopes: DesktopScope[] },
+    ): Promise<{ id: string }>;
     saveApiKey(
       providerId: ProviderId,
       apiKey: string,
@@ -45,6 +61,23 @@ export interface DesktopBridge {
       temperature?: number | null;
       reasoningEffort?: "low" | "medium" | "high" | null;
     }): Promise<{ ok: boolean }>;
+    testConnection(providerId: ProviderId, modelId: string): Promise<{ message: string }>;
+    backupData(): Promise<{
+      canceled: boolean;
+      path?: string;
+      manifestPath?: string;
+      sha256?: string;
+      bytes?: number;
+      scope?: string;
+    }>;
+    restoreData(): Promise<{
+      canceled: boolean;
+      dataDirectory?: string;
+      database?: string;
+      sha256?: string;
+      scope?: string;
+      requiresProviderReauthorization?: boolean;
+    }>;
   };
   chat: {
     models(): Promise<{
@@ -62,6 +95,8 @@ export interface DesktopBridge {
           contextWindow: number;
         };
         configured: boolean;
+        connectionState: string;
+        lastError?: string;
       }>;
     }>;
     listConversations(q?: string): Promise<{
@@ -85,11 +120,12 @@ export interface DesktopBridge {
       messages: Array<{
         id: string;
         role: "user" | "assistant" | "system";
-        content: { text: string; reasoning?: string };
+        content: { text: string; reasoning?: string; error?: string };
         modelId: string | null;
         status: string;
         seq: number;
         createdAt: string;
+        usageKnown?: boolean;
         usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
       }>;
     }>;
@@ -131,6 +167,7 @@ export interface DesktopBridge {
           output?: unknown;
           message?: string;
           status?: string;
+          usageKnown?: boolean;
           usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
           latencyMs?: number;
         };
@@ -229,6 +266,7 @@ export interface DesktopBridge {
       sourceConversationId?: string;
       sourceRunId?: string;
     }): Promise<{ runId: string }>;
+    exportEvidence(runId: string): Promise<{ canceled: boolean; path?: string; sha256?: string }>;
     handoffToChat(runId: string, conversationId?: string): Promise<{ conversationId: string }>;
     approve(approvalId: string, decision: "approve_once" | "reject"): Promise<{ ok: boolean }>;
     cancel(runId: string): Promise<{ ok: boolean }>;
@@ -240,10 +278,15 @@ const bridge: DesktopBridge = {
   getInfo: () => ipcRenderer.invoke("app:getInfo"),
   settings: {
     get: () => ipcRenderer.invoke("settings:get"),
+    authorizeAcceptance: (input) => ipcRenderer.invoke("settings:authorizeAcceptance", input),
     saveApiKey: (providerId, apiKey, storage) =>
       ipcRenderer.invoke("settings:saveApiKey", { providerId, apiKey, storage }),
     deleteApiKey: (providerId) => ipcRenderer.invoke("settings:deleteApiKey", { providerId }),
     saveModelPreferences: (input) => ipcRenderer.invoke("settings:saveModelPreferences", input),
+    testConnection: (providerId, modelId) =>
+      ipcRenderer.invoke("settings:testConnection", { providerId, modelId }),
+    backupData: () => ipcRenderer.invoke("settings:backupData"),
+    restoreData: () => ipcRenderer.invoke("settings:restoreData"),
   },
   chat: {
     models: () => ipcRenderer.invoke("chat:models"),
@@ -298,6 +341,7 @@ const bridge: DesktopBridge = {
     listRuns: () => ipcRenderer.invoke("work:listRuns"),
     getRun: (runId) => ipcRenderer.invoke("work:getRun", { runId }),
     startRun: (input) => ipcRenderer.invoke("work:startRun", input),
+    exportEvidence: (runId) => ipcRenderer.invoke("work:exportEvidence", { runId }),
     handoffToChat: (runId, conversationId) =>
       ipcRenderer.invoke("work:handoffToChat", { runId, conversationId }),
     approve: (approvalId, decision) => ipcRenderer.invoke("work:approve", { approvalId, decision }),

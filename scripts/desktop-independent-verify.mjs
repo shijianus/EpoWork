@@ -493,7 +493,7 @@ function installedPlaywrightSummary(binding) {
   if (
     !record(report.stats) ||
     report.stats.expected !== 3 ||
-    report.stats.skipped !== 2 ||
+    ![2, 6].includes(report.stats.skipped) ||
     report.stats.unexpected !== 0 ||
     report.stats.flaky !== 0 ||
     report.config?.workers !== 1 ||
@@ -517,7 +517,8 @@ function installedPlaywrightSummary(binding) {
     for (const child of suite.suites ?? []) visit(child);
   };
   for (const suite of report.suites) visit(suite);
-  if (specs.length !== 5) reject("Installed Playwright report must contain exactly five tests");
+  if (specs.length !== 3 + report.stats.skipped)
+    reject("Installed Playwright report must contain three core tests and two legacy or six provider gates");
   let passed = 0;
   let skipped = 0;
   for (const spec of specs) {
@@ -574,7 +575,17 @@ function installedPlaywrightSummary(binding) {
     )
       reject("Installed Playwright core test lacks required evidence attachments");
   }
-  if (passed !== 3 || skipped !== 2) reject("Installed Playwright counters disagree with results");
+  if (passed !== 3 || skipped !== report.stats.skipped)
+    reject("Installed Playwright counters disagree with results");
+  if (skipped === 6) {
+    for (const provider of ["openai", "anthropic", "google"])
+      for (const gate of ["G3", "G5/G6/G7/G13"]) {
+        const prefix = `CLOSE-R3B/${gate}/${provider}:`;
+        const matches = specs.filter((spec) => typeof spec.title === "string" && spec.title.startsWith(prefix));
+        if (matches.length !== 1 || matches[0].tests[0].status !== "skipped")
+          reject("Installed Playwright report lacks an independent blocked provider gate");
+      }
+  }
   return { expected: passed, skipped, unexpected: 0, flaky: 0, reportSha256: measured.sha256 };
 }
 

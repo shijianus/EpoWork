@@ -1,3 +1,4 @@
+import { AcceptanceSettings } from "../components/AcceptanceSettings.js";
 import { errorText } from "../errors.js";
 import type { ProviderId } from "@ai-workspace/contracts";
 import { Badge, Button, Card, Input } from "@ai-workspace/ui";
@@ -17,10 +18,12 @@ export function SettingsView({
   onUpdated,
   theme,
   onThemeChange,
+  active,
 }: {
   onUpdated: () => void;
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
+  active: boolean;
 }) {
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
@@ -73,8 +76,8 @@ export function SettingsView({
     [],
   );
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (active) void load();
+  }, [active, load]);
 
   const saveKey = async (id: ProviderId) => {
     setBusy(id);
@@ -146,6 +149,33 @@ export function SettingsView({
     }
   };
 
+  const maintainData = async (operation: "backup" | "restore") => {
+    setBusy(operation);
+    setError(null);
+    setStatus("");
+    try {
+      if (operation === "backup") {
+        const result = await window.epocanvas.settings.backupData();
+        if (!result.canceled)
+          setStatus(
+            `Backup verified: ${result.path}\nManifest: ${result.manifestPath}\nSHA256: ${result.sha256}\n${result.bytes} bytes. ${result.scope}`,
+          );
+      } else {
+        const result = await window.epocanvas.settings.restoreData();
+        if (!result.canceled)
+          setStatus(
+            `Backup restored and verified in ${result.dataDirectory}. The active data directory is unchanged; original data is preserved. Provider keys require reauthorization. SHA256: ${result.sha256}`,
+          );
+      }
+    } catch (reason) {
+      setError(
+        `${errorText(reason)} Original application data was preserved. Check free disk space and folder permissions, then choose a new destination.`,
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto p-6">
       <div className="mx-auto max-w-3xl space-y-5">
@@ -199,6 +229,16 @@ export function SettingsView({
             {PROVIDERS.map(({ id, label }) => {
               const saved = settings?.providers.find((provider) => provider.providerId === id);
               const unavailable = saved?.available === false;
+              const connection =
+                settings?.connections.find(
+                  (item) =>
+                    item.providerId === id &&
+                    item.modelId ===
+                      (id === providerId ? modelId : settings.modelPreferences.defaultModelId),
+                ) ??
+                settings?.connections.find(
+                  (item) => item.providerId === id && item.state !== "CONNECTION_NOT_VERIFIED",
+                );
               return (
                 <div
                   key={id}
@@ -206,13 +246,24 @@ export function SettingsView({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium">{label}</span>
-                    <Badge tone={unavailable ? "danger" : saved ? "success" : "neutral"}>
+                    <Badge tone={unavailable ? "danger" : "neutral"}>
                       {unavailable
                         ? "Reauthorization required"
                         : saved
-                          ? `Configured · ${saved.keyHint}`
+                          ? `KEY_SAVED · ${saved.keyHint}`
                           : "Not configured"}
                     </Badge>
+                    {saved && (
+                      <Badge tone={connection?.state === "CONNECTION_OK" ? "success" : "warning"}>
+                        {connection?.state ?? "CONNECTION_NOT_VERIFIED"}
+                        {connection ? ` · ${connection.modelId}` : ""}
+                      </Badge>
+                    )}
+                    {connection?.message && (
+                      <p role="alert" className="text-xs text-[var(--danger)]">
+                        {connection.message}
+                      </p>
+                    )}
                     {saved && (
                       <Badge tone="neutral">
                         {saved.storage === "session-only"
@@ -311,6 +362,14 @@ export function SettingsView({
             settings. Environment-provided keys, when present, are managed outside this form.
           </p>
         </Card>
+        <AcceptanceSettings
+          models={models}
+          settings={settings}
+          onUpdated={() => {
+            void load();
+            onUpdated();
+          }}
+        />
         <Card className="space-y-3 p-5">
           <h2 className="text-base font-semibold">Default model & parameters</h2>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -385,6 +444,40 @@ export function SettingsView({
             Only supported parameters are sent. Attachments and web search are not available in
             Desktop.
           </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={
+                !!busy ||
+                !selectedModel ||
+                !settings?.providers.some(
+                  (item) => item.providerId === providerId && item.available,
+                )
+              }
+              loading={busy === "connection"}
+              onClick={() => {
+                setBusy("connection");
+                setError(null);
+                setStatus("");
+                void window.epocanvas.settings
+                  .testConnection(providerId, modelId)
+                  .then((result) => {
+                    setStatus(result.message);
+                    return load();
+                  })
+                  .then(onUpdated)
+                  .catch((reason: unknown) => setError(errorText(reason)))
+                  .finally(() => setBusy(null));
+              }}
+            >
+              Review one connection test
+            </Button>
+          </div>
+          <p className="text-xs text-[var(--fg-muted)]">
+            A separate native confirmation names the provider, model, request and token limits
+            before a billable test. Saving a key never starts it.
+          </p>
           <Button
             size="sm"
             loading={busy === "preferences"}
@@ -400,6 +493,57 @@ export function SettingsView({
           >
             Save Preferences
           </Button>
+        </Card>
+        <Card className="space-y-3 p-5">
+          <h2 className="text-base font-semibold">Local data maintenance</h2>
+          <p className="text-xs text-[var(--fg-muted)]">
+            Save a consistent SQLite snapshot with an integrity check and SHA256 manifest. The
+            backup includes conversations, usage, preferences, project registrations and task
+            history. Project source files, blobs, OS-bound credentials and acceptance authorizations
+            are excluded. Backups can contain private conversation and task text; store them
+            securely.
+          </p>
+          <p className="text-xs text-[var(--fg-muted)]">
+            Finish chat requests, tasks and builds first. Restore validates the file and manifest,
+            asks for confirmation, and creates a new independent directory. It preserves current
+            data and does not switch the active data directory. Reauthorize provider keys after
+            opening restored data. For startup database failures, use the recovery instructions in
+            the user guide.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              disabled={!!busy}
+              loading={busy === "backup"}
+              onClick={() => void maintainData("backup")}
+            >
+              Back up SQLite data
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!!busy}
+              loading={busy === "restore"}
+              onClick={() => void maintainData("restore")}
+            >
+              Restore backup to new directory
+            </Button>
+          </div>
+        </Card>
+        <Card className="space-y-3 p-5">
+          <h2 className="text-base font-semibold">About EpoCanvas AI Workspace</h2>
+          <p className="text-xs text-[var(--fg-muted)]">
+            EpoWork is the source repository name. EpoCanvas AI Workspace is the Windows product
+            name. This Stage 1 alpha supports native text Chat, controlled Work and local projects.
+            Image input, attachments, web search, cloud workspaces and a full IDE are outside this
+            release.
+          </p>
+          <p className="text-xs text-[var(--fg-muted)]">
+            Internal evaluation only until the release gates are approved. Code signing and public
+            distribution are not approved by this build. Version and runtime details appear below.
+            Report issues at github.com/shijianus/EpoWork/issues; remove API keys, private source,
+            conversation text and local paths before sharing diagnostics.
+          </p>
         </Card>
         <Card className="space-y-3 p-5">
           <h2 className="text-base font-semibold">Appearance & local privacy</h2>

@@ -40,7 +40,7 @@ test("G1/G2/G4/G13-offline: sandbox, encrypted vault, local project edit/build a
   const vaultContent = fs.readFileSync(path.join(desktop.userData, "vault.json"), "utf8");
   expect(vaultContent).not.toContain(testKey);
   await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await expect(page.getByText("Key ready", { exact: true })).toBeVisible();
+  await expect(page.getByText("CONNECTION_NOT_VERIFIED", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Projects", exact: true }).click();
   await page.getByRole("button", { name: "New Project", exact: true }).click();
@@ -96,7 +96,7 @@ test("G2/G11: rotate/delete keys and preferences survive real process restarts w
   expect(rotatedVault).not.toContain(rotated);
   await desktop.restart();
   await desktop.page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(desktop.page.getByText("Configured · sk-r...2468", { exact: true })).toBeVisible();
+  await expect(desktop.page.getByText("KEY_SAVED · sk-r...2468", { exact: true })).toBeVisible();
   await desktop.page.getByRole("button", { name: "Delete OpenAI key", exact: true }).click();
   await desktop.page.getByRole("button", { name: "Delete key", exact: true }).click();
   await expect(

@@ -1,10 +1,19 @@
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
+import type { AgentEvent } from "@ai-workspace/contracts";
+import { getModelById } from "@ai-workspace/model-registry";
+import { GoogleNativeAdapter, ProviderRegistry } from "@ai-workspace/providers";
 import { describe, expect, it, vi } from "vitest";
 import {
   ApprovalManager,
   dispatchAgentTool,
   ExecutionPolicy,
+  NativeAgentLoop,
+  createLoopbackTestProviders,
   parseAgentToolInput,
+  type AcceptanceLimits,
   type AgentToolExecutor,
+  type StartAgentRunInput,
   type ApprovalBinding,
 } from "./index.js";
 
@@ -327,5 +336,724 @@ describe("agent-core policy and approval manager", () => {
       approvals.requestApproval({ ...request, signal: controller.signal }, () => {}),
     ).rejects.toMatchObject({ name: "AbortError" });
     approvals.finishRun(context.runId);
+  });
+});
+
+interface AcceptanceFixtureReply {
+  text?: string;
+  tools?: Array<{ name: string; input: Record<string, unknown> }>;
+  usage?: { input: number; output: number; reasoning?: number };
+  omitUsage?: boolean;
+  googleUsage?: Record<string, unknown>;
+  httpError?: number;
+  hang?: boolean;
+  beforeRespond?: () => void;
+}
+function fixtureResponse(response: ServerResponse, reply: AcceptanceFixtureReply, request: number) {
+  if (reply.httpError) {
+    response.writeHead(reply.httpError, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        error: { message: "Offline fixture provider failure", type: "server_error" },
+      }),
+    );
+    return;
+  }
+  reply.beforeRespond?.();
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  let sequence = 0;
+  const emit = (type: string, data: Record<string, unknown>) =>
+    response.write(
+      `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...data })}\n\n`,
+    );
+  const base = {
+    id: `response_${request}`,
+    object: "response",
+    created_at: 1,
+    model: "gpt-6.1-sol",
+  };
+  emit("response.created", { response: { ...base, status: "in_progress" } });
+  if (reply.hang) return;
+  const output: Array<Record<string, unknown>> = [];
+  for (const [index, call] of (reply.tools ?? []).entries()) {
+    const item = {
+      id: `item_${request}_${index}`,
+      type: "function_call",
+      call_id: `call_${request}_${index}`,
+      name: call.name,
+    };
+    const args = JSON.stringify(call.input);
+    emit("response.output_item.added", {
+      output_index: index,
+      item: { ...item, arguments: "", status: "in_progress" },
+    });
+    emit("response.function_call_arguments.delta", {
+      output_index: index,
+      item_id: item.id,
+      delta: args,
+    });
+    emit("response.function_call_arguments.done", {
+      output_index: index,
+      item_id: item.id,
+      arguments: args,
+    });
+    const complete = { ...item, arguments: args, status: "completed" };
+    emit("response.output_item.done", { output_index: index, item: complete });
+    output.push(complete);
+  }
+  if (reply.text !== undefined) {
+    const index = output.length;
+    const item = { id: `message_${request}`, type: "message", role: "assistant" };
+    emit("response.output_item.added", {
+      output_index: index,
+      item: { ...item, status: "in_progress", content: [] },
+    });
+    emit("response.content_part.added", {
+      output_index: index,
+      item_id: item.id,
+      content_index: 0,
+      part: { type: "output_text", text: "", annotations: [] },
+    });
+    emit("response.output_text.delta", {
+      output_index: index,
+      item_id: item.id,
+      content_index: 0,
+      delta: reply.text,
+    });
+    emit("response.output_text.done", {
+      output_index: index,
+      item_id: item.id,
+      content_index: 0,
+      text: reply.text,
+    });
+    const complete = {
+      ...item,
+      status: "completed",
+      content: [{ type: "output_text", text: reply.text, annotations: [] }],
+    };
+    emit("response.output_item.done", { output_index: index, item: complete });
+    output.push(complete);
+  }
+  const usage = reply.usage ?? { input: 12, output: 8, reasoning: 0 };
+  emit("response.completed", {
+    response: {
+      ...base,
+      status: "completed",
+      output,
+      ...(reply.omitUsage
+        ? {}
+        : {
+            usage: {
+              input_tokens: usage.input,
+              output_tokens: usage.output,
+              total_tokens: usage.input + usage.output,
+              input_tokens_details: { cached_tokens: 0 },
+              output_tokens_details: { reasoning_tokens: usage.reasoning ?? 0 },
+            },
+          }),
+    },
+  });
+  response.end();
+}
+function googleFixtureResponse(response: ServerResponse, reply: AcceptanceFixtureReply) {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end(
+    `data: ${JSON.stringify({
+      candidates: [
+        {
+          content: { role: "model", parts: [{ text: reply.text ?? "Done" }] },
+          finishReason: "STOP",
+          index: 0,
+        },
+      ],
+      ...(reply.omitUsage
+        ? {}
+        : {
+            usageMetadata: reply.googleUsage ?? {
+              promptTokenCount: 12,
+              candidatesTokenCount: 8,
+              thoughtsTokenCount: 3,
+              toolUsePromptTokenCount: 2,
+              totalTokenCount: 25,
+            },
+          }),
+    })}\n\n`,
+  );
+}
+function acceptanceLimits(overrides: Partial<AcceptanceLimits> = {}): AcceptanceLimits {
+  return {
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    maxRequests: 3,
+    maxInputTokens: 100_000,
+    maxOutputTokens: 64,
+    maxTotalTokens: 150_000,
+    maxAgentToolRounds: 2,
+    maxDurationMs: 30_000,
+    retryPolicy: "NO_AUTOMATIC_RETRIES",
+    ...overrides,
+  };
+}
+async function fixtureRun(
+  replies: AcceptanceFixtureReply[],
+  options: {
+    input?: Partial<StartAgentRunInput>;
+    onEvent?: (event: AgentEvent) => void;
+    listFiles?: (dir?: string, signal?: AbortSignal) => Promise<string[]>;
+    approvals?: ApprovalManager;
+    policy?: ExecutionPolicy;
+  } = {},
+) {
+  const requests: Array<Record<string, unknown>> = [];
+  const events: AgentEvent[] = [];
+  const errors: unknown[] = [];
+  const listFiles = vi.fn(options.listFiles ?? (async () => ["a.txt"]));
+  const cleanup = vi.fn(async () => {});
+  const server = createServer((request, response) => {
+    void (async () => {
+      const google = options.input?.providerId === "google";
+      if (
+        google
+          ? request.url !==
+              `/v1beta/models/${options.input?.modelId}:streamGenerateContent?alt=sse` ||
+            request.headers["x-goog-api-key"] !== "offline-fixture-key"
+          : request.url !== "/v1/responses" ||
+            request.headers.authorization !== "Bearer offline-fixture-key"
+      )
+        throw new Error("Unexpected offline fixture request");
+      let body = "";
+      for await (const chunk of request) body += String(chunk);
+      requests.push(JSON.parse(body) as Record<string, unknown>);
+      const reply = replies[requests.length - 1];
+      if (!reply) throw new Error("Unexpected extra provider request");
+      if (google) googleFixtureResponse(response, reply);
+      else fixtureResponse(response, reply, requests.length);
+    })().catch((error: unknown) => {
+      errors.push(error);
+      response.destroy();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing fixture port");
+  const execCommand = vi.fn(async () => ({ stdout: "ok", stderr: "", exitCode: 0 }));
+  const writeFile = vi.fn(async () => ({ created: true, bytes: 1, revision: "a".repeat(64) }));
+  const loop = new NativeAgentLoop({
+    executor: {
+      rootPath: "/offline-project",
+      listFiles,
+      execCommand,
+      writeFile,
+      cleanup,
+    } as unknown as AgentToolExecutor,
+    approvals: options.approvals,
+    policy: options.policy,
+    providers:
+      options.input?.providerId === "google"
+        ? new ProviderRegistry([
+            new GoogleNativeAdapter({ baseURL: `http://127.0.0.1:${address.port}/v1beta` }),
+          ])
+        : createLoopbackTestProviders(`http://127.0.0.1:${address.port}/v1`),
+  });
+  try {
+    const result = await loop.run({
+      runId: "run_acceptance",
+      projectId: "project_acceptance",
+      providerId: "openai",
+      modelId: "gpt-6.1-sol",
+      apiKey: "offline-fixture-key",
+      prompt: "Inspect the project and report the result.",
+      acceptanceLimits: acceptanceLimits(),
+      ...options.input,
+      onEvent(event) {
+        events.push(event);
+        options.onEvent?.(event);
+      },
+    });
+    expect(errors).toEqual([]);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    return { result, requests, events, listFiles, execCommand, writeFile };
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+const listReply: AcceptanceFixtureReply = { tools: [{ name: "list_files", input: {} }] };
+
+describe("NativeAgentLoop acceptance accounting over an offline native protocol", () => {
+  it("limits every request and emits actual step totals without double-counting reasoning", async () => {
+    const { result, requests, events } = await fixtureRun([
+      { ...listReply, usage: { input: 12, output: 8, reasoning: 5 } },
+      { text: "Done", usage: { input: 20, output: 10, reasoning: 6 } },
+    ]);
+    expect(result).toMatchObject({
+      status: "completed",
+      requests: 2,
+      inputTokens: 32,
+      outputTokens: 18,
+      usageKnown: true,
+    });
+    expect(requests.map((request) => request.max_output_tokens)).toEqual([64, 64]);
+    expect(
+      events.filter((event) => event.type === "run.progress").map((event) => event.payload),
+    ).toEqual([
+      {
+        providerRequest: true,
+        requests: 1,
+        toolRounds: 1,
+        inputTokens: 12,
+        outputTokens: 8,
+        usageKnown: true,
+      },
+      {
+        providerRequest: true,
+        requests: 2,
+        toolRounds: 1,
+        inputTokens: 32,
+        outputTokens: 18,
+        usageKnown: true,
+      },
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: "run.completed",
+      payload: { requests: 2, inputTokens: 32, outputTokens: 18, usageKnown: true },
+    });
+  });
+  it("clamps each request using the full context, system and serialized tool definitions", async () => {
+    let previousReserve: number | undefined;
+    for (const next of ["x".repeat(20), "你".repeat(20)]) {
+      const { result, requests } = await fixtureRun([{ text: "ok" }], {
+        input: {
+          prompt: next,
+          acceptanceLimits: acceptanceLimits({ maxTotalTokens: 20_000, maxOutputTokens: 20_000 }),
+        },
+      });
+      expect(result.status).toBe("completed");
+      expect(requests).toHaveLength(1);
+      const reserve = 20_000 - Number(requests[0]!.max_output_tokens);
+      const wireToolBytes = new TextEncoder().encode(JSON.stringify(requests[0]!.tools)).length;
+      expect(reserve).toBeGreaterThan(wireToolBytes + new TextEncoder().encode(next).length + 2048);
+      if (previousReserve !== undefined) expect(reserve).toBe(previousReserve + 40);
+      previousReserve = reserve;
+    }
+  });
+  it("blocks before a request when the input context cannot fit the grant", async () => {
+    const { result, requests } = await fixtureRun([], {
+      input: { acceptanceLimits: acceptanceLimits({ maxInputTokens: 100 }) },
+    });
+    expect(result).toMatchObject({ status: "failed", requests: 0, usageKnown: true });
+    expect(result.errorMessage).toContain("input-token");
+    expect(requests).toHaveLength(0);
+  });
+  it("counts request reservations and prevents the next tool step when request count is exhausted", async () => {
+    const { result, requests, events } = await fixtureRun([listReply], {
+      input: { acceptanceLimits: acceptanceLimits({ maxRequests: 1 }) },
+    });
+    expect(requests).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "failed",
+      requests: 1,
+      inputTokens: 12,
+      outputTokens: 8,
+      usageKnown: true,
+    });
+    expect(result.errorMessage).toContain("request limit");
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { requests: 1, inputTokens: 12, outputTokens: 8, usageKnown: true },
+    });
+  });
+  it("fails closed on missing usage and publishes unknown instead of zero usage", async () => {
+    const { result, requests, events } = await fixtureRun([{ ...listReply, omitUsage: true }]);
+    expect(requests).toHaveLength(1);
+    expect(result).toMatchObject({ status: "failed", requests: 1, usageKnown: false });
+    expect(events.filter((event) => event.type === "run.progress")).toMatchObject([
+      { payload: { providerRequest: true, requests: 1, usageKnown: false } },
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { requests: 1, usageKnown: false },
+    });
+  });
+  it("keeps prior usage and the charged request on provider failure without automatic retries", async () => {
+    const { result, requests, events } = await fixtureRun([listReply, { httpError: 503 }]);
+    expect(requests).toHaveLength(2);
+    expect(result).toMatchObject({
+      status: "failed",
+      requests: 2,
+      inputTokens: 12,
+      outputTokens: 8,
+      usageKnown: false,
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { requests: 2, inputTokens: 12, outputTokens: 8, usageKnown: false },
+    });
+  });
+  it("retains known usage when cancelled after step accounting", async () => {
+    const controller = new AbortController();
+    const { result, requests, events } = await fixtureRun([listReply], {
+      input: { signal: controller.signal },
+      onEvent: (event) => {
+        if (event.type === "run.progress") controller.abort();
+      },
+    });
+    expect(requests).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "cancelled",
+      requests: 1,
+      inputTokens: 12,
+      outputTokens: 8,
+      usageKnown: true,
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "run.cancelled",
+      payload: { requests: 1, inputTokens: 12, outputTokens: 8, usageKnown: true },
+    });
+  });
+  it("retains consumed requests and unknown usage when cancelled during the next request", async () => {
+    const controller = new AbortController();
+    const { result, requests, events } = await fixtureRun(
+      [listReply, { hang: true, beforeRespond: () => queueMicrotask(() => controller.abort()) }],
+      { input: { signal: controller.signal } },
+    );
+    expect(requests).toHaveLength(2);
+    expect(result).toMatchObject({
+      status: "cancelled",
+      requests: 2,
+      inputTokens: 12,
+      outputTokens: 8,
+      usageKnown: false,
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "run.cancelled",
+      payload: { requests: 2, inputTokens: 12, outputTokens: 8, usageKnown: false },
+    });
+  });
+  it("blocks excess tool rounds before their executor runs", async () => {
+    const { result, requests, listFiles } = await fixtureRun([listReply], {
+      input: { acceptanceLimits: acceptanceLimits({ maxAgentToolRounds: 0 }) },
+    });
+    expect(result.status).toBe("failed");
+    expect(requests).toHaveLength(1);
+    expect(listFiles).not.toHaveBeenCalled();
+  });
+  it("counts parallel calls in a single provider step as one tool round", async () => {
+    const { result, requests, listFiles } = await fixtureRun(
+      [
+        {
+          tools: [
+            { name: "list_files", input: {} },
+            { name: "list_files", input: {} },
+          ],
+        },
+        { text: "Done" },
+      ],
+      { input: { acceptanceLimits: acceptanceLimits({ maxAgentToolRounds: 1 }) } },
+    );
+    expect(result).toMatchObject({ status: "completed", requests: 2, usageKnown: true });
+    expect(requests).toHaveLength(2);
+    expect(listFiles).toHaveBeenCalledTimes(2);
+  });
+  it("rejects the second tool round while retaining both provider requests", async () => {
+    const { result, requests, listFiles } = await fixtureRun([listReply, listReply], {
+      input: { acceptanceLimits: acceptanceLimits({ maxAgentToolRounds: 1 }) },
+    });
+    expect(result).toMatchObject({ status: "failed", requests: 2 });
+    expect(requests).toHaveLength(2);
+    expect(listFiles).toHaveBeenCalledTimes(1);
+  });
+  it("rejects provider token overruns with actual usage preserved", async () => {
+    const { result, requests, events } = await fixtureRun([
+      { text: "too much", usage: { input: 12, output: 65 } },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "failed",
+      requests: 1,
+      inputTokens: 12,
+      outputTokens: 65,
+      usageKnown: true,
+    });
+    expect(result.errorMessage).toContain("reserved token budget");
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { requests: 1, outputTokens: 65, usageKnown: true },
+    });
+  });
+  it("honors wall-clock expiry while a provider request is pending", async () => {
+    const { result, requests, events } = await fixtureRun([{ hang: true }], {
+      input: { acceptanceLimits: acceptanceLimits({ maxDurationMs: 150 }) },
+    });
+    expect(requests).toHaveLength(1);
+    expect(result).toMatchObject({ status: "failed", requests: 1, usageKnown: false });
+    expect(result.errorMessage).toContain("time limit");
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { requests: 1, usageKnown: false },
+    });
+  });
+  it("reserves within the catalog output limit before the provider call", async () => {
+    const { result, requests } = await fixtureRun([{ text: "Done" }], {
+      input: {
+        modelId: "gpt-4o",
+        tokenBudget: 200_000,
+        acceptanceLimits: acceptanceLimits({ maxOutputTokens: 65_536, maxTotalTokens: 200_000 }),
+      },
+    });
+    expect(result).toMatchObject({ status: "completed", requests: 1, toolRounds: 0 });
+    expect(requests[0]!.max_output_tokens).toBe(getModelById("gpt-4o")!.maxOutputTokens);
+  });
+  it("rejects input beyond the catalog context window before consuming a request", async () => {
+    const { result, requests } = await fixtureRun([], {
+      input: {
+        modelId: "gpt-4o",
+        prompt: "x".repeat(128_000),
+        tokenBudget: 1_000_000,
+        acceptanceLimits: acceptanceLimits({
+          maxInputTokens: 1_000_000,
+          maxTotalTokens: 1_000_000,
+        }),
+      },
+    });
+    expect(result).toMatchObject({ status: "failed", requests: 0, usageKnown: true });
+    expect(result.errorMessage).toContain("context window");
+    expect(requests).toHaveLength(0);
+  });
+  it("clips the reservation by remaining model context, including provider usage validation", async () => {
+    const input = {
+      modelId: "gpt-4o",
+      prompt: "x".repeat(118_000),
+      tokenBudget: 1_000_000,
+      acceptanceLimits: acceptanceLimits({
+        maxInputTokens: 1_000_000,
+        maxOutputTokens: 65_536,
+        maxTotalTokens: 1_000_000,
+      }),
+    };
+    const { result, requests } = await fixtureRun([{ text: "Done" }], { input });
+    expect(result.status).toBe("completed");
+    const outputLimit = Number(requests[0]!.max_output_tokens);
+    expect(outputLimit).toBeGreaterThan(0);
+    expect(outputLimit).toBeLessThan(getModelById("gpt-4o")!.maxOutputTokens);
+    const overrun = await fixtureRun(
+      [{ text: "too much", usage: { input: 12, output: outputLimit + 1 } }],
+      { input },
+    );
+    expect(overrun.requests[0]!.max_output_tokens).toBe(outputLimit);
+    expect(overrun.result).toMatchObject({
+      status: "failed",
+      requests: 1,
+      outputTokens: outputLimit + 1,
+      usageKnown: true,
+    });
+    expect(overrun.result.errorMessage).toContain("reserved token budget");
+  });
+  it("rechecks the complete accumulated tool result against the context before the next request", async () => {
+    const { result, requests } = await fixtureRun([listReply], {
+      input: {
+        modelId: "gpt-4o",
+        tokenBudget: 1_000_000,
+        acceptanceLimits: acceptanceLimits({
+          maxInputTokens: 1_000_000,
+          maxTotalTokens: 1_000_000,
+        }),
+      },
+      listFiles: async () => ["x".repeat(128_000)],
+    });
+    expect(result).toMatchObject({
+      status: "failed",
+      requests: 1,
+      toolRounds: 1,
+      inputTokens: 12,
+      outputTokens: 8,
+      usageKnown: true,
+    });
+    expect(result.errorMessage).toContain("context window");
+    expect(requests).toHaveLength(1);
+  });
+  it("keeps Google normalized input/tool and output/reasoning totals without recounting details", async () => {
+    const { result, requests } = await fixtureRun([{ text: "Done" }], {
+      input: { providerId: "google", modelId: "gemini-4-carbon" },
+    });
+    expect(result).toMatchObject({
+      status: "completed",
+      requests: 1,
+      toolRounds: 0,
+      inputTokens: 14,
+      outputTokens: 11,
+      usageKnown: true,
+    });
+    expect(requests).toHaveLength(1);
+  });
+  it.each([
+    { promptTokenCount: 12, totalTokenCount: 12 },
+    { candidatesTokenCount: 8, totalTokenCount: 8 },
+    { totalTokenCount: 20 },
+  ])(
+    "rejects Google zero-filled usage when required raw counters are missing: %j",
+    async (googleUsage) => {
+      const { result, requests, events } = await fixtureRun([{ text: "Done", googleUsage }], {
+        input: { providerId: "google", modelId: "gemini-4-carbon" },
+      });
+      expect(result).toMatchObject({ status: "failed", requests: 1, usageKnown: false });
+      expect(result.errorMessage).toContain("PROVIDER_USAGE_UNKNOWN");
+      if ("promptTokenCount" in googleUsage) expect(result.inputTokens).toBe(12);
+      if ("candidatesTokenCount" in googleUsage) expect(result.outputTokens).toBe(8);
+      expect(requests).toHaveLength(1);
+      expect(events.at(-1)).toMatchObject({
+        type: "run.failed",
+        payload: { requests: 1, usageKnown: false },
+      });
+    },
+  );
+  it("retains unknown usage when Google omits all metadata", async () => {
+    const { result, requests } = await fixtureRun([{ text: "Done", omitUsage: true }], {
+      input: { providerId: "google", modelId: "gemini-4-carbon" },
+    });
+    expect(result).toMatchObject({ status: "failed", requests: 1, usageKnown: false });
+    expect(result.errorMessage).toContain("PROVIDER_USAGE_UNKNOWN");
+    expect(requests).toHaveLength(1);
+  });
+  it.each(["unverified-invented-model", "gemini-nano-banana-2.1"])(
+    "rejects unsupported tool-calling model %s before a provider request",
+    async (modelId) => {
+      const { result, requests } = await fixtureRun([], { input: { modelId } });
+      expect(result).toMatchObject({ status: "failed", requests: 0 });
+      expect(result.errorMessage).toContain("tool calling");
+      expect(requests).toHaveLength(0);
+    },
+  );
+  it("rejects a verified model paired with the wrong provider before a request", async () => {
+    const { result, requests } = await fixtureRun([], { input: { modelId: "claude-sonnet-5-5" } });
+    expect(result).toMatchObject({ status: "failed", requests: 0 });
+    expect(requests).toHaveLength(0);
+  });
+  it("terminates rejected write approval before any second tool or provider request", async () => {
+    const approvals = new ApprovalManager();
+    const { result, requests, listFiles, writeFile, events } = await fixtureRun(
+      [
+        {
+          tools: [
+            { name: "write_file", input: { path: "a.txt", content: "x" } },
+            { name: "list_files", input: {} },
+          ],
+        },
+      ],
+      {
+        approvals,
+        onEvent(event) {
+          if (event.type === "approval.required")
+            approvals.resolve(String(event.payload.approvalId), "reject");
+        },
+      },
+    );
+    expect(result).toMatchObject({ status: "failed", requests: 1 });
+    expect(result.errorMessage).toContain("Approval rejected");
+    expect(requests).toHaveLength(1);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(listFiles).not.toHaveBeenCalled();
+    expect(events.at(-1)?.type).toBe("run.failed");
+    expect(approvals.listPending()).toEqual([]);
+  });
+  it("fails an expired approval without dispatching its write or retrying the model", async () => {
+    const { result, requests, writeFile } = await fixtureRun(
+      [{ tools: [{ name: "write_file", input: { path: "a.txt", content: "x" } }] }],
+      { input: { approvalTimeoutMs: 20 } },
+    );
+    expect(result.status).toBe("failed");
+    expect(result.errorMessage).toContain("Approval timed out");
+    expect(requests).toHaveLength(1);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+  it("cancels a pending approval and invalidates its capability before returning", async () => {
+    const approvals = new ApprovalManager();
+    const controller = new AbortController();
+    const { result, requests, writeFile } = await fixtureRun(
+      [{ tools: [{ name: "write_file", input: { path: "a.txt", content: "x" } }] }],
+      {
+        approvals,
+        input: { signal: controller.signal },
+        onEvent(event) {
+          if (event.type === "approval.required") controller.abort();
+        },
+      },
+    );
+    expect(result.status).toBe("cancelled");
+    expect(requests).toHaveLength(1);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(approvals.listPending()).toEqual([]);
+  });
+  it("keeps controlled runs shell-free even when an injected policy authorizes shell", async () => {
+    const policy = new ExecutionPolicy({
+      executionMode: "trusted_project",
+      trustedExecution: {
+        runId: "run_acceptance",
+        projectId: "project_acceptance",
+        confirmedByUser: true,
+      },
+    });
+    const { result, requests, execCommand, listFiles } = await fixtureRun(
+      [
+        {
+          tools: [
+            { name: "run_command", input: { command: "node --test src/index.test.mjs" } },
+            { name: "list_files", input: {} },
+          ],
+        },
+      ],
+      { policy, input: { executionMode: "controlled" } },
+    );
+    expect(result.status).toBe("failed");
+    expect(requests).toHaveLength(1);
+    expect(
+      (requests[0]!.tools as Array<{ name: string }>).some((tool) => tool.name === "run_command"),
+    ).toBe(false);
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(listFiles).not.toHaveBeenCalled();
+  });
+  it("does not execute a subsequent valid call after an invalid native tool call", async () => {
+    const { result, requests, listFiles } = await fixtureRun([
+      {
+        tools: [
+          { name: "read_file", input: { path: "../escape" } },
+          { name: "list_files", input: {} },
+        ],
+      },
+    ]);
+    expect(result.status).toBe("failed");
+    expect(requests).toHaveLength(1);
+    expect(listFiles).not.toHaveBeenCalled();
+  });
+  it("waits for an active timed-out tool to settle and never continues the run", async () => {
+    const { result, requests, events } = await fixtureRun([listReply], {
+      input: { toolTimeoutMs: 20 },
+      listFiles: (_dir, signal) =>
+        new Promise((_resolve, reject) => {
+          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+        }),
+    });
+    expect(result.status).toBe("failed");
+    expect(result.errorMessage).toContain("time limit");
+    expect(requests).toHaveLength(1);
+    expect(events.at(-1)?.type).toBe("run.failed");
+  });
+  it.each([undefined, "", "   "])(
+    "rejects a stop response with no final text: %j",
+    async (text) => {
+      const { result, requests, events } = await fixtureRun([{ text }]);
+      expect(result).toMatchObject({ status: "failed", requests: 1 });
+      expect(result.errorMessage).toContain("without a final response");
+      expect(requests).toHaveLength(1);
+      expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    },
+  );
+  it.each([
+    { name: "invented_tool", input: {} },
+    { name: "read_file", input: { path: "../escape" } },
+  ])("preserves failure for unavailable or malformed tool calls: %j", async (call) => {
+    const { result, requests } = await fixtureRun([{ tools: [call] }]);
+    expect(result).toMatchObject({ status: "failed", requests: 1 });
+    expect(requests).toHaveLength(1);
   });
 });

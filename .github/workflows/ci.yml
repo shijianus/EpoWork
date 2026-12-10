@@ -34,7 +34,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - name: Check desktop provenance and independent verification contracts
-        run: node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs
+        run: node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-live-evidence.test.mjs
       - run: pnpm test
       - run: pnpm build
 
@@ -50,7 +50,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Check Windows desktop provenance and installation guards
-        run: node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs
+        run: node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs
       - name: Build production and test helpers and run native Windows Job smoke (zero retries)
         run: pnpm test:windows-job:smoke
       - name: Run Windows unit and integration tests (one worker, zero retries)

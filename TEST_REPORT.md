@@ -1,6 +1,34 @@
 # Test & Verification Report
 
-Last updated 2026-12-08 (Asia/Taipei).
+Last updated 2026-12-09 (Asia/Taipei).
+
+## CLOSE-R3B-RESUME recovery — 2026-12-11
+
+Entry HEAD `ef4d47f0c741816800ef5366ba4d4725a011c0b5`; both R3A checkpoints are ancestors. Preserved 65 changed/new source, test and documentation files in `D:/_work/EpoWork-R3B-recovery-20261211-v2`, with binary staged/unstaged/HEAD patches, refs/status/worktrees and verified all-refs Git bundle. All 75 checksums match; manifest SHA256 `c41e7708b6b07ae38ea1866143977a4af29929c65aad27bb965c4fbd92ac2a6c`. Only the untracked generated `.zcode/plans/` file was excluded. First snapshot stopped at a known synthetic packaged-key literal; original partial snapshot remains. Corrected scan permits that exact fixture only. Snapshot exit0; no source edit before snapshot. Recovery commit is explicitly UNVERIFIED; no inherited PASS is promoted. Live requests remain 0 per provider. Initial discovery timeout has no observed exit and is not a completed check.
+
+## CLOSE-R3C current execution
+
+Entry `ef4d47f0c741816800ef5366ba4d4725a011c0b5`, dirty inherited R3B source; no clean release SHA yet. Initial `git status --short`, `git log -8 --oneline --decorate`, `git diff --stat`, `git diff --check` exited0; only CHECKLIST CRLF advisory. Full-file read of this report was refused for size; bounded reads succeeded. No test result is inherited as current-source verification.
+
+Batch01: `pnpm --filter @ai-workspace/desktop add @codemirror/commands @codemirror/lang-javascript @codemirror/search @codemirror/state @codemirror/view` exited0,17 packages added,82.4s; existing eslint/transitive deprecation warnings retained in output. This is dependency installation, not product acceptance.
+
+Predeclared F:100 offline state cycles, repeated concurrent revision conflicts,60-minute actual offline desktop window use with isolated projects, large file tree, long history and restarts. Stop on crash, integrity/status invariant failure, unexpected paid request or marked residual. No performance PASS thresholds are invented; report actual timing/memory/process/log/database measurements. Paid model long tests are not authorized. Final product, stability and H serial regression results are pending.
+
+## CLOSE-R3B resumed closure — 2026-12-09
+
+Entry source was `ef4d47f` on `desktop/stage1-readiness`, with inherited provider, desktop and evidence-driver work in progress. The existing work was retained. The first discovery batch timed out after 16000 ms with no completed output; the next discovery batch read the current Git status, history and ledger indexes. R3A's remote installed-core FAIL and separate installation gates are unchanged.
+
+No provider-specific exact model, approved cost and complete execution authorization was supplied. Real OpenAI, Anthropic and Google requests remain **0 each**. Test processes remove credential and live authorization environment inputs and explicitly disable all four live switches. No real vault is read.
+
+`test-results/close-r3b-20261209/04-desktop-preflight-commands.json` records formatting exit 0 and desktop typecheck exit 2: Work's optional historical `project_id` was passed to a required navigation target. The targeted build did not run. The nullable history guard was repaired.
+
+`05-desktop-targeted-commands.json` records formatting exit 0 and desktop typecheck exit 2: two in-progress acceptance-store test calls lacked explicit scope arguments. Build and window commands did not run. These failures remain evidence; subsequent results are recorded separately after the repairs.
+
+The resumed product fixes remove duplicate Chat budget declarations/reservations, check acceptance before editing message history, wire explicit scope selection through native confirmation, enforce dedicated/trusted Work scope and Projects build scope, persist operation identity/error and native response IDs, and connect Work results to the approved Chat and correct project. Settings reloads observed state when opened. Incomplete model output is reported as failed while known usage is retained. These changes are not live acceptance.
+
+Batch 06 passed the renderer typecheck and `pnpm build:desktop`; its Playwright command exited 1 with `No tests found` because the local evidence runner did not forward quoted Windows arguments correctly. Batch 07 first proved argument forwarding with an assertion, then actually ran the two selected window scenarios: **2 passed in 24.5 s**, one worker and zero retries. They cover explicit native grant rejection/approval, one-request budget retention across restart, refusal of an unapproved Projects build, real approved file/write/build actions and Work-to-Projects dirty-buffer protection plus Chat/history handoff. This is unpackaged loopback coverage, not live execution.
+
+Batch 08 stopped at full `pnpm typecheck`, exit 2, while the independent Agent changes were being completed: the wrapped model type included a string and one validated-tool lookup used an un-narrowed string. Lint and diff were not run in that batch. The actual output is retained alongside the earlier failures.
 
 ## CLOSE-R3B — Native provider and desktop product acceptance
 
@@ -15,6 +43,29 @@ The resumed branch is `desktop/stage1-readiness` at `4e212f7a6eacf4f9a3cb916ec02
 | `powershell.exe -NoProfile -NonInteractive -File scripts/windows-sandbox-preflight.ps1 -OutputDirectory test-results/close-r3b-20261208/host-preflight` | Exit 0, result `BLOCKED_OR_UNKNOWN`. No guest or installer was launched.                                                                               |
 
 Records are under `test-results/close-r3b-20261208/`, including `resume-baseline-integrity.json`, `05-resume-baseline-commands.json` and `host-preflight/preflight.json`. The two inherited typecheck failures and first window failure remain in batches 02–04. A separate local build worktree holds the R3B candidate so the R2 artifact paths and hashes remain reproducible.
+
+The resumed authorization-contract suite ran `node node_modules/vitest/vitest.mjs run packages/providers/src/acceptance-policy.test.ts --maxWorkers=1 --no-file-parallelism --retry=0 --reporter=dot` and passed 45/45. Both policy files passed `pnpm exec prettier --check`. The independent contract commit is `ef4d47f`. The pre-existing artifact and installation guard suites ran with `node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs` and passed 115 with one platform skip. Locks and Electron resolved offline in the separate candidate directory.
+
+The expanded `pnpm exec playwright test tests/e2e/offline.spec.ts --grep G5/G13-offline --workers=1 --retries=0` reproduced the missing Work-to-Projects entry in the inherited bundle. The approved file write and command completed. The window then timed out waiting for `Open project in Projects`. Teardown also timed out with an unsaved fixture editor. A subsequent read-only process check matched zero Electron processes for the exact recorded fixture profile. `07c-handoff-before-commands.json` and `handoff-before/` retain the failure and its evidence.
+
+### Live acceptance by provider
+
+| Gate                                                | OpenAI                               | Anthropic                            | Google Gemini                        |
+| --------------------------------------------------- | ------------------------------------ | ------------------------------------ | ------------------------------------ |
+| MODEL_COMPATIBILITY                                 | 6 documented IDs, account unverified | 4 documented IDs, account unverified | 4 documented IDs, account unverified |
+| NATIVE_LIVE_PROTOCOL                                | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| DESKTOP_CHAT                                        | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| AGENT_TOOL_CALLING                                  | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| APPROVAL                                            | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| PROJECT_FILE_CHANGE                                 | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| AUTHORIZED_BUILD                                    | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| RESULT_HANDOFF                                      | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| CANCELLATION                                        | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| BUDGET_ENFORCEMENT                                  | BLOCKED                              | BLOCKED                              | BLOCKED                              |
+| Actual requests, native / Chat / Work               | 0 / 0 / 0                            | 0 / 0 / 0                            | 0 / 0 / 0                            |
+| Provider usage reports, errors and billing receipts | None received                        | None received                        | None received                        |
+
+`LIVE_PROVIDER=BLOCKED` for each provider. All nine execution gates lack paid authorization. Model compatibility records the existing catalog's official documentation. The exact IDs, limits, controls and lifecycle sources are in [the compatibility report](docs/provider-compatibility.md).
 
 ## CLOSE-R2 FINAL DELIVERY — historical execution (2026-12-07)
 

@@ -7,7 +7,9 @@ import {
   OpenProjectInputSchema,
   dispatchAgentTool,
   isAgentToolName,
+  parseAcceptanceLimits,
   parseAgentToolInput,
+  type AcceptanceLimits,
   type AgentRunResult,
   type ApprovalBinding,
   type ApprovalDecision,
@@ -51,6 +53,8 @@ export type WorkerInboundMessage =
       toolTimeoutMs?: number;
       approvalTimeoutMs?: number;
       maxRepeatedToolCalls?: number;
+      /** Generated from the scoped authorization by trusted Main, never copied from renderer input. */
+      acceptanceLimits?: AcceptanceLimits;
       requireApprovalForWrites?: boolean;
       testProviderBaseURL?: string;
     } & ExecutionAuthorization)
@@ -141,7 +145,11 @@ function validateEnvelope(raw: unknown): WorkerInboundMessage {
       validateBudget(raw.toolTimeoutMs, "toolTimeoutMs", 120_000);
       validateBudget(raw.approvalTimeoutMs, "approvalTimeoutMs", 300_000);
       validateBudget(raw.maxRepeatedToolCalls, "maxRepeatedToolCalls", 10);
+      if (raw.acceptanceLimits !== undefined)
+        raw.acceptanceLimits = parseAcceptanceLimits(raw.acceptanceLimits);
     } else {
+      if (raw.acceptanceLimits !== undefined)
+        throw new Error("Acceptance limits are only allowed for a main-authorized agent start");
       if (raw.userInitiated !== true)
         throw new Error("Projects RPC requires a main-validated user operation");
       if (!record(raw.input)) throw new Error("Invalid project input");

@@ -1,6 +1,10 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import { listNativeModels, nativeOptions } from "./transport.js";
-import type { NativeProviderAdapter, NativeProviderOptions } from "./types.js";
+import { listNativeModels, nativeOptions, nativeStreamModel } from "./transport.js";
+import type {
+  NativeProviderAdapter,
+  NativeProviderOptions,
+  NativeResponseIdObserver,
+} from "./types.js";
 
 export class OpenAINativeAdapter implements NativeProviderAdapter {
   readonly providerId = "openai" as const;
@@ -10,8 +14,12 @@ export class OpenAINativeAdapter implements NativeProviderAdapter {
     this.options = nativeOptions(options, "https://api.openai.com/v1");
   }
 
-  createLanguageModel(modelId: string, apiKey: string) {
-    return createOpenAI({ ...this.options, apiKey }).responses(modelId);
+  createLanguageModel(modelId: string, apiKey: string, onResponseId?: NativeResponseIdObserver) {
+    return nativeStreamModel(
+      this.providerId,
+      createOpenAI({ ...this.options, apiKey }).responses(modelId),
+      onResponseId,
+    );
   }
 
   listRemoteModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {

@@ -27,7 +27,8 @@ function statusFromEvent(event: AgentEvent) {
   if (event.type === "approval.required") return "waiting_approval";
   if (event.type === "run.cancelling") return "cancelling";
   if (event.type === "run.completed") return "completed";
-  if (event.type === "run.failed") return "failed";
+  if (event.type === "run.failed")
+    return event.payload.interrupted === true ? "interrupted" : "failed";
   if (event.type === "run.cancelled") return "cancelled";
   return null;
 }
@@ -46,11 +47,13 @@ function tone(status: string): "success" | "danger" | "warning" | "neutral" | "a
 export function WorkView({
   handoff,
   onOpenChat,
+  onOpenProject,
   active,
   refreshTick,
 }: {
   handoff: WorkHandoff | null;
   onOpenChat: (conversationId: string) => void;
+  onOpenProject: (projectId: string) => void;
   active: boolean;
   refreshTick: number;
 }) {
@@ -201,6 +204,10 @@ export function WorkView({
           void refreshRuns().catch((reason: unknown) => setError(errorText(reason)));
         }
         if (TERMINAL.has(status ?? "")) {
+          void window.epocanvas.chat
+            .models()
+            .then((result) => setModels(result.models))
+            .catch((reason: unknown) => setError(errorText(reason)));
           setCancellingIds((previous) => {
             const next = new Set(previous);
             next.delete(event.runId);
@@ -431,6 +438,13 @@ export function WorkView({
             </select>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
+            {selectedModel?.configured && (
+              <Badge
+                tone={selectedModel.connectionState === "CONNECTION_OK" ? "success" : "warning"}
+              >
+                {selectedModel.connectionState}
+              </Badge>
+            )}
             <label className="flex items-center gap-2">
               Execution mode
               <select
@@ -529,7 +543,13 @@ export function WorkView({
           <ErrorNotice message={error} />
           {activeRun && (
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={tone(activeRun.status)}>{activeRun.status}</Badge>
+              <Badge tone={tone(activeRun.status)}>{activeRun.status.toUpperCase()}</Badge>
+              <span className="text-[11px] text-[var(--fg-muted)]">
+                Task {activeRun.id} ·{" "}
+                {projects.find((project) => project.id === activeRun.project_id)?.name ??
+                  activeRun.project_id ??
+                  "Project unavailable"}
+              </span>
               <span className="min-w-0 flex-1 truncate text-xs" title={activeRun.prompt}>
                 {activeRun.prompt}
               </span>
@@ -547,6 +567,23 @@ export function WorkView({
                 <RefreshCw size={14} />
                 Reload task
               </Button>
+              {TERMINAL.has(activeRun.status) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setBusy("export");
+                    setError(null);
+                    void window.epocanvas.work
+                      .exportEvidence(activeRun.id)
+                      .catch((reason: unknown) => setError(errorText(reason)))
+                      .finally(() => setBusy(null));
+                  }}
+                >
+                  Export task evidence
+                </Button>
+              )}
               {LIVE.has(activeRun.status) && (
                 <Button
                   size="sm"
@@ -556,6 +593,19 @@ export function WorkView({
                 >
                   <Square size={14} />
                   {cancelRequested ? "Cancelling…" : "Cancel task"}
+                </Button>
+              )}
+              {TERMINAL.has(activeRun.status) && activeRun.project_id && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!!busy}
+                  onClick={() => {
+                    if (activeRun.project_id) onOpenProject(activeRun.project_id);
+                  }}
+                >
+                  <ArrowRight size={14} />
+                  Open project in Projects
                 </Button>
               )}
               {TERMINAL.has(activeRun.status) && (

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AcceptanceAuthorizationSchema,
   AcceptanceBudget,
@@ -7,6 +7,11 @@ import {
   parseAcceptanceLimits,
   type AcceptanceAuthorization,
 } from "./acceptance-policy.js";
+import {
+  createLiveTestFetch,
+  NATIVE_PROBE_PROMPT,
+  type LiveTestBudget,
+} from "./live-test-policy.js";
 
 const now = Date.parse("2026-12-08T00:00:00Z");
 function authorization(overrides: Partial<AcceptanceAuthorization> = {}): AcceptanceAuthorization {
@@ -216,6 +221,32 @@ describe("AcceptanceBudget", () => {
     if (usage.inputTokens === 10) expect(account.snapshot().inputTokens).toBe(10);
     expect(() => account.reserve(10)).toThrow("blocked");
   });
+  it("retains verified partial usage while marking the request unknown and blocking the budget", () => {
+    const account = budget();
+    account.reserve(50);
+    account.recordIncompleteUsage({ inputTokens: 12, outputTokens: undefined });
+    expect(account.snapshot()).toMatchObject({
+      requests: 1,
+      inputTokens: 12,
+      outputTokens: 0,
+      usageKnown: false,
+      blocked: true,
+    });
+    expect(() => account.reserve(1)).toThrow("blocked");
+  });
+  it("does not accept malformed partial usage or lose the valid measured side", () => {
+    const account = budget();
+    account.reserve(50);
+    expect(() => account.recordIncompleteUsage({ inputTokens: 12, outputTokens: -1 })).toThrow(
+      "partial usage is invalid",
+    );
+    expect(account.snapshot()).toMatchObject({
+      requests: 1,
+      inputTokens: 12,
+      usageKnown: false,
+      blocked: true,
+    });
+  });
   it.each([
     { inputTokens: 51, outputTokens: 5 },
     { inputTokens: 40, outputTokens: 101 },
@@ -308,6 +339,15 @@ describe("AcceptanceBudget", () => {
     expect(() => restored.recordUsage({ inputTokens: 1, outputTokens: 1 })).toThrow("no pending");
     expect(restored.snapshot()).toMatchObject({ requests: 1, usageKnown: false, blocked: true });
   });
+  it("does not spend an older no-tool response as a second round for the latest request", () => {
+    const account = budget({ maxAgentToolRounds: 3 });
+    account.reserve(50);
+    account.recordUsage({ inputTokens: 10, outputTokens: 1 });
+    account.reserve(50);
+    account.assertToolRound();
+    expect(() => account.assertToolRound()).toThrow("no new provider request");
+    expect(account.snapshot().toolRounds).toBe(1);
+  });
   it.each([-1, 0.5, Infinity, NaN])(
     "rejects invalid input upper bound %s without charging a request",
     (input) => {
@@ -316,4 +356,88 @@ describe("AcceptanceBudget", () => {
       expect(account.snapshot().requests).toBe(0);
     },
   );
+});
+
+function nativeProbeBudget(): LiveTestBudget {
+  const grant = authorization({
+    approvedAt: new Date(Date.now() - 1000).toISOString(),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    maxRequests: 1,
+    maxInputTokens: 256,
+    maxOutputTokens: 16,
+    maxTotalTokens: 512,
+    maxAgentToolRounds: 0,
+    maxDurationMs: 1000,
+  });
+  return {
+    providerId: grant.providerId,
+    modelId: grant.modelId,
+    maxRequests: grant.maxRequests,
+    maxInputTokens: grant.maxInputTokens,
+    maxOutputTokens: grant.maxOutputTokens,
+    maxTotalTokens: grant.maxTotalTokens,
+    maxDurationMs: grant.maxDurationMs,
+    authorization: grant,
+  };
+}
+const probeInit = {
+  method: "POST",
+  body: JSON.stringify({
+    model: "gpt-6.1-sol",
+    stream: true,
+    store: false,
+    max_output_tokens: 16,
+    input: [{ role: "user", content: [{ type: "input_text", text: NATIVE_PROBE_PROMPT }] }],
+  }),
+};
+describe("offline checks for the live single-request guard", () => {
+  it("never refunds or retries a failed transport attempt", async () => {
+    const transport = vi.fn<typeof fetch>().mockRejectedValue(new Error("offline failure"));
+    const guarded = createLiveTestFetch(nativeProbeBudget(), transport);
+    await expect(guarded("https://api.openai.com/v1/responses", probeInit)).rejects.toThrow(
+      "offline failure",
+    );
+    await expect(guarded("https://api.openai.com/v1/responses", probeInit)).rejects.toThrow(
+      "HTTP request budget",
+    );
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0]![1]).toMatchObject({ redirect: "error" });
+  });
+  it("refuses changed prompts, models, endpoints and pre-cancelled requests before transport", async () => {
+    const transport = vi.fn<typeof fetch>();
+    const guarded = createLiveTestFetch(nativeProbeBudget(), transport);
+    for (const [url, init] of [
+      ["https://api.openai.com/v1/models", probeInit],
+      [
+        "https://api.openai.com/v1/responses",
+        { ...probeInit, body: probeInit.body.replace("Reply with OK only.", "Other instruction") },
+      ],
+      [
+        "https://api.openai.com/v1/responses",
+        { ...probeInit, body: probeInit.body.replace("gpt-6.1-sol", "gpt-4o") },
+      ],
+    ] as const)
+      await expect(guarded(url, init)).rejects.toThrow();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      guarded("https://api.openai.com/v1/responses", { ...probeInit, signal: controller.signal }),
+    ).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it("does not extend the authorization window when the system clock moves backwards", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(now);
+      const transport = vi.fn<typeof fetch>();
+      const guarded = createLiveTestFetch(nativeProbeBudget(), transport);
+      vi.setSystemTime(now - 1);
+      await expect(guarded("https://api.openai.com/v1/responses", probeInit)).rejects.toThrow(
+        "time limit",
+      );
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

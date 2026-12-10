@@ -7,7 +7,17 @@ export interface NativeProviderOptions {
   fetch?: typeof globalThis.fetch;
 }
 
+export interface NativeResponseId {
+  providerId: ProviderId;
+  kind: "request" | "response";
+  id: string;
+}
+
+export type NativeResponseIdObserver = (identity: NativeResponseId) => void;
+
 export interface ProviderStreamRequest {
+  /** Observes each supplied native request/response ID once per stream; never uses SDK fallback IDs. */
+  onResponseId?: NativeResponseIdObserver;
   modelId: string;
   apiKey: string;
   systemPrompt?: string;
@@ -33,11 +43,16 @@ export type NormalizedStreamEvent =
   | {
       type: "finish";
       finishReason: string;
+      /** Main counts are required. reasoningTokens=0 can mean no reasoning breakdown was reported. */
       usage: { inputTokens: number; outputTokens: number; reasoningTokens: number };
     };
 
 export interface NativeProviderAdapter {
   readonly providerId: ProviderId;
-  createLanguageModel(modelId: string, apiKey: string): LanguageModel;
+  createLanguageModel(
+    modelId: string,
+    apiKey: string,
+    onResponseId?: NativeResponseIdObserver,
+  ): LanguageModel;
   listRemoteModels?(apiKey: string, signal?: AbortSignal): Promise<string[]>;
 }

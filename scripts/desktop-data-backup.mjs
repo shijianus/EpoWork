@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { backup, DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+
+const { backup, DatabaseSync } = process.getBuiltinModule("node:sqlite");
 
 function digest(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -52,7 +53,13 @@ export async function backupDesktopData(dataDirectory, destination) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   const sourceDb = new DatabaseSync(source, { readOnly: true });
+  let published = false;
+  let manifestPublished = false;
   try {
+    const volume = fs.statfsSync(path.dirname(target), { bigint: true });
+    const available = volume.bavail * volume.bsize;
+    if (available < BigInt(fs.statSync(source).size) + 4_194_304n)
+      throw new Error("Insufficient disk space for a safe SQLite backup.");
     await backup(sourceDb, temporary);
     const details = inspect(temporary);
     const manifest = {
@@ -66,11 +73,16 @@ export async function backupDesktopData(dataDirectory, destination) {
     };
     // Hard links publish an already-written file without replacing an existing destination.
     fs.linkSync(temporary, target);
+    published = true;
     fs.writeFileSync(`${target}.manifest.json`, `${JSON.stringify(manifest, null, 2)}\n`, {
       flag: "wx",
       mode: 0o600,
     });
+    manifestPublished = true;
     return { path: target, manifestPath: `${target}.manifest.json`, ...manifest };
+  } catch (error) {
+    if (published && !manifestPublished) fs.unlinkSync(target);
+    throw error;
   } finally {
     sourceDb.close();
     if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
@@ -80,10 +92,17 @@ export async function backupDesktopData(dataDirectory, destination) {
 export function restoreDesktopData(backupPath, destinationDirectory) {
   const source = path.resolve(backupPath);
   const manifest = JSON.parse(fs.readFileSync(`${source}.manifest.json`, "utf8"));
-  if (manifest.format !== "epocanvas-desktop-database-v1" || manifest.sha256 !== digest(source))
-    throw new Error("Backup checksum or format does not match.");
+  if (
+    manifest.format !== "epocanvas-desktop-database-v1" ||
+    manifest.sha256 !== digest(source) ||
+    manifest.bytes !== fs.statSync(source).size
+  )
+    throw new Error("Backup checksum, size or format does not match.");
   inspect(source);
   const destination = path.resolve(destinationDirectory);
+  const volume = fs.statfsSync(path.dirname(destination), { bigint: true });
+  if (volume.bavail * volume.bsize < BigInt(fs.statSync(source).size) + 4_194_304n)
+    throw new Error("Insufficient disk space for a safe restore. Original data was preserved.");
   if (fs.existsSync(destination))
     throw new Error(
       "Restore requires a new data directory. Existing data will never be overwritten.",
@@ -99,6 +118,7 @@ export function restoreDesktopData(backupPath, destinationDirectory) {
       dataDirectory: destination,
       database: file,
       sha256: manifest.sha256,
+      scope: manifest.scope,
       requiresProviderReauthorization: true,
     };
   } catch (error) {

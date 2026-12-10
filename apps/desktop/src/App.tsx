@@ -1,7 +1,8 @@
 import { Button, ToastProvider } from "@ai-workspace/ui";
 import { Briefcase, FolderGit2, Layers, MessageSquare, Moon, Settings, Sun } from "lucide-react";
-import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { ErrorNotice, type Theme, type WorkHandoff } from "./components/DesktopUI.js";
+import { WelcomePanel } from "./components/WelcomePanel.js";
 import { ChatView } from "./views/ChatView.js";
 import { ProjectsView } from "./views/ProjectsView.js";
 import { SettingsView } from "./views/SettingsView.js";
@@ -51,11 +52,28 @@ function initialTheme(): Theme {
 }
 function DesktopShell() {
   const [tab, setTab] = useState<TabId>("chat");
+  const [welcome, setWelcome] = useState(() => {
+    try {
+      return localStorage.getItem("epocanvas.desktop.welcome.v1") !== "done";
+    } catch {
+      return true;
+    }
+  });
+  const dismissWelcome = () => {
+    setWelcome(false);
+    try {
+      localStorage.setItem("epocanvas.desktop.welcome.v1", "done");
+    } catch {
+      /* The guide remains available for the current session. */
+    }
+  };
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [dark, setDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [themeError, setThemeError] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<WorkHandoff | null>(null);
-  const [chatConversationId, setChatConversationId] = useState<string | null>(null);
+  const [chatConversation, setChatConversation] = useState<{ id: string } | null>(null);
+  const [requestedProjectId, setRequestedProjectId] = useState<string | null>(null);
+  const clearProjectRequest = useCallback(() => setRequestedProjectId(null), []);
   const [refreshTick, setRefreshTick] = useState(0);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -120,17 +138,41 @@ function DesktopShell() {
           ))}
         </nav>
         <div className="border-t border-[var(--border)] p-3 text-[11px] text-[var(--fg-subtle)]">
-          Local-first Desktop Mode
+          <button
+            type="button"
+            className="mb-2 text-xs text-[var(--accent)]"
+            onClick={() => setWelcome(true)}
+          >
+            Welcome & recovery guide
+          </button>
+          <div>Local-first Desktop Mode</div>
         </div>
       </aside>
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <ErrorNotice message={themeError} />
+        {welcome && (
+          <WelcomePanel
+            onDismiss={dismissWelcome}
+            onProjects={() => {
+              dismissWelcome();
+              setTab("projects");
+            }}
+            onSettings={() => {
+              dismissWelcome();
+              setTab("settings");
+            }}
+            onWork={() => {
+              dismissWelcome();
+              setTab("work");
+            }}
+          />
+        )}
         <div className="min-h-0 flex-1">
           <div className={tab === "chat" ? "h-full" : "hidden"}>
             <ChatView
               active={tab === "chat"}
               refreshTick={refreshTick}
-              initialConversationId={chatConversationId}
+              initialConversation={chatConversation}
               onOpenSettings={() => setTab("settings")}
               onOpenWork={(conversationId) => {
                 setHandoff({ nonce: Date.now(), conversationId });
@@ -143,8 +185,12 @@ function DesktopShell() {
               active={tab === "work"}
               refreshTick={refreshTick}
               handoff={handoff}
+              onOpenProject={(projectId) => {
+                setRequestedProjectId(projectId);
+                setTab("projects");
+              }}
               onOpenChat={(conversationId) => {
-                setChatConversationId(conversationId);
+                setChatConversation({ id: conversationId });
                 setRefreshTick((previous) => previous + 1);
                 setTab("chat");
               }}
@@ -153,6 +199,8 @@ function DesktopShell() {
           <div className={tab === "projects" ? "h-full" : "hidden"}>
             <ProjectsView
               active={tab === "projects"}
+              requestedProjectId={requestedProjectId}
+              onProjectRequestHandled={clearProjectRequest}
               onOpenInWork={(projectId) => {
                 setHandoff({ nonce: Date.now(), projectId });
                 setTab("work");
@@ -161,6 +209,7 @@ function DesktopShell() {
           </div>
           <div className={tab === "settings" ? "h-full" : "hidden"}>
             <SettingsView
+              active={tab === "settings"}
               theme={theme}
               onThemeChange={changeTheme}
               onUpdated={() => setRefreshTick((previous) => previous + 1)}

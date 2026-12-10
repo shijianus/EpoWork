@@ -156,6 +156,31 @@ export class MessageRepository {
     return res.results.reverse();
   }
 
+  /** Load the exact bounded context that survives an edit or regeneration, before truncating it. */
+  async listThroughUserMessage(
+    userId: string,
+    conversationId: string,
+    messageId?: string,
+  ): Promise<MessageRow[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT * FROM messages WHERE conversation_id = ? AND user_id = ? AND seq <= (
+      SELECT MAX(seq) FROM messages WHERE conversation_id = ? AND user_id = ? AND role = 'user' AND (? IS NULL OR id = ?)
+    ) ORDER BY seq DESC LIMIT ?`,
+      )
+      .bind(
+        conversationId,
+        userId,
+        conversationId,
+        userId,
+        messageId ?? null,
+        messageId ?? null,
+        FREE_TIER_BUDGETS.MAX_LIST_LIMIT,
+      )
+      .all<MessageRow>();
+    return result.results.reverse();
+  }
+
   async getNextSeq(userId: string, conversationId: string): Promise<number> {
     const row = await this.db
       .prepare("SELECT MAX(seq) AS max_seq FROM messages WHERE conversation_id = ? AND user_id = ?")
@@ -168,11 +193,12 @@ export class MessageRepository {
     userId: string;
     conversationId: string;
     role: "user" | "assistant" | "system";
+    id?: string;
     content: StoredMessageContent;
     modelId?: string | null;
     status?: "streaming" | "completed" | "stopped" | "failed";
   }): Promise<MessageRow> {
-    const id = createId("msg");
+    const id = input.id ?? createId("msg");
     const seq = await this.getNextSeq(input.userId, input.conversationId);
     const now = new Date().toISOString();
     const status = input.status ?? "completed";

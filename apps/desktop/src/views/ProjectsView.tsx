@@ -1,3 +1,5 @@
+import { ProjectEditor } from "../components/ProjectEditor.js";
+import { ProjectFileTree } from "../components/ProjectFileTree.js";
 import { errorText } from "../errors.js";
 import { Badge, Button, Card, Input } from "@ai-workspace/ui";
 import {
@@ -36,9 +38,13 @@ type BuildEvent = Parameters<Parameters<Window["epocanvas"]["projects"]["onBuild
 export function ProjectsView({
   onOpenInWork,
   active,
+  requestedProjectId,
+  onProjectRequestHandled,
 }: {
   onOpenInWork: (projectId: string) => void;
   active: boolean;
+  requestedProjectId: string | null;
+  onProjectRequestHandled: () => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -177,7 +183,7 @@ export function ProjectsView({
     [applyBuildEvent],
   );
 
-  const switchProject = (id: string) => {
+  const switchProject = useCallback((id: string) => {
     setLoading(true);
     setFiles([]);
     setGitDiff("");
@@ -189,7 +195,73 @@ export function ProjectsView({
     setError(null);
     setStatus("");
     setConflict(null);
-  };
+  }, []);
+  const selectProject = useCallback(
+    (id: string) => {
+      if (id === activeId) return;
+      if (dirty) setDiscard({ kind: "project", target: id });
+      else switchProject(id);
+    },
+    [activeId, dirty, switchProject],
+  );
+  useEffect(() => {
+    if (!active || !requestedProjectId) return;
+    let current = true;
+    void window.epocanvas.projects
+      .list()
+      .then(async ({ projects: available }) => {
+        if (!current) return;
+        setProjects(available);
+        if (!available.some((item) => item.id === requestedProjectId)) {
+          setError("The project for this Work run is no longer registered.");
+        } else if (busy || working) {
+          setError("Finish the current project operation, then open the Work result again.");
+        } else if (requestedProjectId === activeId) {
+          const cleanTabs = tabs.filter((tab) => tab.content === tab.saved);
+          const refreshed = new Map(
+            await Promise.all(
+              cleanTabs.map(async (tab) => {
+                const file = await window.epocanvas.projects.readFile(requestedProjectId, tab.path);
+                return [
+                  tab,
+                  {
+                    path: tab.path,
+                    content: file.content,
+                    saved: file.content,
+                    revision: file.revision,
+                  },
+                ] as const;
+              }),
+            ),
+          );
+          if (!current) return;
+          setTabs((previous) => previous.map((tab) => refreshed.get(tab) ?? tab));
+          setError(null);
+        } else {
+          setError(null);
+          selectProject(requestedProjectId);
+        }
+        onProjectRequestHandled();
+      })
+      .catch((reason: unknown) => {
+        if (current) {
+          setError(errorText(reason));
+          onProjectRequestHandled();
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [
+    active,
+    requestedProjectId,
+    activeId,
+    busy,
+    working,
+    tabs,
+    selectProject,
+    onProjectRequestHandled,
+  ]);
   const openFile = async (path: string) => {
     if (!activeId) return;
     if (tabs.some((tab) => tab.path === path)) {
@@ -412,11 +484,7 @@ export function ProjectsView({
               aria-current={item.id === activeId ? "true" : undefined}
               disabled={busy}
               className={`history-item block w-full text-left ${item.id === activeId ? "is-active" : ""}`}
-              onClick={() => {
-                if (item.id === activeId) return;
-                if (dirty) setDiscard({ kind: "project", target: item.id });
-                else switchProject(item.id);
-              }}
+              onClick={() => selectProject(item.id)}
             >
               <span className="block truncate text-xs font-semibold">{item.name}</span>
               <span
@@ -493,23 +561,21 @@ export function ProjectsView({
                 <p className="text-[11px] text-[var(--fg-muted)]">
                   Files ({files.length}) {loading ? "· Loading…" : ""}
                 </p>
-                {files
-                  .filter((path) => path.toLowerCase().includes(query.toLowerCase()))
-                  .map((path) => (
-                    <button
-                      key={path}
-                      type="button"
-                      disabled={busy}
-                      className={`file-item ${path === selected ? "is-active" : ""}`}
-                      title={path}
-                      onClick={() => void openFile(path)}
-                    >
-                      {path}
-                      {tabs.some((tab) => tab.path === path && tab.content !== tab.saved)
-                        ? " *"
-                        : ""}
-                    </button>
-                  ))}
+                <ProjectFileTree
+                  files={files.filter((path) => path.toLowerCase().includes(query.toLowerCase()))}
+                  selected={selected}
+                  dirty={
+                    new Set(tabs.filter((tab) => tab.content !== tab.saved).map((tab) => tab.path))
+                  }
+                  disabled={busy}
+                  onOpen={(path) => void openFile(path)}
+                />
+                {files.length >= 1500 && (
+                  <p className="empty-note">
+                    Listing limited to 1,500 files. Protected files, dependencies and build outputs
+                    are excluded.
+                  </p>
+                )}
                 {!loading &&
                   !files.some((path) => path.toLowerCase().includes(query.toLowerCase())) && (
                     <p className="empty-note">
@@ -588,27 +654,18 @@ export function ProjectsView({
                         </Button>
                       </div>
                     </div>
-                    <textarea
+                    <ProjectEditor
                       key={editor.path}
-                      aria-label={`Edit ${editor.path}`}
-                      value={editor.content}
-                      spellCheck={false}
-                      onSelect={(event) =>
-                        setLine(
-                          event.currentTarget.value
-                            .slice(0, event.currentTarget.selectionStart)
-                            .split("\n").length,
-                        )
-                      }
-                      onChange={(event) => {
-                        const content = event.target.value;
+                      path={editor.path}
+                      content={editor.content}
+                      onLine={setLine}
+                      onChange={(content) => {
                         setTabs((previous) =>
                           previous.map((tab) =>
                             tab.path === selected ? { ...tab, content } : tab,
                           ),
                         );
                       }}
-                      className="code-editor"
                     />
                   </>
                 ) : (

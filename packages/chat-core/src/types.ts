@@ -17,6 +17,12 @@ export interface StoredToolCall {
 
 export interface StoredMessageContent {
   text: string;
+  operationId?: string;
+  operationMode?: "send" | "edit" | "regenerate";
+  usageKnown?: boolean;
+  error?: string;
+  sourceRunId?: string;
+  sourceProjectId?: string;
   reasoning?: string;
   attachments?: StoredAttachmentRef[];
   toolCalls?: StoredToolCall[];

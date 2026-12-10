@@ -182,12 +182,17 @@ export class DesktopSession {
     const confirmation = this.page.getByRole("button", { name: "Replace key", exact: true });
     if (await confirmation.count()) await confirmation.click();
     await expect(
-      this.page.getByText(`Configured · ${key.slice(0, 4)}...${key.slice(-4)}`, { exact: true }),
+      this.page.getByText(`KEY_SAVED · ${key.slice(0, 4)}...${key.slice(-4)}`, { exact: true }),
     ).toBeVisible();
     await expect(this.page.getByLabel("OpenAI API key", { exact: true })).toHaveValue("");
   }
 
   async setNativeBuildDecision(response: number): Promise<void> {
+    if (installedArtifact || (await this.app.evaluate(({ app }) => app.isPackaged))) {
+      throw new Error(
+        "Native dialog injection is forbidden for packaged acceptance; use the real OS dialog",
+      );
+    }
     await this.app.evaluate(({ dialog }, result) => {
       dialog.showMessageBox = async () => ({ response: result, checkboxChecked: false });
     }, response);

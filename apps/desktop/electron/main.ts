@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { createEngineeringEvidence } from "./engineering-evidence.js";
 import { fork, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +9,7 @@ import {
   UsageRepository,
 } from "@ai-workspace/chat-core";
 import {
+  ACCEPTANCE_TEST_COMMAND,
   isAgentToolName,
   parseAgentToolInput,
   type ApprovalBinding,
@@ -29,8 +32,15 @@ import {
   type WorkerOutboundMessage,
 } from "@ai-workspace/local-executor";
 import { listModels } from "@ai-workspace/model-registry";
-import { OpenAINativeAdapter, ProviderRegistry } from "@ai-workspace/providers";
-import { createId, createLogger, redactString } from "@ai-workspace/shared";
+import {
+  AcceptanceAuthorizationSchema,
+  AcceptanceBudget,
+  OpenAINativeAdapter,
+  ProviderError,
+  ProviderRegistry,
+  type NativeResponseId,
+} from "@ai-workspace/providers";
+import { createId, createLogger, FREE_TIER_BUDGETS, redactString } from "@ai-workspace/shared";
 import {
   BrowserWindow,
   app,
@@ -40,6 +50,12 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import { z } from "zod";
+import { backupDesktopData, restoreDesktopData } from "./data-maintenance.js";
+import {
+  DesktopAcceptanceStore,
+  DesktopScopesSchema,
+  type AcceptanceUsage,
+} from "./acceptance-store.js";
 import {
   assertTrustedIpcSender,
   createStreamingRedactor,
@@ -196,6 +212,47 @@ app
     const usageRepo = new UsageRepository(db);
     const projectRepo = new DesktopProjectRepository(db);
     const runRepo = new DesktopRunRepository(db);
+    const acceptanceStore = new DesktopAcceptanceStore(
+      path.join(userDataDir, "live-acceptance.json"),
+    );
+    const providerStates = new Map<
+      string,
+      {
+        state: "CONNECTION_OK" | "REQUEST_FAILED" | "BUDGET_EXHAUSTED";
+        message?: string;
+        checkedAt: string;
+      }
+    >();
+    const terminalWorkEvents = new Map<string, AgentEvent>();
+    const runProviders = new Map<string, ProviderId>();
+    const acceptanceRuns = new Set<string>();
+    const runUsage = new Map<string, AcceptanceUsage>();
+    const setProviderState = (
+      providerId: ProviderId,
+      modelId: string,
+      state: "CONNECTION_OK" | "REQUEST_FAILED" | "BUDGET_EXHAUSTED",
+      message?: string,
+    ) => {
+      if (offlineProvider && state === "CONNECTION_OK") return;
+      providerStates.set(`${providerId}:${modelId}`, {
+        state,
+        ...(message ? { message: safeText(message) } : {}),
+        checkedAt: new Date().toISOString(),
+      });
+    };
+    function modelConnection(
+      providerId: ProviderId,
+      modelId: string,
+      ledger: ReturnType<DesktopAcceptanceStore["list"]>,
+    ) {
+      const observed = providerStates.get(`${providerId}:${modelId}`);
+      const grant = ledger.find(
+        ({ authorization }) =>
+          authorization.providerId === providerId && authorization.modelId === modelId,
+      );
+      if (grant?.blocked) return { ...observed, state: "BUDGET_EXHAUSTED" };
+      return observed ?? { state: "CONNECTION_NOT_VERIFIED", message: undefined };
+    }
     const offlineProvider = testProviderUrl();
     const providers = offlineProvider
       ? new ProviderRegistry([new OpenAINativeAdapter({ baseURL: offlineProvider })])
@@ -213,6 +270,13 @@ app
       ipcMain.handle(channel, async (event, raw) => {
         try {
           assertTrustedIpcSender(event, mainWindow, rendererUrl());
+          if (
+            maintenanceBusy &&
+            /^(chat:(sendMessage|editMessage|regenerate)|work:startRun|projects:)/.test(channel)
+          )
+            throw new Error(
+              "Wait for data maintenance to finish before changing projects or starting requests.",
+            );
           return await handler(event, raw);
         } catch (error) {
           throw new Error(publicError(error));
@@ -261,10 +325,33 @@ app
       for (const [id, approval] of approvals) if (approval.runId === runId) approvals.delete(id);
     };
     const settleRun = (runId: string, error?: Error) => {
+      const providerId = runProviders.get(runId);
+      if (providerId && acceptanceRuns.delete(runId)) {
+        try {
+          acceptanceStore.finish(
+            providerId,
+            runId,
+            {
+              ...(runUsage.get(runId) ?? { requests: 0, inputTokens: 0, outputTokens: 0 }),
+              usageKnown: false,
+            },
+            "interrupted: final usage unavailable",
+          );
+        } catch (ledgerError) {
+          logger.error("Acceptance ledger requires review", { message: publicError(ledgerError) });
+        }
+      }
+      runProviders.delete(runId);
+      runUsage.delete(runId);
       clearApprovals(runId);
       cancellationRequests.delete(runId);
       workTextFilters.delete(runId);
       activeRuns.delete(runId);
+      const terminalEvent = terminalWorkEvents.get(runId);
+      if (terminalEvent) {
+        terminalWorkEvents.delete(runId);
+        send("work:event", terminalEvent);
+      }
       runSettlements.get(runId)?.resolve(error);
       runSettlements.delete(runId);
     };
@@ -416,6 +503,22 @@ app
           ? await runRepo.appendEventWithStatus(event, updates)
           : await runRepo.appendEvent(event);
         if (!record.inserted) return;
+        if (event.type === "run.progress" && event.payload.providerRequest === true) {
+          const { requests, inputTokens, outputTokens, usageKnown } = event.payload;
+          if (
+            [requests, inputTokens, outputTokens].every(
+              (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
+            )
+          )
+            runUsage.set(event.runId, {
+              requests: requests as number,
+              inputTokens: inputTokens as number,
+              outputTokens: outputTokens as number,
+              usageKnown: usageKnown === true,
+              toolRounds:
+                typeof event.payload.toolRounds === "number" ? event.payload.toolRounds : undefined,
+            });
+        }
         if (event.type === "approval.required") {
           const run = await runRepo.findById(event.runId);
           if (run?.status === "waiting_approval" && typeof event.payload.approvalId === "string") {
@@ -441,7 +544,9 @@ app
           typeof event.payload.approvalId === "string"
         )
           approvals.delete(event.payload.approvalId);
-        send("work:event", event);
+        if (["run.completed", "run.failed", "run.cancelled"].includes(event.type))
+          terminalWorkEvents.set(event.runId, event);
+        else send("work:event", event);
       } else if (msg.type === "done") {
         if (!activeRuns.has(msg.result.runId)) return;
         const run = await runRepo.findById(msg.result.runId);
@@ -460,6 +565,36 @@ app
             inputTokens: msg.result.inputTokens,
             outputTokens: msg.result.outputTokens,
           });
+        }
+        const providerId = runProviders.get(msg.result.runId);
+        if (providerId) {
+          if (acceptanceRuns.has(msg.result.runId)) {
+            acceptanceStore.finish(
+              providerId,
+              msg.result.runId,
+              {
+                requests: msg.result.requests ?? 0,
+                toolRounds: msg.result.toolRounds ?? 0,
+                inputTokens: msg.result.inputTokens,
+                outputTokens: msg.result.outputTokens,
+                usageKnown: msg.result.usageKnown === true && run.status === msg.result.status,
+                nativeResponseIds: msg.result.nativeResponseIds,
+              },
+              msg.result.requests === 0 && msg.result.usageKnown === true
+                ? "REFUSED_BEFORE_REQUEST"
+                : run.status,
+              msg.result.budgetBlocked,
+            );
+            acceptanceRuns.delete(msg.result.runId);
+          }
+          setProviderState(
+            providerId,
+            run.model_id,
+            run.status === "completed" && msg.result.usageKnown === true
+              ? "CONNECTION_OK"
+              : "REQUEST_FAILED",
+            run.error_message ?? undefined,
+          );
         }
         settleRun(
           msg.result.runId,
@@ -713,6 +848,13 @@ app
         (item) => item.id === modelId && item.providerId === providerId,
       );
       if (!model) throw new Error("This model is not in the verified selectable catalog.");
+      if (
+        model.lifecycle.shutdownOn &&
+        Date.now() >= Date.parse(`${model.lifecycle.shutdownOn}T00:00:00Z`)
+      )
+        throw new Error(
+          "This model has reached its documented shutdown date. Select an active model.",
+        );
       if (toolCalling && !model.capabilities.toolCalling)
         throw new Error("The selected model does not support Work tool calling.");
       return model;
@@ -747,6 +889,7 @@ app
     handle("settings:get", async () => {
       const prefs = await prefsRepo.getOrDefault(LOCAL_DESKTOP_USER_ID);
       const state = await vault.getStatus();
+      const acceptance = acceptanceStore.list();
       return {
         vaultMode: vault.mode,
         vaultStatus: {
@@ -769,6 +912,12 @@ app
               ? state.reason
               : undefined),
         })),
+        acceptance,
+        connections: listModels().map((model) => ({
+          providerId: model.providerId,
+          modelId: model.id,
+          ...modelConnection(model.providerId, model.id, acceptance),
+        })),
         modelPreferences: {
           defaultProviderId: prefs.default_provider_id as ProviderId,
           defaultModelId: prefs.default_model_id,
@@ -776,6 +925,63 @@ app
           reasoningEffort: prefs.reasoning_effort as "low" | "medium" | "high" | null,
         },
       };
+    });
+    handle("settings:authorizeAcceptance", async (_event, raw) => {
+      const { scopes, ...input } = AcceptanceAuthorizationSchema.omit({
+        version: true,
+        id: true,
+        approvedAt: true,
+        expiresAt: true,
+        retryPolicy: true,
+      })
+        .extend({ scopes: DesktopScopesSchema })
+        .strict()
+        .parse(raw);
+      assertModel(input.providerId, input.modelId);
+      const project = await projectById(input.projectId);
+      const conversation = await convRepo.findByIdForUser(
+        LOCAL_DESKTOP_USER_ID,
+        input.conversationId,
+      );
+      if (
+        project.template !== "node-ts" ||
+        !project.name.startsWith("Live acceptance ") ||
+        !conversation?.title.startsWith("Live acceptance ")
+      )
+        throw new Error(
+          "Create a dedicated Node project and Chat, both named 'Live acceptance …', before authorizing.",
+        );
+      if (conversation.provider_id !== input.providerId || conversation.model_id !== input.modelId)
+        throw new Error(
+          "The acceptance conversation must use the exact approved provider and model.",
+        );
+      if (
+        (await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, conversation.id)).length ||
+        (await runRepo.list()).some((run) => run.project_id === project.id)
+      )
+        throw new Error("Acceptance requires an unused project and conversation.");
+      const result = await dialog.showMessageBox(mainWindow!, {
+        type: "warning",
+        title: "Authorize billable provider acceptance",
+        defaultId: 1,
+        cancelId: 1,
+        buttons: ["Approve these exact limits", "Cancel"],
+        noLink: true,
+        message: `${input.providerId} / ${input.modelId}: authorize billable acceptance?`,
+        detail: `Project: ${project.name} (${project.id})\nConversation: ${conversation.title} (${conversation.id})\nApproved actions: ${scopes.join(", ")}\nRequests: ${input.maxRequests}\nCumulative input tokens: ${input.maxInputTokens}\nOutput tokens per request: ${input.maxOutputTokens}\nTotal input + output tokens: ${input.maxTotalTokens}\nAgent tool rounds: ${input.maxAgentToolRounds}\nTime: ${input.maxDurationMs}ms\nApproved budget: USD ${input.cost.approvedAmount}\nApproval reference: ${input.approvedBy}\n\nToken reservations are conservative estimates. Provider-reported usage is checked after each response. Missing usage blocks further acceptance. This app does not enforce a strict dollar cap. Provider billing, rates, taxes and provider-side limits remain your responsibility. No automatic retries. File and execution approvals remain separate.`,
+      });
+      if (result.response !== 0) throw new Error("Billable acceptance was not authorized.");
+      const now = Date.now();
+      const authorization = {
+        ...input,
+        version: 1 as const,
+        id: createId("auth"),
+        approvedAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + input.maxDurationMs).toISOString(),
+        retryPolicy: "NO_AUTOMATIC_RETRIES" as const,
+      };
+      acceptanceStore.authorize(authorization, scopes);
+      return { id: authorization.id };
     });
     handle("settings:saveApiKey", async (_event, raw) => {
       const { providerId, apiKey, storage } = z
@@ -788,11 +994,16 @@ app
         .parse(raw);
       knownSecrets.add(apiKey);
       const saved = await vault.setKey(providerId, apiKey, storage);
+      for (const key of providerStates.keys())
+        if (key.startsWith(`${providerId}:`)) providerStates.delete(key);
       return { providerId: saved.providerId, keyHint: saved.keyHint };
     });
     handle("settings:deleteApiKey", async (_event, raw) => {
       const { providerId } = z.object({ providerId: ProviderIdSchema }).strict().parse(raw);
-      return { ok: await vault.deleteKey(providerId) };
+      const deleted = await vault.deleteKey(providerId);
+      for (const key of providerStates.keys())
+        if (key.startsWith(`${providerId}:`)) providerStates.delete(key);
+      return { ok: deleted };
     });
     handle("settings:saveModelPreferences", async (_event, raw) => {
       const input = z
@@ -813,6 +1024,124 @@ app
       return { ok: true };
     });
 
+    handle("settings:testConnection", async (_event, raw) => {
+      const { providerId, modelId } = z
+        .object({ providerId: ProviderIdSchema, modelId: z.string().min(1).max(120) })
+        .strict()
+        .parse(raw);
+      assertModel(providerId, modelId);
+      if (acceptanceStore.list().some((entry) => entry.authorization.providerId === providerId))
+        throw new Error(
+          "Use the approved acceptance Chat to verify this provider; a separate test cannot bypass its budget.",
+        );
+      if (maintenanceBusy) throw new Error("Wait for data maintenance to finish.");
+      const confirmation = await dialog.showMessageBox(mainWindow!, {
+        title: "Authorize one billable connection test",
+        type: "warning",
+        buttons: ["Send one test request", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        message: `Test ${providerId} / ${modelId}?`,
+        detail:
+          "One request sends only 'Reply OK' to this provider using your configured API key. The output limit is 32 tokens, the timeout is 30 seconds, and no retries run. Your provider may charge for input, output or reasoning; token limits are not a dollar cap. No conversation or project content is included. Cancel to send nothing.",
+      });
+      if (confirmation.response !== 0)
+        return { message: "Connection test cancelled. No provider request was sent." };
+      const apiKey = await resolveDesktopApiKey(providerId);
+      const requestId = createId("connection");
+      const controller = new AbortController();
+      chatAborts.set(requestId, controller);
+      const timer = setTimeout(
+        () => controller.abort(new Error("Connection test timed out.")),
+        30_000,
+      );
+      try {
+        let finished = false;
+        for await (const part of providers.streamChat(providerId, {
+          modelId,
+          apiKey,
+          messages: [{ role: "user", content: "Reply OK" }],
+          maxTokens: 32,
+          maxRetries: 0,
+          maxSteps: 1,
+          timeoutMs: 30_000,
+          signal: controller.signal,
+        }))
+          if (part.type === "finish") finished = true;
+        if (!finished || controller.signal.aborted)
+          throw new Error("Connection test ended without verified completion.");
+        setProviderState(providerId, modelId, "CONNECTION_OK");
+        return {
+          message: `${providerId} / ${modelId}: one connection test completed. This does not verify Work or every model capability.`,
+        };
+      } catch (error) {
+        setProviderState(providerId, modelId, "REQUEST_FAILED", publicError(error));
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        chatAborts.delete(requestId);
+      }
+    });
+
+    let maintenanceBusy = false;
+    const assertMaintenanceIdle = () => {
+      if (maintenanceBusy || activeRuns.size || pendingProjects.size || chatAborts.size)
+        throw new Error("Finish active tasks, builds and chat requests before data maintenance.");
+    };
+    handle("settings:backupData", async () => {
+      assertMaintenanceIdle();
+      maintenanceBusy = true;
+      try {
+        const selected = await dialog.showSaveDialog(mainWindow!, {
+          title: "Save verified SQLite backup",
+          defaultPath: `EpoCanvas-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.sqlite`,
+          filters: [{ name: "SQLite database", extensions: ["sqlite"] }],
+        });
+        if (selected.canceled || !selected.filePath) return { canceled: true };
+        const result = await backupDesktopData(userDataDir, selected.filePath);
+        return { canceled: false, ...result };
+      } finally {
+        maintenanceBusy = false;
+      }
+    });
+    handle("settings:restoreData", async () => {
+      assertMaintenanceIdle();
+      maintenanceBusy = true;
+      try {
+        const selected = await dialog.showOpenDialog(mainWindow!, {
+          title: "Select verified SQLite backup (keep its manifest alongside it)",
+          properties: ["openFile"],
+          filters: [{ name: "SQLite database", extensions: ["sqlite"] }],
+        });
+        const backupPath = selected.filePaths[0];
+        if (selected.canceled || !backupPath) return { canceled: true };
+        const parent = await dialog.showOpenDialog(mainWindow!, {
+          title: "Choose parent for a NEW restored data directory",
+          properties: ["openDirectory"],
+        });
+        if (parent.canceled || !parent.filePaths[0]) return { canceled: true };
+        const destination = path.join(
+          parent.filePaths[0],
+          `EpoCanvas-restored-${createId("data")}`,
+        );
+        const confirmation = await dialog.showMessageBox(mainWindow!, {
+          title: "Restore backup to independent directory?",
+          type: "warning",
+          buttons: ["Restore to new directory", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          message: "The current application data will be preserved.",
+          detail: `Backup: ${backupPath}\nNew directory: ${destination}\n\nOnly SQLite history, preferences and project metadata are included. Project source, blobs and encrypted provider keys are excluded. This does not switch the active data directory; providers require reauthorization when the restored data is opened.`,
+        });
+        if (confirmation.response !== 0) return { canceled: true };
+        return { canceled: false, ...restoreDesktopData(backupPath, destination) };
+      } finally {
+        maintenanceBusy = false;
+      }
+    });
+
     handle("chat:models", async () => {
       const vaultStatus = await vault.getStatus();
       const configured = new Set<string>(
@@ -828,10 +1157,17 @@ app
       if (process.env.OPENAI_API_KEY) configured.add("openai");
       if (process.env.ANTHROPIC_API_KEY) configured.add("anthropic");
       if (process.env.GEMINI_API_KEY) configured.add("google");
+      const acceptance = acceptanceStore.list();
       return {
         models: listModels().map((model) => ({
           ...model,
+          displayName:
+            model.lifecycle.status === "deprecated"
+              ? `${model.displayName} (Deprecated · shutdown ${model.lifecycle.shutdownOn})`
+              : model.displayName,
           configured: configured.has(model.providerId),
+          connectionState: modelConnection(model.providerId, model.id, acceptance).state,
+          lastError: providerStates.get(`${model.providerId}:${model.id}`)?.message,
         })),
       };
     });
@@ -876,7 +1212,8 @@ app
             id: message.id,
             role: message.role,
             content,
-            usage: content.usage,
+            usage: content.usageKnown === false ? undefined : content.usage,
+            usageKnown: content.usageKnown,
             modelId: message.model_id,
             status: message.status,
             seq: message.seq,
@@ -932,6 +1269,8 @@ app
         throw new Error("A generation is already active in this conversation.");
       const streamId = createId("str");
       conversationStreams.set(input.conversationId, streamId);
+      const assistantId = createId("msg");
+      let reservedProvider: ProviderId | undefined;
       try {
         const conv = await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, input.conversationId);
         if (!conv) throw new Error("Conversation not found.");
@@ -943,7 +1282,53 @@ app
           throw new Error("This model does not support temperature.");
         if (!model.capabilities.reasoningControl && input.reasoningEffort)
           throw new Error("This model does not support reasoning controls.");
+        const operation = {
+          providerId,
+          modelId,
+          conversationId: conv.id,
+          dedicated: conv.title.startsWith("Live acceptance "),
+          operationId: streamId,
+          operation: "chat" as const,
+          operationMode: mode,
+          messageId: assistantId,
+        };
+        acceptanceStore.check(operation);
         const apiKey = await resolveDesktopApiKey(providerId);
+        const history =
+          mode === "send"
+            ? (await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id)).slice(
+                1 - FREE_TIER_BUDGETS.MAX_LIST_LIMIT,
+              )
+            : await msgRepo.listThroughUserMessage(LOCAL_DESKTOP_USER_ID, conv.id, messageId);
+        if (mode !== "send" && !history.length)
+          throw new Error("There is no matching user message to edit or regenerate.");
+        const modelMessages = history
+          .filter((message) => message.role === "user" || message.role === "assistant")
+          .map((message) => ({
+            role: message.role as "user" | "assistant",
+            content:
+              mode === "edit" && message.id === messageId
+                ? input.prompt
+                : (JSON.parse(message.content_json) as { text: string }).text,
+          }));
+        if (mode === "send") modelMessages.push({ role: "user", content: input.prompt });
+        let acceptanceBudget: AcceptanceBudget | undefined;
+        let maxTokens: number | undefined;
+        let timeoutMs = 120_000;
+        const grant = acceptanceStore.check(operation);
+        if (grant) {
+          acceptanceBudget = new AcceptanceBudget(grant);
+          const inputBound = new TextEncoder().encode(JSON.stringify(modelMessages)).length + 2048;
+          maxTokens = acceptanceBudget.reserve(inputBound, {
+            maxOutputTokens: Math.min(
+              model.maxOutputTokens,
+              model.capabilities.contextWindow - inputBound,
+            ),
+          }).maxOutputTokens;
+          timeoutMs = Math.min(timeoutMs, grant.maxDurationMs);
+          acceptanceStore.begin(operation);
+          reservedProvider = providerId;
+        }
         if (mode === "edit")
           await msgRepo.editUserMessageAndTruncateAfter(
             LOCAL_DESKTOP_USER_ID,
@@ -951,12 +1336,9 @@ app
             messageId!,
             input.prompt,
           );
-        else if (mode === "regenerate") {
-          const history = await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
-          if (!history.some((message) => message.role === "user"))
-            throw new Error("There is no user message to regenerate.");
+        else if (mode === "regenerate")
           await msgRepo.removeTrailingAssistantMessages(LOCAL_DESKTOP_USER_ID, conv.id);
-        } else
+        else
           await msgRepo.append({
             userId: LOCAL_DESKTOP_USER_ID,
             conversationId: conv.id,
@@ -969,14 +1351,8 @@ app
           modelId,
           ...(conv.title === "New Chat" ? { title: input.prompt.trim().slice(0, 60) } : {}),
         });
-        const history = await msgRepo.listByConversation(LOCAL_DESKTOP_USER_ID, conv.id);
-        const modelMessages = history
-          .filter((message) => message.role === "user" || message.role === "assistant")
-          .map((message) => ({
-            role: message.role as "user" | "assistant",
-            content: (JSON.parse(message.content_json) as { text: string }).text,
-          }));
         const assistant = await msgRepo.append({
+          id: assistantId,
           userId: LOCAL_DESKTOP_USER_ID,
           conversationId: conv.id,
           role: "assistant",
@@ -987,8 +1363,8 @@ app
         const controller = new AbortController();
         chatAborts.set(streamId, controller);
         const timer = setTimeout(
-          () => controller.abort(new Error("Model request timed out after 120 seconds.")),
-          120_000,
+          () => controller.abort(new Error(`Model request timed out after ${timeoutMs}ms.`)),
+          timeoutMs,
         );
         const startedAt = Date.now();
         const emit = (event: Record<string, unknown>) =>
@@ -998,6 +1374,8 @@ app
             let text = "";
             let reasoning = "";
             let usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+            let usageKnown = false;
+            const nativeResponseIds: NativeResponseId[] = [];
             let failure: string | undefined;
             let persistedAt = 0;
             const filterText = createStreamingRedactor(knownSecrets, safeText);
@@ -1011,6 +1389,11 @@ app
                 temperature: input.temperature,
                 reasoningEffort: input.reasoningEffort,
                 signal: controller.signal,
+                maxTokens,
+                maxRetries: 0,
+                maxSteps: 1,
+                timeoutMs,
+                onResponseId: (identity) => nativeResponseIds.push(identity),
               })) {
                 if (controller.signal.aborted) break;
                 if (part.type === "text-delta") {
@@ -1021,7 +1404,15 @@ app
                   reasoning += part.delta;
                   const delta = filterReasoning(part.delta);
                   if (delta) emit({ type: "reasoning.delta", delta });
-                } else if (part.type === "finish") usage = part.usage;
+                } else if (part.type === "finish") {
+                  usage = part.usage;
+                  usageKnown = true;
+                  if (part.finishReason === "length")
+                    failure = "The model reached its output limit; the response is incomplete.";
+                  else if (part.finishReason !== "stop")
+                    failure = `The model did not complete a text response (${part.finishReason}).`;
+                  acceptanceBudget?.recordUsage(usage);
+                }
                 if (text.length + reasoning.length > 4_000_000)
                   throw new Error("The response exceeded the desktop output limit.");
                 if (Date.now() - persistedAt > 250) {
@@ -1046,7 +1437,34 @@ app
                 controller.signal.aborted &&
                 controller.signal.reason instanceof Error &&
                 controller.signal.reason.message.includes("timed out");
-              if (timedOut) failure = "The model request timed out after 120 seconds.";
+              if (timedOut) failure = `The model request timed out after ${timeoutMs}ms.`;
+              if (!failure && !controller.signal.aborted && (!usageKnown || !text.trim()))
+                failure = "The model ended without a complete text response and reported usage.";
+              const budgetSnapshot = acceptanceBudget?.snapshot();
+              if (budgetSnapshot) {
+                acceptanceStore.finish(
+                  providerId,
+                  streamId,
+                  { ...budgetSnapshot, nativeResponseIds },
+                  failure ? "failed" : controller.signal.aborted ? "stopped" : "completed",
+                  budgetSnapshot.blocked,
+                );
+              }
+              setProviderState(
+                providerId,
+                modelId,
+                budgetSnapshot?.blocked || (budgetSnapshot && !budgetSnapshot.usageKnown)
+                  ? "BUDGET_EXHAUSTED"
+                  : failure
+                    ? "REQUEST_FAILED"
+                    : controller.signal.aborted
+                      ? "REQUEST_FAILED"
+                      : "CONNECTION_OK",
+                failure ??
+                  (controller.signal.aborted
+                    ? "Generation stopped; usage may be unavailable."
+                    : undefined),
+              );
               const status = failure
                 ? "failed"
                 : controller.signal.aborted
@@ -1054,8 +1472,12 @@ app
                   : "completed";
               const content = {
                 text: safeText(text),
+                operationId: streamId,
+                operationMode: mode,
+                ...(failure ? { error: failure } : {}),
                 ...(reasoning ? { reasoning: safeText(reasoning) } : {}),
                 usage,
+                usageKnown,
               };
               await msgRepo.updateContentAndStatus(
                 LOCAL_DESKTOP_USER_ID,
@@ -1064,20 +1486,22 @@ app
                 status,
               );
               await convRepo.touch(LOCAL_DESKTOP_USER_ID, conv.id);
-              await usageRepo.record({
-                userId: LOCAL_DESKTOP_USER_ID,
-                providerId,
-                modelId,
-                operationType: "chat",
-                ...usage,
-                latencyMs: Date.now() - startedAt,
-              });
+              if (usageKnown)
+                await usageRepo.record({
+                  userId: LOCAL_DESKTOP_USER_ID,
+                  providerId,
+                  modelId,
+                  operationType: "chat",
+                  ...usage,
+                  latencyMs: Date.now() - startedAt,
+                });
               if (failure) emit({ type: "error", message: failure });
               emit({
                 type: "message.completed",
                 messageId: assistant.id,
                 status,
                 usage,
+                usageKnown,
                 latencyMs: Date.now() - startedAt,
               });
             } finally {
@@ -1094,6 +1518,14 @@ app
         });
         return { streamId };
       } catch (error) {
+        if (reservedProvider) {
+          acceptanceStore.finish(
+            reservedProvider,
+            streamId,
+            { requests: 0, inputTokens: 0, outputTokens: 0, usageKnown: true },
+            "REFUSED_BEFORE_REQUEST",
+          );
+        }
         conversationStreams.delete(input.conversationId);
         throw error;
       }
@@ -1241,6 +1673,7 @@ app
     const buildInput = projectIdInput.extend({ command: z.string().trim().min(1).max(300) });
     async function executeBuild(projectId: string, command: string, buildId: string) {
       const project = await projectById(projectId);
+      acceptanceStore.projectBuild(project.id, project.name.startsWith("Live acceptance "));
       if (!(await confirmExecution(project.root_path, command)))
         throw new Error("Project execution was not authorized.");
       return projectRequest(
@@ -1258,6 +1691,7 @@ app
     handle("projects:startBuild", async (_event, raw) => {
       const { projectId, command } = buildInput.parse(raw);
       const project = await projectById(projectId);
+      acceptanceStore.projectBuild(project.id, project.name.startsWith("Live acceptance "));
       if (!(await confirmExecution(project.root_path, command)))
         throw new Error("Project execution was not authorized.");
       const buildId = createId("build");
@@ -1400,6 +1834,18 @@ app
       });
       runSettlements.set(run.id, { promise, resolve: settle });
       try {
+        const grant = acceptanceStore.begin({
+          providerId: input.providerId,
+          modelId: input.modelId,
+          projectId: project.id,
+          conversationId: input.sourceConversationId,
+          operationId: run.id,
+          operation: "agent",
+          dedicated: project.name.startsWith("Live acceptance "),
+          trusted: input.executionMode === "trusted_project",
+        });
+        runProviders.set(run.id, input.providerId);
+        if (grant) acceptanceRuns.add(run.id);
         sendChild({
           type: "start",
           runId: run.id,
@@ -1409,6 +1855,23 @@ app
           modelId: input.modelId,
           apiKey,
           prompt,
+          ...(grant
+            ? {
+                acceptanceLimits: {
+                  expiresAt: grant.expiresAt,
+                  maxRequests: grant.maxRequests,
+                  maxInputTokens: grant.maxInputTokens,
+                  maxOutputTokens: grant.maxOutputTokens,
+                  maxTotalTokens: grant.maxTotalTokens,
+                  maxAgentToolRounds: grant.maxAgentToolRounds,
+                  maxDurationMs: grant.maxDurationMs,
+                  retryPolicy: grant.retryPolicy,
+                },
+                maxDurationMs: grant.maxDurationMs,
+                maxSteps: Math.min(25, grant.maxRequests),
+                tokenBudget: grant.maxTotalTokens,
+              }
+            : {}),
           requireApprovalForWrites: true,
           executionMode: input.executionMode,
           ...(input.executionMode === "trusted_project"
@@ -1489,6 +1952,65 @@ app
       if (error) throw error;
       return { ok: true };
     });
+    handle("work:exportEvidence", async (_event, raw) => {
+      const { runId } = z
+        .object({ runId: z.string().min(1).max(200) })
+        .strict()
+        .parse(raw);
+      const run = await runRepo.findById(runId);
+      if (!run) throw new Error("Run not found.");
+      if (
+        activeRuns.has(runId) ||
+        !["completed", "failed", "cancelled", "interrupted"].includes(run.status)
+      )
+        throw new Error("Wait for the task and cleanup to settle before exporting.");
+      const events = await runRepo.listEvents(runId);
+      const project = run.project_id ? await projectRepo.findById(run.project_id) : null;
+      const paths = [
+        ...new Set(
+          events
+            .filter(
+              (event) => event.type.startsWith("file.") && typeof event.payload.path === "string",
+            )
+            .map((event) => String(event.payload.path)),
+        ),
+      ].sort();
+      const fileSnapshots: Array<{ path: string; revision?: string; error?: string }> = [];
+      for (const file of paths) {
+        try {
+          if (!project) throw new Error("Project is unavailable.");
+          assertProjectLocation(project.root_path);
+          const snapshot = (await projectRequest(project.id, project.root_path, "read_file", {
+            path: file,
+          })) as { revision: string };
+          fileSnapshots.push({ path: file, revision: snapshot.revision });
+        } catch (error) {
+          fileSnapshots.push({ path: file, error: publicError(error) });
+        }
+      }
+      const evidence = safePayload(
+        createEngineeringEvidence({
+          appVersion: app.getVersion(),
+          run,
+          project,
+          events,
+          fileSnapshots,
+        }),
+      );
+      const selected = await dialog.showSaveDialog(mainWindow!, {
+        title: "Export task evidence — review private content before sharing",
+        defaultPath: `EpoCanvas-${runId}-evidence.json`,
+        filters: [{ name: "Task evidence", extensions: ["json"] }],
+      });
+      if (selected.canceled || !selected.filePath) return { canceled: true };
+      const content = JSON.stringify(evidence, null, 2) + "\n";
+      fs.writeFileSync(selected.filePath, content, { flag: "wx", mode: 0o600 });
+      return {
+        canceled: false,
+        path: selected.filePath,
+        sha256: createHash("sha256").update(content).digest("hex"),
+      };
+    });
     handle("work:handoffToChat", async (_event, raw) => {
       const { runId, conversationId } = z
         .object({
@@ -1502,10 +2024,14 @@ app
       if (activeRuns.has(runId))
         throw new Error("Wait for the task to finish before sending its result to Chat.");
       const events = await runRepo.listEvents(runId);
-      let conversation = conversationId
-        ? await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, conversationId)
+      const acceptanceConversation = acceptanceStore.handoffConversation(runId);
+      if (acceptanceConversation && conversationId && conversationId !== acceptanceConversation)
+        throw new Error("Acceptance results must remain in the approved conversation.");
+      const targetConversationId = acceptanceConversation ?? conversationId;
+      let conversation = targetConversationId
+        ? await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, targetConversationId)
         : null;
-      if (conversationId && !conversation) throw new Error("Conversation not found.");
+      if (targetConversationId && !conversation) throw new Error("Conversation not found.");
       const model = listModels().find((item) => item.id === run.model_id) ?? listModels()[0]!;
       conversation ??= await convRepo.create({
         userId: LOCAL_DESKTOP_USER_ID,
@@ -1538,6 +2064,8 @@ app
           text: safeText(
             `Work run ${run.id}\nStatus: ${run.status}\n\n${result || run.error_message || "No result events were recorded."}`,
           ),
+          sourceRunId: run.id,
+          ...(run.project_id ? { sourceProjectId: run.project_id } : {}),
         },
       });
       await convRepo.touch(LOCAL_DESKTOP_USER_ID, conversation.id);

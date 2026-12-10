@@ -1,6 +1,10 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { listNativeModels, nativeOptions } from "./transport.js";
-import type { NativeProviderAdapter, NativeProviderOptions } from "./types.js";
+import { listNativeModels, nativeOptions, nativeStreamModel } from "./transport.js";
+import type {
+  NativeProviderAdapter,
+  NativeProviderOptions,
+  NativeResponseIdObserver,
+} from "./types.js";
 
 export class AnthropicNativeAdapter implements NativeProviderAdapter {
   readonly providerId = "anthropic" as const;
@@ -10,8 +14,12 @@ export class AnthropicNativeAdapter implements NativeProviderAdapter {
     this.options = nativeOptions(options, "https://api.anthropic.com/v1");
   }
 
-  createLanguageModel(modelId: string, apiKey: string) {
-    return createAnthropic({ ...this.options, apiKey })(modelId);
+  createLanguageModel(modelId: string, apiKey: string, onResponseId?: NativeResponseIdObserver) {
+    return nativeStreamModel(
+      this.providerId,
+      createAnthropic({ ...this.options, apiKey })(modelId),
+      onResponseId,
+    );
   }
 
   listRemoteModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {

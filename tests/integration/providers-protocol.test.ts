@@ -11,10 +11,12 @@ import {
   jsonSchema,
   tool,
   type NativeProviderOptions,
+  type NativeResponseId,
   type NormalizedStreamEvent,
   type ProviderStreamRequest,
 } from "@ai-workspace/providers";
 import {
+  assertLiveTestUsage,
   createLiveTestFetch,
   isLiveProviderAuthorized,
   readLiveTestBudget,
@@ -256,6 +258,14 @@ function frames(provider: ProviderId, kind: "text" | "tool" | "partial" = "text"
   return output;
 }
 
+function nativeUsage(provider: ProviderId, data: Frame[]): Record<string, unknown> {
+  return provider === "openai"
+    ? (data.at(-1)!.response as { usage: Record<string, unknown> }).usage
+    : provider === "anthropic"
+      ? (data.at(-2)!.usage as Record<string, unknown>)
+      : (data.at(-1)!.usageMetadata as Record<string, unknown>);
+}
+
 function nativeError(provider: ProviderId): Frame[] {
   if (provider === "openai")
     return [
@@ -435,6 +445,141 @@ for (const provider of providers) {
       });
     });
 
+    it("observes real request and response IDs independently without generated fallback IDs", async () => {
+      await local(provider, async (fixture) => {
+        const identities: NativeResponseId[] = [];
+        const responseId =
+          provider === "openai"
+            ? "resp_local"
+            : provider === "anthropic"
+              ? "msg_local"
+              : "_response-local:1";
+        fixture.respond = (_wire, response) => {
+          if (provider !== "google")
+            response.setHeader(provider === "openai" ? "x-request-id" : "request-id", "req_local");
+          const data = frames(provider);
+          if (provider === "google") data[0]!.responseId = responseId;
+          send(response, data);
+        };
+        await collect(fixture.registry, provider, { onResponseId: (id) => identities.push(id) });
+        expect(identities).toEqual([
+          ...(provider === "google"
+            ? []
+            : [{ providerId: provider, kind: "request", id: "req_local" }]),
+          { providerId: provider, kind: "response", id: responseId },
+        ]);
+        if (provider === "google") {
+          identities.length = 0;
+          fixture.respond = (_wire, response) => send(response, frames(provider));
+          await collect(fixture.registry, provider, { onResponseId: (id) => identities.push(id) });
+          expect(identities).toEqual([]);
+        }
+      });
+    });
+
+    it("accepts explicitly reported zero token counts as known usage", async () => {
+      await local(provider, async (fixture) => {
+        fixture.respond = (_wire, response) => {
+          const data = frames(provider);
+          const usage = nativeUsage(provider, data);
+          if (provider === "google") {
+            Object.assign(usage, {
+              promptTokenCount: 0,
+              candidatesTokenCount: 0,
+              thoughtsTokenCount: 0,
+              totalTokenCount: 0,
+            });
+          } else {
+            Object.assign(usage, {
+              input_tokens: 0,
+              output_tokens: 0,
+              output_tokens_details:
+                provider === "openai" ? { reasoning_tokens: 0 } : { thinking_tokens: 0 },
+            });
+            if (provider === "anthropic")
+              (data[0]!.message as { usage: Record<string, unknown> }).usage.input_tokens = 0;
+          }
+          send(response, data);
+        };
+        expect((await collect(fixture.registry, provider)).at(-1)).toMatchObject({
+          type: "finish",
+          usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0 },
+        });
+      });
+    });
+
+    it("keeps native maximum-output completion distinct from transport interruption", async () => {
+      await local(provider, async (fixture) => {
+        fixture.respond = (_wire, response) => {
+          const data = frames(provider);
+          if (provider === "openai") {
+            data.at(-1)!.type = "response.incomplete";
+            (data.at(-1)!.response as Record<string, unknown>).incomplete_details = {
+              reason: "max_output_tokens",
+            };
+          } else if (provider === "anthropic") {
+            (data.at(-2)!.delta as Record<string, unknown>).stop_reason = "max_tokens";
+          } else {
+            (data.at(-1)!.candidates as Frame[])[0]!.finishReason = "MAX_TOKENS";
+          }
+          send(response, data);
+        };
+        expect((await collect(fixture.registry, provider)).at(-1)).toMatchObject({
+          type: "finish",
+          finishReason: "length",
+          usage: { inputTokens: 12, outputTokens: 5 },
+        });
+        expect(fixture.requests).toHaveLength(1);
+      });
+    });
+
+    it("honors an explicit upstream x-should-retry refusal", async () => {
+      await local(provider, async (fixture) => {
+        fixture.respond = (_wire, response) => {
+          response.writeHead(503, {
+            "content-type": "application/json",
+            "x-should-retry": "false",
+          });
+          response.end(JSON.stringify({ error: { type: "api_error", message: SECRET } }));
+        };
+        await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+          statusCode: 503,
+        });
+        expect(fixture.requests).toHaveLength(1);
+      });
+    });
+
+    it.each(["input", "output", "reasoning"] as const)(
+      "rejects negative %s native usage before successful completion",
+      async (field) => {
+        await local(provider, async (fixture) => {
+          fixture.respond = (_wire, response) => {
+            const data = frames(provider);
+            const usage = nativeUsage(provider, data);
+            if (field === "reasoning") {
+              if (provider === "google") usage.thoughtsTokenCount = -1;
+              else
+                usage.output_tokens_details =
+                  provider === "openai" ? { reasoning_tokens: -1 } : { thinking_tokens: -1 };
+            } else {
+              usage[
+                provider === "google"
+                  ? field === "input"
+                    ? "promptTokenCount"
+                    : "candidatesTokenCount"
+                  : `${field}_tokens`
+              ] = -1;
+            }
+            send(response, data);
+          };
+          await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+            code: "PROVIDER_USAGE_UNAVAILABLE",
+          });
+          expect(fixture.requests).toHaveLength(1);
+        });
+      },
+    );
+
     it("executes a tool once, sends native tool result/signature into the next model turn, and sums step usage", async () => {
       await local(provider, async (fixture) => {
         fixture.respond = (_wire, response, attempt) =>
@@ -505,7 +650,7 @@ for (const provider of providers) {
       });
     });
 
-    for (const status of [401, 403, 400, 429, 500, 502, 503, 504]) {
+    for (const status of [401, 403, 400, 429, 500, 502, 503, 504, 529]) {
       it(`HTTP ${status}: finite retry ownership and secret-free thrown error/logs`, async () => {
         await local(provider, async (fixture) => {
           fixture.respond = (_wire, response) => {
@@ -542,10 +687,62 @@ for (const provider of providers) {
             `${String(failure)} ${JSON.stringify(failure)} ${(failure as Error).stack}`,
           ).not.toContain(SECRET);
           expect(failure).not.toHaveProperty("cause");
-          expect(fixture.requests).toHaveLength([429, 502, 503, 504].includes(status) ? 3 : 1);
+          expect(fixture.requests).toHaveLength(
+            [429, 500, 502, 503, 504, 529].includes(status) ? 3 : 1,
+          );
           expect(logged).toEqual([]);
         });
       }, 7000);
+    }
+
+    it("honors upstream Retry-After within the total deadline without a second HTTP attempt", async () => {
+      await local(provider, async (fixture) => {
+        fixture.respond = (_wire, response) => {
+          response.writeHead(429, { "content-type": "application/json", "retry-after": "2" });
+          response.end(JSON.stringify({ error: { type: "rate_limit_error", message: SECRET } }));
+        };
+        await expect(collect(fixture.registry, provider, { timeoutMs: 100 })).rejects.toMatchObject(
+          {
+            name: "TimeoutError",
+            code: "PROVIDER_TIMEOUT",
+          },
+        );
+        expect(fixture.requests).toHaveLength(1);
+      });
+    });
+
+    if (provider !== "google") {
+      it("does not retry native credit or spend-cap HTTP 429 errors", async () => {
+        await local(provider, async (fixture) => {
+          fixture.respond = (_wire, response) => {
+            response.writeHead(429, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify(
+                provider === "openai"
+                  ? {
+                      error: {
+                        type: "insufficient_quota",
+                        code: "credit_balance_exhausted",
+                        message: SECRET,
+                      },
+                    }
+                  : {
+                      type: "error",
+                      error: {
+                        type: "rate_limit_error",
+                        message: SECRET,
+                        details: { error_code: "enforced_spend_limit_reached" },
+                      },
+                    },
+              ),
+            );
+          };
+          await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+            statusCode: 429,
+          });
+          expect(fixture.requests).toHaveLength(1);
+        });
+      });
     }
 
     it("recovers on a transient HTTP error before output without duplicate text", async () => {
@@ -566,6 +763,98 @@ for (const provider of providers) {
         ).toBe("Hello 你好");
       });
     });
+
+    it("rejects a stream that reaches EOF without a native terminal event", async () => {
+      await local(provider, async (fixture) => {
+        fixture.respond = (_wire, response) => send(response, frames(provider, "partial"));
+        const received: NormalizedStreamEvent[] = [];
+        await expect(
+          (async () => {
+            for await (const event of fixture.registry.streamChat(provider, request(provider)))
+              received.push(event);
+          })(),
+        ).rejects.toBeInstanceOf(ProviderError);
+        expect(received.some((event) => event.type === "text-delta")).toBe(true);
+        expect(received.some((event) => event.type === "finish")).toBe(false);
+        expect(fixture.requests).toHaveLength(1);
+      });
+    });
+
+    it.each(["input", "output", "all"] as const)(
+      "rejects missing %s usage rather than recording zero success",
+      async (missing) => {
+        await local(provider, async (fixture) => {
+          fixture.respond = (_wire, response) => {
+            const data = frames(provider);
+            const usage =
+              provider === "openai"
+                ? (data.at(-1)!.response as { usage: Record<string, unknown> }).usage
+                : provider === "anthropic"
+                  ? (data.at(-2)!.usage as Record<string, unknown>)
+                  : (data.at(-1)!.usageMetadata as Record<string, unknown>);
+            if (provider === "anthropic" && missing !== "output") {
+              const startUsage = (data[0]!.message as { usage: Record<string, unknown> }).usage;
+              delete startUsage.input_tokens;
+            }
+            if (missing !== "output")
+              delete usage[provider === "google" ? "promptTokenCount" : "input_tokens"];
+            if (missing !== "input") {
+              delete usage[provider === "google" ? "candidatesTokenCount" : "output_tokens"];
+              if (provider === "google") delete usage.thoughtsTokenCount;
+            }
+            send(response, data);
+          };
+          const received: NormalizedStreamEvent[] = [];
+          await expect(
+            (async () => {
+              for await (const event of fixture.registry.streamChat(provider, request(provider)))
+                received.push(event);
+            })(),
+          ).rejects.toMatchObject(
+            provider === "google"
+              ? { code: "PROVIDER_USAGE_UNAVAILABLE", message: `${provider} usage unavailable` }
+              : { code: "PROVIDER_ERROR" },
+          );
+          // A missing required message_start count is rejected before Claude can deliver text.
+          if (provider !== "anthropic" || missing === "output")
+            expect(received.some((event) => event.type === "text-delta")).toBe(true);
+          expect(received.some((event) => event.type === "finish")).toBe(false);
+          expect(fixture.requests).toHaveLength(1);
+        });
+      },
+    );
+
+    const reasoningModels =
+      provider === "openai"
+        ? ["gpt-6.1-terra", "gpt-6-luna"]
+        : provider === "google"
+          ? ["gemini-3.5-flash-lite"]
+          : [];
+    for (const modelId of reasoningModels) {
+      it.each(["low", "medium", "high"] as const)(
+        `${modelId}: serializes verified reasoning %s on the installed SDK`,
+        async (reasoningEffort) => {
+          await local(provider, async (fixture) => {
+            await collect(fixture.registry, provider, { modelId, reasoningEffort });
+            const body = fixture.requests[0]!.body;
+            if (provider === "openai")
+              expect(body).toMatchObject({
+                model: modelId,
+                reasoning: { effort: reasoningEffort },
+              });
+            else {
+              expect(fixture.requests[0]!.url).toContain(
+                `/models/${modelId}:streamGenerateContent`,
+              );
+              expect(body).toMatchObject({
+                generationConfig: { thinkingConfig: { thinkingLevel: reasoningEffort } },
+              });
+            }
+            expect(fixture.requests).toHaveLength(1);
+          });
+        },
+      );
+    }
 
     it("does not retry an in-stream error after partial output", async () => {
       await local(provider, async (fixture) => {
@@ -751,14 +1040,180 @@ for (const provider of providers) {
   });
 }
 
+describe("native cache accounting and bounded synchronous requests", () => {
+  it("includes Claude cache input and uses the final cumulative message delta once", async () => {
+    await local("anthropic", async (fixture) => {
+      fixture.respond = (_wire, response) => {
+        const data = frames("anthropic");
+        Object.assign((data[0]!.message as { usage: Record<string, unknown> }).usage, {
+          cache_creation_input_tokens: 20,
+          cache_read_input_tokens: 10,
+        });
+        data.splice(data.length - 2, 0, {
+          type: "message_delta",
+          delta: { stop_reason: null },
+          usage: { output_tokens: 3 },
+        });
+        send(response, data);
+      };
+      expect((await collect(fixture.registry, "anthropic")).at(-1)).toMatchObject({
+        type: "finish",
+        usage: { inputTokens: 42, outputTokens: 5, reasoningTokens: 2 },
+      });
+    });
+  });
+
+  it.each(["cache_creation_input_tokens", "cache_read_input_tokens"])(
+    "rejects Claude negative %s even when normalized input is positive",
+    async (field) => {
+      await local("anthropic", async (fixture) => {
+        fixture.respond = (_wire, response) => {
+          const data = frames("anthropic");
+          Object.assign(nativeUsage("anthropic", data), { input_tokens: 20, [field]: -8 });
+          send(response, data);
+        };
+        await expect(collect(fixture.registry, "anthropic")).rejects.toMatchObject({
+          code: "PROVIDER_USAGE_UNAVAILABLE",
+        });
+        expect(fixture.requests).toHaveLength(1);
+      });
+    },
+  );
+
+  it("refuses unexposed Claude advisor billing rather than ignoring its tokens", async () => {
+    await local("anthropic", async (fixture) => {
+      fixture.respond = (_wire, response) => {
+        const data = frames("anthropic");
+        nativeUsage("anthropic", data).iterations = [
+          { type: "advisor_message", model: "claude-opus-5-5", input_tokens: 4, output_tokens: 4 },
+        ];
+        send(response, data);
+      };
+      await expect(collect(fixture.registry, "anthropic")).rejects.toMatchObject({
+        code: "PROVIDER_USAGE_UNAVAILABLE",
+      });
+      expect(fixture.requests).toHaveLength(1);
+    });
+  });
+
+  it("includes Gemini tool-use prompt tokens and thinking without counting cached prompt twice", async () => {
+    await local("google", async (fixture) => {
+      fixture.respond = (_wire, response) => {
+        const data = frames("google");
+        Object.assign(nativeUsage("google", data), {
+          toolUsePromptTokenCount: 4,
+          cachedContentTokenCount: 10,
+          totalTokenCount: 21,
+        });
+        send(response, data);
+      };
+      expect((await collect(fixture.registry, "google")).at(-1)).toMatchObject({
+        type: "finish",
+        usage: { inputTokens: 16, outputTokens: 5, reasoningTokens: 2 },
+      });
+    });
+  });
+
+  it.each(["openai", "google"] as const)(
+    "rejects inconsistent %s native total counts",
+    async (provider) => {
+      await local(provider, async (fixture) => {
+        fixture.respond = (_wire, response) => {
+          const data = frames(provider);
+          nativeUsage(provider, data)[provider === "openai" ? "total_tokens" : "totalTokenCount"] =
+            1;
+          send(response, data);
+        };
+        await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+          code: "PROVIDER_USAGE_UNAVAILABLE",
+        });
+        expect(fixture.requests).toHaveLength(1);
+      });
+    },
+  );
+
+  it("blocks Gemini SDK long-decode continuation before a second HTTP request", async () => {
+    await local("google", async (fixture) => {
+      fixture.respond = (_wire, response) => {
+        const data = frames("google");
+        Object.assign((data.at(-1)!.candidates as Frame[])[0]!, {
+          finishReason: "CONTINUATION",
+          continuationToken: "local-opaque-token",
+        });
+        send(response, data);
+      };
+      await expect(
+        collect(fixture.registry, "google", { maxSteps: 1, maxRetries: 0 }),
+      ).rejects.toMatchObject({ code: "PROVIDER_STREAM_INCOMPLETE" });
+      expect(fixture.requests).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    ["openai", { error: { code: "organization_spend_limit_exceeded", message: SECRET } }],
+    [
+      "anthropic",
+      {
+        type: "error",
+        error: {
+          type: "rate_limit_error",
+          details: { error_code: "contract_spend_limit_reached" },
+          message: SECRET,
+        },
+      },
+    ],
+  ] as const)("does not retry the documented %s spend refusal", async (provider, body) => {
+    await local(provider, async (fixture) => {
+      fixture.respond = (_wire, response) => {
+        response.writeHead(429, { "content-type": "application/json" });
+        response.end(JSON.stringify(body));
+      };
+      await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+        code: "PROVIDER_QUOTA_EXHAUSTED",
+        statusCode: 429,
+      });
+      expect(fixture.requests).toHaveLength(1);
+    });
+  });
+});
+
 describe("live authorization and hard request budgets (offline policy checks)", () => {
+  const grant = {
+    version: 1,
+    id: "offline_native_grant",
+    providerId: "openai",
+    modelId: "gpt-6.1-sol",
+    projectId: "native_policy_project",
+    conversationId: "native_policy_conversation",
+    approvedBy: "offline-fixture",
+    approvedAt: new Date(Date.now() - 1000).toISOString(),
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    maxRequests: 1,
+    maxInputTokens: 256,
+    maxOutputTokens: 32,
+    maxTotalTokens: 288,
+    maxAgentToolRounds: 0,
+    maxDurationMs: 15_000,
+    retryPolicy: "NO_AUTOMATIC_RETRIES",
+    cost: {
+      currency: "USD",
+      approvedAmount: 0.01,
+      limitation: "USER_MANAGED_PROVIDER_BILLING_NOT_A_HARD_CAP",
+      acknowledged: true,
+    },
+  };
   const authorization = {
     RUN_LIVE_PROVIDER_TESTS: "1",
     RUN_LIVE_OPENAI_TESTS: "I_AUTHORIZE_BILLABLE_REQUESTS",
     LIVE_OPENAI_MAX_REQUESTS: "1",
     LIVE_OPENAI_MAX_OUTPUT_TOKENS: "32",
     LIVE_OPENAI_MAX_TOTAL_TOKENS: "288",
+    LIVE_OPENAI_AUTHORIZATION_JSON: JSON.stringify(grant),
   };
+  const withGrant = (override: Record<string, unknown>) => ({
+    ...authorization,
+    LIVE_OPENAI_AUTHORIZATION_JSON: JSON.stringify({ ...grant, ...override }),
+  });
   it("keys/global switch alone never authorize, and authorization is independent for each provider", () => {
     for (const provider of providers) {
       expect(
@@ -786,16 +1241,54 @@ describe("live authorization and hard request budgets (offline policy checks)", 
     { LIVE_OPENAI_MAX_REQUESTS: "NaN" },
     { LIVE_OPENAI_MAX_OUTPUT_TOKENS: "10000" },
     { LIVE_OPENAI_MAX_TOTAL_TOKENS: "1" },
-  ])("requires explicit finite input/output/request budgets: %j", (override) => {
+    { LIVE_OPENAI_AUTHORIZATION_JSON: undefined },
+    { LIVE_OPENAI_AUTHORIZATION_JSON: "{}" },
+  ])("requires explicit finite budgets and the complete independent grant: %j", (override) => {
     const env = Object.keys(override).length
       ? { ...authorization, ...override }
       : { RUN_LIVE_PROVIDER_TESTS: "1", RUN_LIVE_OPENAI_TESTS: "I_AUTHORIZE_BILLABLE_REQUESTS" };
     expect(() => readLiveTestBudget("openai", env)).toThrow();
   });
+  it.each([
+    { providerId: "google" },
+    { modelId: "unverified-not-a-model" },
+    { modelId: "claude-sonnet-5-5" },
+    { projectId: "" },
+    { conversationId: "" },
+    { cost: undefined },
+    { maxInputTokens: undefined },
+    { cost: { ...grant.cost, acknowledged: false } },
+    { cost: { ...grant.cost, approvedAmount: 0 } },
+    { expiresAt: new Date(Date.now() - 1).toISOString() },
+    { maxRequests: 2 },
+    { maxOutputTokens: 33 },
+    { maxTotalTokens: 289 },
+    { maxInputTokens: 257 },
+    { maxDurationMs: 15_001 },
+    { maxAgentToolRounds: 1 },
+    { retryPolicy: "AUTOMATIC" },
+    { apiKey: SECRET },
+  ])("rejects mismatched/partial/secret-bearing authorization: %j", (override) => {
+    expect(() => readLiveTestBudget("openai", withGrant(override))).toThrow();
+    try {
+      readLiveTestBudget("openai", withGrant(override));
+    } catch (error) {
+      expect(String(error)).not.toContain(SECRET);
+    }
+  });
   it("counts actual HTTP attempts and rejects a second request before transport", async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));
     const guarded = createLiveTestFetch(readLiveTestBudget("openai", authorization), transport);
-    const init = { method: "POST", body: JSON.stringify({ max_output_tokens: 32 }) };
+    const init = {
+      method: "POST",
+      body: JSON.stringify({
+        model: grant.modelId,
+        stream: true,
+        store: false,
+        max_output_tokens: 32,
+        input: [{ role: "user", content: [{ type: "input_text", text: "Reply with OK only." }] }],
+      }),
+    };
     await guarded("https://api.openai.com/v1/responses", init);
     await expect(guarded("https://api.openai.com/v1/responses", init)).rejects.toThrow(
       "request budget",
@@ -803,13 +1296,20 @@ describe("live authorization and hard request budgets (offline policy checks)", 
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0]![1]).toMatchObject({ redirect: "error" });
   });
-  it("rejects unapproved endpoints, tools, and token limits before transport", async () => {
+  it("rejects unapproved endpoints, models, tools, token limits and UTF-8 bytes before transport", async () => {
     const transport = vi.fn<typeof fetch>();
     const budget = readLiveTestBudget("openai", authorization);
     await expect(
       createLiveTestFetch(budget, transport)("https://example.com", { method: "POST", body: "{}" }),
     ).rejects.toThrow("endpoint");
-    for (const body of [{ max_output_tokens: 1000 }, { max_output_tokens: 32, tools: [] }]) {
+    const multiByteBody = { model: grant.modelId, max_output_tokens: 32, input: "你".repeat(80) };
+    expect(JSON.stringify(multiByteBody).length).toBeLessThan(256);
+    for (const body of [
+      { model: grant.modelId, max_output_tokens: 1000 },
+      { model: grant.modelId, max_output_tokens: 32, tools: [] },
+      { model: "gpt-6-luna", max_output_tokens: 32 },
+      multiByteBody,
+    ]) {
       await expect(
         createLiveTestFetch(budget, transport)("https://api.openai.com/v1/responses", {
           method: "POST",
@@ -818,5 +1318,74 @@ describe("live authorization and hard request budgets (offline policy checks)", 
       ).rejects.toThrow("constraint");
     }
     expect(transport).not.toHaveBeenCalled();
+  });
+  it("uses the authorized Google model in the exact URL rather than a fixed default", async () => {
+    const budget = readLiveTestBudget("google", {
+      RUN_LIVE_PROVIDER_TESTS: "1",
+      RUN_LIVE_GEMINI_TESTS: "I_AUTHORIZE_BILLABLE_REQUESTS",
+      LIVE_GEMINI_MAX_REQUESTS: "1",
+      LIVE_GEMINI_MAX_OUTPUT_TOKENS: "32",
+      LIVE_GEMINI_MAX_TOTAL_TOKENS: "288",
+      LIVE_GEMINI_AUTHORIZATION_JSON: JSON.stringify({
+        ...grant,
+        providerId: "google",
+        modelId: "gemini-4-hydrogen",
+      }),
+    });
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));
+    const init = {
+      method: "POST",
+      body: JSON.stringify({
+        generationConfig: { maxOutputTokens: 32 },
+        contents: [{ role: "user", parts: [{ text: "Reply with OK only." }] }],
+      }),
+    };
+    const guarded = createLiveTestFetch(budget, transport);
+    await expect(
+      guarded(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+        init,
+      ),
+    ).rejects.toThrow("endpoint");
+    await guarded(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+      init,
+    );
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it("rechecks authorization expiry at the actual transport boundary", async () => {
+    const budget = readLiveTestBudget("openai", authorization);
+    const transport = vi.fn<typeof fetch>();
+    const guarded = createLiveTestFetch(budget, transport);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(grant.expiresAt));
+      await expect(
+        guarded("https://api.openai.com/v1/responses", {
+          method: "POST",
+          body: JSON.stringify({ model: grant.modelId, max_output_tokens: 32 }),
+        }),
+      ).rejects.toThrow("expired");
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("checks actual input/output/total/time and never adds reasoning twice", () => {
+    const budget = readLiveTestBudget("openai", authorization);
+    expect(() =>
+      assertLiveTestUsage(budget, { inputTokens: 256, outputTokens: 32, reasoningTokens: 32 }, 100),
+    ).not.toThrow();
+    for (const usage of [
+      { inputTokens: undefined, outputTokens: 32 },
+      { inputTokens: 20, outputTokens: undefined },
+      { inputTokens: 257, outputTokens: 1 },
+      { inputTokens: 1, outputTokens: 33 },
+      { inputTokens: 1, outputTokens: 32, reasoningTokens: 33 },
+    ])
+      expect(() => assertLiveTestUsage(budget, usage, 100)).toThrow("usage");
+    expect(() => assertLiveTestUsage(budget, { inputTokens: 1, outputTokens: 1 }, 15_000)).toThrow(
+      "time",
+    );
   });
 });

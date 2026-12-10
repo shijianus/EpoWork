@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ProviderRegistry, isRetryableProviderError, withTransientRetry } from "./index.js";
 
 describe("providers registry and retry policy", () => {
@@ -48,5 +48,74 @@ describe("providers registry and retry policy", () => {
     ).rejects.toThrow("Unauthorized");
     expect(authAttempts).toBe(1);
     expect(isRetryableProviderError(new DOMException("Aborted", "AbortError"))).toBe(false);
+  });
+
+  it.each([
+    { error: { code: "credit_balance_exhausted" } },
+    { error: { type: "insufficient_quota" } },
+    { error: { code: "insufficient_quota" } },
+    { error: { details: { error_code: "enforced_spend_limit_reached" } } },
+    { error: { code: "organization_spend_limit_exceeded" } },
+    { error: { details: { error_code: "contract_spend_limit_reached" } } },
+  ])("never retries quota/credit/spend errors: %j", async (data) => {
+    const failure = Object.assign(new Error("private upstream message"), { statusCode: 429, data });
+    const attempt = vi.fn().mockRejectedValue(failure);
+    await expect(withTransientRetry(attempt, { baseDelayMs: 0 })).rejects.toBe(failure);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(isRetryableProviderError({ statusCode: 429, responseBody: JSON.stringify(data) })).toBe(
+      false,
+    );
+  });
+
+  it.each([500, 529])(
+    "recognizes transient HTTP %i without overriding disabled retries",
+    async (statusCode) => {
+      const failure = Object.assign(new Error("transient"), { statusCode });
+      expect(isRetryableProviderError(failure)).toBe(true);
+      const attempt = vi.fn().mockRejectedValue(failure);
+      await expect(withTransientRetry(attempt, { maxRetries: 0 })).rejects.toBe(failure);
+      expect(attempt).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["seconds", "date"])("honors Retry-After %s as a minimum", async (kind) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-08T00:00:00Z"));
+      const retryAfter = kind === "seconds" ? "2" : "Tue, 08 Dec 2026 00:00:02 GMT";
+      const failure = Object.assign(new Error("temporary"), {
+        statusCode: 429,
+        responseHeaders: { "Retry-After": retryAfter },
+      });
+      const attempt = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue("ok");
+      const result = withTransientRetry(attempt, { baseDelayMs: 0 });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(attempt).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(101);
+      await expect(result).resolves.toBe("ok");
+      expect(attempt).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a long Retry-After without opening another attempt", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const failure = Object.assign(new Error("temporary"), {
+        statusCode: 529,
+        responseHeaders: { "retry-after": "3600" },
+      });
+      const attempt = vi.fn().mockRejectedValue(failure);
+      const result = withTransientRetry(attempt, { signal: controller.signal });
+      const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+      await rejected;
+      expect(attempt).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

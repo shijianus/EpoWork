@@ -1,6 +1,8 @@
 import { isAgentToolName, parseAgentToolInput } from "./tool-schemas.js";
 import type { ExecutionPolicyMode, ToolRiskLevel, TrustedExecutionAuthorization } from "./types.js";
 
+export const ACCEPTANCE_TEST_COMMAND = "node --test src/index.test.mjs";
+
 export type PolicyDecision =
   | { action: "allow" }
   | { action: "require_approval"; reason: string; riskLevel: ToolRiskLevel }

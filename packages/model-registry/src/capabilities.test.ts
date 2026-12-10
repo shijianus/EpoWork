@@ -5,7 +5,9 @@ import {
   DEFAULT_MODELS,
   getCapabilitiesForModel,
   getModelById,
+  isModelSelectable,
   listModels,
+  VERIFIED_MODELS,
 } from "./index.js";
 
 describe("documented selectable model catalog", () => {
@@ -18,7 +20,9 @@ describe("documented selectable model catalog", () => {
     expect(new Set(models.map((model) => model.id)).size).toBe(models.length);
     for (const model of models) {
       expect(model.verification.status).toBe("official-docs");
-      expect(model.verification.checkedOn).toBe("2026-12-06");
+      expect(model.verification.checkedOn).toBe("2026-12-09");
+      expect(model.lifecycle.checkedOn).toBe("2026-12-09");
+      expect(model.lifecycle.sources.length).toBeGreaterThan(0);
       expect(model.verification.sources.length).toBeGreaterThan(0);
       for (const source of model.verification.sources) {
         expect(["developers.openai.com", "platform.claude.com", "aistudio.google.com"]).toContain(
@@ -71,13 +75,43 @@ describe("documented selectable model catalog", () => {
     }
   });
 
-  it("does not expose reasoning parameters that the installed adapter cannot safely map", () => {
-    for (const id of ["gpt-6.1-terra", "gpt-6-luna", "gpt-4o-mini", "gemini-3.5-flash-lite"]) {
-      expect(getModelById(id)?.reasoningEfforts).toEqual([]);
-      expect(() => assertModelCapability(id, "reasoningControl")).toThrow(
-        UnsupportedCapabilityError,
-      );
+  it("marks legacy GPT-4o aliases deprecated without making them defaults", () => {
+    for (const id of ["gpt-4o", "gpt-4o-mini"]) {
+      expect(getModelById(id)?.lifecycle).toMatchObject({
+        status: "deprecated",
+        deprecatedOn: "2026-10-14",
+        shutdownOn: "2027-01-14",
+      });
+      expect(Object.values(DEFAULT_MODELS)).not.toContain(id);
     }
+  });
+
+  it.each(["gpt-4o", "gpt-4o-mini"])(
+    "stops selecting %s exactly at the documented shutdown",
+    (id) => {
+      const model = VERIFIED_MODELS.find((entry) => entry.id === id)!;
+      const shutdown = Date.parse("2027-01-14T00:00:00Z");
+      expect(isModelSelectable(model, shutdown - 1)).toBe(true);
+      expect(isModelSelectable(model, shutdown)).toBe(false);
+      expect(isModelSelectable(model, shutdown + 1)).toBe(false);
+      expect(
+        isModelSelectable(
+          { ...model, verification: { ...model.verification, status: "unverified" } },
+          shutdown - 1,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("exposes the documented reasoning subset on SDK-supported models", () => {
+    for (const id of ["gpt-6.1-terra", "gpt-6-luna", "gemini-3.5-flash-lite"]) {
+      expect(getModelById(id)?.reasoningEfforts).toEqual(["low", "medium", "high"]);
+      expect(() => assertModelCapability(id, "reasoningControl")).not.toThrow();
+    }
+    expect(getModelById("gpt-4o-mini")?.reasoningEfforts).toEqual([]);
+    expect(() => assertModelCapability("gpt-4o-mini", "reasoningControl")).toThrow(
+      UnsupportedCapabilityError,
+    );
   });
 
   it("rejects unsupported file generation/input capabilities explicitly", () => {

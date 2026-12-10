@@ -183,7 +183,7 @@ test("CLOSE-R2-D/G1/G2: packaged sandbox, local Chat/SQLite and Settings DPAPI a
   expect(models.length).toBeGreaterThan(0);
   expect(models.every((model) => !model.configured)).toBe(true);
   await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByLabel("Select model", { exact: true }).selectOption("gpt-4o-mini");
+  await page.getByLabel("Select model", { exact: true }).selectOption("gpt-6-luna");
   await expect(page.getByText("Configure API Key", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New Chat", exact: true }).click();
   await expect
@@ -240,7 +240,7 @@ async function verifySystemVault(desktop: DesktopSession, info: TestInfo): Promi
   expect(entry.mode).toBe("electron_safe_storage");
   expect(entry.payload.length).toBeGreaterThan(0);
   expect(initial).not.toContain(testKey);
-  await desktop.page.getByLabel("Default Model", { exact: true }).selectOption("gpt-4o-mini");
+  await desktop.page.getByLabel("Default Model", { exact: true }).selectOption("gpt-6-luna");
   await desktop.page.getByRole("button", { name: "Save Preferences", exact: true }).click();
   await expect(
     desktop.page.getByText("Default model and supported parameters saved locally.", {
@@ -253,7 +253,7 @@ async function verifySystemVault(desktop: DesktopSession, info: TestInfo): Promi
     "electron_safe_storage",
   );
   expect(settings.vaultStatus.persistentAvailable).toBe(true);
-  expect(settings.modelPreferences.defaultModelId).toBe("gpt-4o-mini");
+  expect(settings.modelPreferences.defaultModelId).toBe("gpt-6-luna");
   expect(settings.providers).toEqual([
     expect.objectContaining({
       providerId: "openai",
@@ -297,7 +297,7 @@ async function verifySystemVault(desktop: DesktopSession, info: TestInfo): Promi
   );
   expect(recoveredRotated.matchesTestFixture).toBe(true);
   await desktop.page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(desktop.page.getByText("Configured · sk-p...2468", { exact: true })).toBeVisible();
+  await expect(desktop.page.getByText("KEY_SAVED · sk-p...2468", { exact: true })).toBeVisible();
   await desktop.capture("packaged-dpapi-after-restart");
   await desktop.page.getByRole("button", { name: "Delete OpenAI key", exact: true }).click();
   await desktop.page.getByRole("button", { name: "Delete key", exact: true }).click();
@@ -400,7 +400,7 @@ console.log('PACKAGED_REAL_BUILD_OK');
   const project = projects.find((item) => path.resolve(item.root_path) === existingRoot)!;
   expect(project).toBeTruthy();
   await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(project.id);
-  await page.getByLabel("Agent model", { exact: true }).selectOption("gpt-4o-mini");
+  await page.getByLabel("Agent model", { exact: true }).selectOption("gpt-6-luna");
   await expect(page.getByLabel("Execution mode", { exact: true })).toHaveValue("controlled");
   await page
     .getByLabel("Agent task prompt", { exact: true })
@@ -418,7 +418,7 @@ console.log('PACKAGED_REAL_BUILD_OK');
         window.epocanvas.work.startRun({
           projectId,
           providerId: "openai",
-          modelId: "gpt-4o-mini",
+          modelId: "gpt-6-luna",
           prompt: "Reject locally without a provider key",
           executionMode: "controlled",
           requireApprovalForWrites: true,
@@ -638,35 +638,41 @@ setInterval(() => {}, 1000);
     throw new AggregateError(cleanupErrors, "Exact-identity fixture cleanup failed");
 });
 
-for (const scenario of [
-  {
-    gate: "G3",
-    name: "packaged Chat native provider protocol",
-    required:
-      "Explicit authorization and a real provider key for streaming, native protocol, stop/edit/regenerate and usage acceptance",
-  },
-  {
-    gate: "G5/G6/G7/G13",
-    name: "complete packaged Work approvals and result handoff",
-    required:
-      "Explicit authorization and a real provider key for tool requests, approve/reject/cancel, file edits, build and result handoff",
-  },
-]) {
-  // eslint-disable-next-line no-empty-pattern
-  test(`CLOSE-R2-D/${scenario.gate} BLOCKED: ${scenario.name}`, async ({}, info) => {
-    const reason = `${scenario.required}. Real model calls are not authorized for this task.`;
-    info.annotations.push({ type: "BLOCKED", description: reason });
-    await attachJson(info, "BLOCKED-provider-acceptance", {
-      status: "BLOCKED",
-      scenario: scenario.name,
-      gate: scenario.gate,
-      reason,
-      realProviderRequests: 0,
-      injectedProvider: false,
-      productionLoopbackEnabled: false,
-      localCoverage:
-        "Separate tests cover local IPC, GUI project selection and missing-key rejection only",
+for (const providerId of ["openai", "anthropic", "google"] as const) {
+  for (const stage of ["NATIVE", "CHAT", "WORK"] as const) {
+    // Existing evidence only: no DesktopSession fixture, product launch or request.
+    // eslint-disable-next-line no-empty-pattern
+    test(`CLOSE-R3B/${providerId}/${stage}: manual evidence consistency`, async ({}, info) => {
+      const verifierUrl = new URL("../../../scripts/desktop-live-evidence.mjs", import.meta.url);
+      const { evidencePathFor, verifyLiveEvidence, selectedEvidenceStatus } = await import(
+        verifierUrl.href
+      );
+      const evidencePath = evidencePathFor(process.env, providerId, stage);
+      const result = verifyLiveEvidence({
+        evidencePath,
+        providerId,
+        stage,
+        expectSourceSha: process.env.EPOCANVAS_LIVE_EXPECT_SOURCE_SHA,
+        expectManifestSha256: process.env.EPOCANVAS_LIVE_EXPECT_MANIFEST_SHA256,
+        expectedExecutable: process.env.EPOCANVAS_ACCEPTANCE_EXE,
+      });
+      await attachJson(info, "provider-stage-manual-evidence-matrix", result);
+      expect(result.automaticLiveExecution).toBe("NOT_RUN");
+      if (evidencePath === undefined) {
+        const reason = `BLOCKED ${providerId}/${stage}: no stage, provider or global evidence path supplied. Follow docs/desktop-product-acceptance.md R3B Live; no paid execution is authorized by this test.`;
+        info.annotations.push({ type: "BLOCKED", description: reason });
+        test.skip(true, reason);
+        return;
+      }
+      expect(
+        selectedEvidenceStatus(result, providerId, stage),
+        result.matrix[providerId][stage].missing.join("; "),
+      ).toBe("MANUAL_EVIDENCE_VERIFIED");
+      info.annotations.push({
+        type: "MANUAL_EVIDENCE_VERIFIED",
+        description:
+          "Read-only consistency of supplied manual records; automaticLiveExecution NOT_RUN. Operator/export provenance requires independent human review.",
+      });
     });
-    test.skip(true, reason);
-  });
+  }
 }

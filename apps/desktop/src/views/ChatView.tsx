@@ -35,19 +35,21 @@ export function ChatView({
   onOpenWork,
   active,
   refreshTick,
-  initialConversationId,
+  initialConversation,
 }: {
   onOpenSettings: () => void;
   onOpenWork: (conversationId: string) => void;
   active: boolean;
   refreshTick: number;
-  initialConversationId: string | null;
+  initialConversation: { id: string } | null;
 }) {
   const [models, setModels] = useState<DesktopModel[]>([]);
   const [modelId, setModelId] = useState("");
+  const [modelChange, setModelChange] = useState<string | null>(null);
+  const [modelNotice, setModelNotice] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(initialConversationId);
-  const [previousInitialId, setPreviousInitialId] = useState(initialConversationId);
+  const [activeId, setActiveId] = useState<string | null>(initialConversation?.id ?? null);
+  const [previousInitial, setPreviousInitial] = useState(initialConversation);
   const activeRef = useRef(activeId);
   useEffect(() => {
     activeRef.current = activeId;
@@ -115,9 +117,9 @@ export function ChatView({
   useEffect(() => {
     void initialize();
   }, [initialize, refreshTick]);
-  if (initialConversationId !== previousInitialId) {
-    setPreviousInitialId(initialConversationId);
-    if (initialConversationId) setActiveId(initialConversationId);
+  if (initialConversation !== previousInitial) {
+    setPreviousInitial(initialConversation);
+    if (initialConversation) setActiveId(initialConversation.id);
     setMessages([]);
     setError(null);
     setLoading(true);
@@ -142,7 +144,7 @@ export function ChatView({
     return () => {
       cancelled = true;
     };
-  }, [activeId]);
+  }, [activeId, initialConversation]);
   useEffect(() => {
     if (active) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [active, messages.length, stream?.text]);
@@ -171,7 +173,7 @@ export function ChatView({
           next.tools = [...next.tools, event];
           next.phase = "Tool activity";
         }
-        if (event.usage) {
+        if (event.usage && event.usageKnown !== false) {
           next.usage = event.usage;
           setLastUsage(event.usage);
         }
@@ -190,6 +192,10 @@ export function ChatView({
               setStream({ ...next, phase: "History reload needed" });
             });
           void refreshList().catch((reason: unknown) => setError(errorText(reason)));
+          void window.epocanvas.chat
+            .models()
+            .then((result) => setModels(result.models))
+            .catch((reason: unknown) => setError(errorText(reason)));
           return;
         }
         streamRef.current = next;
@@ -389,7 +395,14 @@ export function ChatView({
             aria-label="Select model"
             value={modelId}
             disabled={locked}
-            onChange={(event) => setModelId(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (messages.length && next !== modelId) setModelChange(next);
+              else {
+                setModelId(next);
+                setModelNotice("");
+              }
+            }}
           >
             <option value="" disabled>
               Select model
@@ -401,8 +414,8 @@ export function ChatView({
             ))}
           </select>
           {selectedModel && (
-            <Badge tone={selectedModel.configured ? "success" : "warning"}>
-              {selectedModel.configured ? "Key ready" : "Configure API Key"}
+            <Badge tone={selectedModel.connectionState === "CONNECTION_OK" ? "success" : "warning"}>
+              {selectedModel.configured ? selectedModel.connectionState : "Configure API Key"}
             </Badge>
           )}
           {!selectedModel?.configured && (
@@ -435,8 +448,9 @@ export function ChatView({
           </Button>
         </header>
         <div className="border-b border-[var(--border)] px-4 py-2 text-[11px] text-[var(--fg-muted)]">
-          Text chat · {selectedModel?.capabilities.contextWindow.toLocaleString() ?? "Unknown"}{" "}
-          token model context · Attachments and web search unavailable in Desktop.
+          Text chat · Latest 100 saved messages displayed; requests use a bounded recent history
+          window. · {selectedModel?.capabilities.contextWindow.toLocaleString() ?? "Unknown"} token
+          model context · Attachments and web search unavailable in Desktop.
           {selectedModel && (
             <span>
               {" "}
@@ -452,6 +466,11 @@ export function ChatView({
         <div className="min-h-0 flex-1 overflow-y-auto p-4" aria-busy={loading}>
           <div className="mx-auto max-w-3xl space-y-3">
             <ErrorNotice message={error} />
+            {modelNotice && (
+              <p role="status" className="text-xs text-[var(--fg-muted)]">
+                {modelNotice}
+              </p>
+            )}
             {loading && (
               <p className="empty-note" role="status">
                 Loading saved conversation…
@@ -508,11 +527,17 @@ export function ChatView({
                   </div>
                 </div>
                 <MarkdownView content={message.content.text} />
+                {message.content.error && <ErrorNotice message={message.content.error} />}
                 {message.content.reasoning && (
                   <details className="mt-2 text-xs">
                     <summary>Reasoning</summary>
                     <MarkdownView content={message.content.reasoning} />
                   </details>
+                )}
+                {message.usageKnown === false && (
+                  <p className="mt-2 text-xs text-[var(--fg-muted)]">
+                    Usage UNKNOWN — this response does not establish zero cost.
+                  </p>
                 )}
                 {message.usage && (
                   <p className="mt-2 text-[11px] text-[var(--fg-subtle)]">
@@ -612,6 +637,31 @@ export function ChatView({
           </div>
         </form>
       </section>
+      <Modal
+        open={modelChange !== null}
+        title="Switch conversation model?"
+        description={`The next request will send recent saved conversation text to ${models.find((model) => model.id === modelChange)?.providerId ?? "the selected provider"} using ${modelChange ?? ""}. Review private content before continuing. Existing responses keep their recorded model. Changing this selection sends no request.`}
+        onClose={() => setModelChange(null)}
+      >
+        <div className="dialog-actions">
+          <Button variant="ghost" onClick={() => setModelChange(null)}>
+            Keep current model
+          </Button>
+          <Button
+            onClick={() => {
+              if (modelChange) {
+                setModelId(modelChange);
+                setModelNotice(
+                  `Next request uses ${modelChange}; recent saved context will be sent to its provider.`,
+                );
+              }
+              setModelChange(null);
+            }}
+          >
+            Use selected model
+          </Button>
+        </div>
+      </Modal>
       <Modal
         open={!!rename}
         title="Rename conversation"

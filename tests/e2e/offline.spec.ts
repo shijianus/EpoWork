@@ -10,6 +10,190 @@ test.skip(
   "Unpackaged-only loopback fixture: installed builds must ignore model injection. This is not live-provider coverage.",
 );
 
+test("R3B offline: exact acceptance approval, one request budget and restart enforcement", async ({
+  desktop,
+}) => {
+  const provider = new OfflineProvider();
+  try {
+    await provider.start();
+    await desktop.start(provider.url);
+    await desktop.configureKey();
+    const scope = await desktop.page.evaluate(async (rootPath) => {
+      const { project } = await window.epocanvas.projects.create({
+        rootPath,
+        name: "Live acceptance offline scope",
+        template: "node-ts",
+      });
+      const { conversation } = await window.epocanvas.chat.createConversation({
+        title: "Live acceptance offline scope",
+        providerId: "openai",
+        modelId: "gpt-4o-mini",
+      });
+      return { projectId: project.id, conversationId: conversation.id };
+    }, desktop.projectDir);
+    const page = desktop.page;
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Reload acceptance scopes", exact: true }).click();
+    await page.getByLabel("Acceptance model", { exact: true }).selectOption("gpt-4o-mini");
+    await page.getByLabel("Acceptance project", { exact: true }).selectOption(scope.projectId);
+    await page
+      .getByLabel("Acceptance conversation", { exact: true })
+      .selectOption(scope.conversationId);
+    await page.getByLabel("Maximum model request attempts", { exact: true }).fill("1");
+    await page.getByLabel("Approved USD budget", { exact: true }).fill("0.01");
+    await page
+      .getByLabel("Approval reference", { exact: true })
+      .fill("offline fixture only — no live authority");
+    await page.getByLabel("Desktop Chat requests", { exact: true }).check();
+    await page.getByLabel("Acknowledge provider billing limits", { exact: true }).check();
+    await desktop.setNativeBuildDecision(1);
+    await page
+      .getByRole("button", { name: "Review billable acceptance limits", exact: true })
+      .click();
+    await expect(
+      page.getByText("Billable acceptance was not authorized.", { exact: false }),
+    ).toBeVisible();
+    expect((await page.evaluate(() => window.epocanvas.settings.get())).acceptance).toEqual([]);
+    expect(provider.requests).toHaveLength(0);
+    const unapproved = await page.evaluate(async (conversationId) => {
+      try {
+        await window.epocanvas.chat.sendMessage({
+          conversationId,
+          prompt: "Must be refused before authorization",
+        });
+        return "unexpected success";
+      } catch (reason) {
+        return String(reason);
+      }
+    }, scope.conversationId);
+    expect(unapproved).toContain("explicit authorization");
+    expect(
+      (await page.evaluate((id) => window.epocanvas.chat.getConversation(id), scope.conversationId))
+        .messages,
+    ).toEqual([]);
+    expect(provider.requests).toHaveLength(0);
+    await desktop.setNativeBuildDecision(0);
+    await page
+      .getByRole("button", { name: "Review billable acceptance limits", exact: true })
+      .click();
+    await expect(page.getByTestId("acceptance-ledger")).toContainText("AUTHORIZED");
+    const marker = provider.plan([{ text: "Bounded offline acceptance reply" }]);
+    await page.evaluate(
+      ({ conversationId, prompt }) => window.epocanvas.chat.sendMessage({ conversationId, prompt }),
+      { conversationId: scope.conversationId, prompt: `${marker} one bounded request` },
+    );
+    await expect
+      .poll(
+        async () =>
+          (
+            await page.evaluate(
+              (id) => window.epocanvas.chat.getConversation(id),
+              scope.conversationId,
+            )
+          ).messages.at(-1)?.status,
+      )
+      .toBe("completed");
+    expect(provider.requests).toHaveLength(1);
+    expect(provider.requests[0]?.body.max_output_tokens).toBe(1024);
+    const withoutBuildScope = await page.evaluate(async (projectId) => {
+      try {
+        await window.epocanvas.projects.startBuild(projectId, "node --test src/index.test.mjs");
+        return "unexpected success";
+      } catch (reason) {
+        return String(reason);
+      }
+    }, scope.projectId);
+    expect(withoutBuildScope).toContain("PROJECTS_BUILD");
+    const before = await page.evaluate(
+      (id) => window.epocanvas.chat.getConversation(id),
+      scope.conversationId,
+    );
+    const error = await page.evaluate(async (id) => {
+      try {
+        await window.epocanvas.chat.regenerate({ conversationId: id });
+        return "unexpected success";
+      } catch (reason) {
+        return String(reason);
+      }
+    }, scope.conversationId);
+    expect(error).toContain("BUDGET_EXHAUSTED");
+    expect(
+      (await page.evaluate((id) => window.epocanvas.chat.getConversation(id), scope.conversationId))
+        .messages,
+    ).toEqual(before.messages);
+    await desktop.restart(provider.url);
+    const saved = await desktop.page.evaluate(() => window.epocanvas.settings.get());
+    expect(saved.acceptance[0]).toMatchObject({ requests: 1, usageKnown: true, blocked: true });
+    expect(provider.requests).toHaveLength(1);
+    expect(saved.connections.every((connection) => connection.state !== "CONNECTION_OK")).toBe(
+      true,
+    );
+  } finally {
+    await provider.close();
+  }
+});
+
+test("R3B offline: incomplete Chat output remains failed with known usage after restart", async ({
+  desktop,
+}) => {
+  const provider = new OfflineProvider();
+  try {
+    await initialize(desktop, provider);
+    const marker = provider.plan([
+      { text: "Partial answer from an exhausted output allowance", outputLimit: true },
+    ]);
+    const { conversation } = await desktop.page.evaluate(() =>
+      window.epocanvas.chat.createConversation({ providerId: "openai", modelId: "gpt-4o-mini" }),
+    );
+    await desktop.page.evaluate(
+      ({ conversationId, prompt }) => window.epocanvas.chat.sendMessage({ conversationId, prompt }),
+      { conversationId: conversation.id, prompt: `${marker} bounded incomplete answer` },
+    );
+    await expect
+      .poll(
+        async () =>
+          (
+            await desktop.page.evaluate(
+              (id) => window.epocanvas.chat.getConversation(id),
+              conversation.id,
+            )
+          ).messages.at(-1)?.status,
+      )
+      .toBe("failed");
+    const saved = await desktop.page.evaluate(
+      (id) => window.epocanvas.chat.getConversation(id),
+      conversation.id,
+    );
+    expect(saved.messages.at(-1)).toMatchObject({
+      status: "failed",
+      usageKnown: true,
+      usage: { inputTokens: 12, outputTokens: 8 },
+      content: {
+        text: "Partial answer from an exhausted output allowance",
+        error: "The model reached its output limit; the response is incomplete.",
+      },
+    });
+    await desktop.restart(provider.url);
+    expect(
+      (
+        await desktop.page.evaluate(
+          (id) => window.epocanvas.chat.getConversation(id),
+          conversation.id,
+        )
+      ).messages,
+    ).toEqual(saved.messages);
+    await expect(
+      desktop.page.getByText("The model reached its output limit; the response is incomplete.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    expect(provider.requests).toHaveLength(1);
+    expect(provider.errors).toEqual([]);
+  } finally {
+    await provider.close();
+  }
+});
+
 type RunDetail = Awaited<ReturnType<Window["epocanvas"]["work"]["getRun"]>>;
 async function runDetail(desktop: DesktopSession, runId: string): Promise<RunDetail> {
   return desktop.page.evaluate((id) => window.epocanvas.work.getRun(id), runId);
@@ -262,7 +446,44 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
         commandApproval,
       ),
     ).rejects.toThrow();
-    await desktop.page.getByRole("button", { name: "Send results to Chat", exact: true }).click();
+    const { page } = desktop;
+    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await page.getByRole("button", { name: "New Project", exact: true }).click();
+    await page.getByLabel("Project name", { exact: true }).fill("Other project");
+    await page
+      .getByLabel("Local directory path")
+      .fill(path.join(path.dirname(desktop.projectDir), "other-project"));
+    await page.getByRole("button", { name: "Create Project", exact: true }).click();
+    await page.getByRole("button", { name: "src/index.mjs", exact: true }).click();
+    const editor = page.getByRole("textbox", { name: "Edit src/index.mjs", exact: true });
+    await editor.fill("Unsaved in the other project");
+    const work = page.getByRole("button", { name: "Work", exact: true });
+    const openResult = page.getByRole("button", { name: "Open project in Projects", exact: true });
+    await work.click();
+    await openResult.click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(editor).toHaveValue("Unsaved in the other project");
+    await work.click();
+    await openResult.click();
+    await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Offline real tool project", exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "src/index.mjs", exact: true }).click();
+    await expect(editor).toHaveValue(expected);
+    await page.getByRole("button", { name: "package.json", exact: true }).click();
+    const manifestEditor = page.getByRole("textbox", { name: "Edit package.json", exact: true });
+    const beforeRefresh = await manifestEditor.inputValue();
+    await work.click();
+    fs.appendFileSync(path.join(desktop.projectDir, "package.json"), "\n");
+    await openResult.click();
+    await expect(manifestEditor).toHaveValue(`${beforeRefresh}\n`);
+    await work.click();
+    await page.getByRole("button", { name: "Send results to Chat", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Chat", exact: true })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     const { conversations } = await desktop.page.evaluate(() =>
       window.epocanvas.chat.listConversations(),
     );
@@ -272,6 +493,11 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
     );
     expect(JSON.stringify(result)).toContain("Offline fixture completed");
     await desktop.restart(provider.url);
+    const restored = await desktop.page.evaluate(
+      (id) => window.epocanvas.chat.getConversation(id),
+      conversations[0]!.id,
+    );
+    expect(restored.messages).toEqual(result.messages);
     expect((await runDetail(desktop, runId)).events).toEqual(detail.events);
     expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"), "utf8")).toBe(expected);
     expect(provider.requests).toHaveLength(4);
@@ -294,7 +520,8 @@ test("G6: rejecting a real tool approval leaves disk untouched and cannot replay
     const runId = await startUiRun(desktop, `${marker} request one file write`);
     const id = await approval(desktop, runId, "write_file");
     await desktop.page.getByRole("button", { name: "Reject", exact: true }).click();
-    await expect.poll(async () => (await runDetail(desktop, runId)).run.status).toBe("completed");
+    await expect.poll(async () => (await runDetail(desktop, runId)).run.status).toBe("failed");
+    expect(provider.requests).toHaveLength(1);
     expect(fs.existsSync(path.join(desktop.projectDir, "rejected.txt"))).toBe(false);
     const detail = await runDetail(desktop, runId);
     expect(detail.events).toEqual(

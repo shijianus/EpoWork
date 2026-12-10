@@ -2,9 +2,9 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-08 (Asia/Taipei)
+最后更新时间: 2026-12-09 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R3B 原生Provider/桌面Chat/Work受控验收：补完整授权、持久预算与证据核验；三家真实调用均未获指定模型/费用授权，LIVE_PROVIDER=BLOCKED
+当前进行中的任务: CLOSE-R3B-RESUME P0修复；先保存ef4d47f继承的R3B/R3C WIP为UNVERIFIED恢复提交，再统一usage/预算及Agent异常结算。R3C停止扩展，LIVE_PROVIDER/INSTALLED_PRODUCT/REMOTE_CI外部门槛及STAGE1_RC保持BLOCKED。独立恢复快照D:/_work/EpoWork-R3B-recovery-20261211-v2，65源码文件、75哈希核验通过。
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
@@ -468,7 +468,7 @@
 依赖：P2-01
 验收标准：代码与单测通过；真实调用需有效 OPENAI_API_KEY
 测试方式：`packages/providers/src/providers.test.ts` (已通过)；`tests/integration/providers-live.test.ts` (未执行/跳过)
-测试结果：CLOSE-R3B官方模型/协议文档核验与离线修复已有证据（见TEST_REPORT.md及docs/provider-compatibility.md）；真实请求0，完整独立模型/费用/Token/时间授权未满足，Live保持BLOCKED。
+测试结果：CLOSE-R3B在2026-12-09继续核验官方模型/原生协议及预算/产品驱动（精确命令与结果见TEST_REPORT.md、docs/provider-compatibility.md）；真实请求0，完整独立Provider/model/费用/Token/工具回合/时间授权未满足，Live保持BLOCKED。
 备注：代码已完成并通过结构单测；缺少 OPENAI_API_KEY，真实外部 API 验收严格保持 BLOCKED
 
 [ ] P2-03 — 接入 Anthropic 原生 API
@@ -480,7 +480,7 @@
 依赖：P2-01
 验收标准：代码与单测通过；真实调用需有效 ANTHROPIC_API_KEY
 测试方式：`packages/providers/src/providers.test.ts` (已通过)；`tests/integration/providers-live.test.ts` (未执行/跳过)
-测试结果：CLOSE-R3B官方模型/协议文档核验与离线修复已有证据（见TEST_REPORT.md及docs/provider-compatibility.md）；真实请求0，完整独立模型/费用/Token/时间授权未满足，Live保持BLOCKED。
+测试结果：CLOSE-R3B在2026-12-09继续核验官方模型/原生协议及预算/产品驱动（精确命令与结果见TEST_REPORT.md、docs/provider-compatibility.md）；真实请求0，完整独立Provider/model/费用/Token/工具回合/时间授权未满足，Live保持BLOCKED。
 备注：代码已完成并通过结构单测；缺少 ANTHROPIC_API_KEY，真实外部 API 验收严格保持 BLOCKED
 
 [ ] P2-04 — 接入 Google Gemini 原生 API
@@ -492,7 +492,7 @@
 依赖：P2-01
 验收标准：代码与单测通过；真实调用需有效 GEMINI_API_KEY
 测试方式：`packages/providers/src/providers.test.ts` (已通过)；`tests/integration/providers-live.test.ts` (未执行/跳过)
-测试结果：CLOSE-R3B官方模型/协议文档核验与离线修复已有证据（见TEST_REPORT.md及docs/provider-compatibility.md）；真实请求0，完整独立模型/费用/Token/时间授权未满足，Live保持BLOCKED。
+测试结果：CLOSE-R3B在2026-12-09继续核验官方模型/原生协议及预算/产品驱动（精确命令与结果见TEST_REPORT.md、docs/provider-compatibility.md）；真实请求0，完整独立Provider/model/费用/Token/工具回合/时间授权未满足，Live保持BLOCKED。
 备注：代码已完成并通过结构单测；缺少 GEMINI_API_KEY，真实外部 API 验收严格保持 BLOCKED
 
 [x] P2-05 — 实现模型选择与模型参数设置
@@ -673,7 +673,7 @@
 验收标准：本地 Mock-free 路由与 DB 测试全部通过；真实 API 测试在具备 Key 时实测通过
 测试方式：`pnpm test` (本地全部通过；`providers-live.test.ts` 3 tests gated skipped)
 测试结果：部分通过 (本地测试通过，真实外部 API 缺密钥 BLOCKED)
-备注：CLOSE-R3B保留BLOCKED；除独立开关、受控凭证与三项原预算，还必须指定完整Provider/model/独立scope/输入/时间/费用授权。原生单请求与实际桌面Chat/Work分别留证，当前零真实请求。
+备注：CLOSE-R3B保留BLOCKED；单原生请求须完整独立Provider/model/输入输出总Token/时间/费用授权；桌面Chat、Work、Projects构建和Agent命令使用明确scope及真实原生确认。人工证据逐项绑定产品账本、native IDs、usage、SQLite、revision/diff、构建和交接；无证据exit2/BLOCKED，显式坏证据失败，当前零真实请求。
 
 ---
 
@@ -819,7 +819,7 @@
 依赖：DESK-11, P2-02
 验收标准：真实外部模型流式响应正常、Agent 自动修改文件并触发审批通过构建
 测试方式：配置真实密钥后在 Desktop 应用与 `RUN_LIVE_PROVIDER_TESTS=1` 下实测
-测试结果：真实模型闭环未执行；CLOSE-R3B新增授权/预算/状态与条件证据驱动，离线验证结果见本轮TEST_REPORT.md。
+测试结果：真实模型闭环未执行；CLOSE-R3B新增授权/预算/状态与条件证据驱动，补齐scope校验、Chat预检不破坏历史、受控拒绝/取消及Work交接；当前源码/候选包的实际回归结果独立记录于TEST_REPORT.md，真实模型各0请求，保持BLOCKED。
 备注：本机Windows11仅用于源码/打包离线窗口验证；三家指定模型、费用及独立scope授权未齐，真实Chat/Work保持BLOCKED，安装版门槛也不由源码窗口推定。
 
 ---
@@ -2249,7 +2249,7 @@
 优先级：P0
 状态：IN_PROGRESS
 关联：P2-02, P2-03, P2-04, P2-19, DESK-12
-测试结果：三家原生loopback协议/授权预算101项通过；三家live分别BLOCKED（未获付费授权，零真实请求），不能将本项或原P2/DESK-12改为VERIFIED。
+测试结果：CLOSE-R3B三家官方文档及原生loopback回归独立记录；本轮补齐授权scope/持久usage与tool回合/累计时长、逐次审批和结果交接接线，并严格核对人工证据。最终源码对应测试数、来源manifest和包结果见TEST_REPORT.md；三家live分别BLOCKED（未经指定模型/费用授权，零真实请求），不能标VERIFIED。
 验收：三家官方模型能力核对、受控HTTP协议/错误/abort/tool/usage测试；live分别独立授权、预算和结果。未授权live不执行、不以离线测试替代。
 
 [ ] DPR-07 — 扩展 Electron / Windows 安装候选验收

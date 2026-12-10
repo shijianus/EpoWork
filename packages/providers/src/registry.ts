@@ -19,6 +19,32 @@ function integerInRange(value: number, min: number, max: number, label: string):
   return value;
 }
 
+function hasTokenCounts(usage: {
+  inputTokens?: unknown;
+  outputTokens?: unknown;
+}): usage is { inputTokens: number; outputTokens: number } {
+  return (
+    typeof usage.inputTokens === "number" &&
+    typeof usage.outputTokens === "number" &&
+    Number.isSafeInteger(usage.inputTokens) &&
+    Number.isSafeInteger(usage.outputTokens) &&
+    usage.inputTokens >= 0 &&
+    usage.outputTokens >= 0
+  );
+}
+
+function incompleteStream(): Error {
+  return Object.assign(new Error("Provider stream ended without a valid completion"), {
+    code: "PROVIDER_STREAM_INCOMPLETE",
+  });
+}
+
+function usageUnavailable(): Error {
+  return Object.assign(new Error("Provider usage unavailable"), {
+    code: "PROVIDER_USAGE_UNAVAILABLE",
+  });
+}
+
 export class ProviderRegistry {
   private readonly adapters = new Map<ProviderId, NativeProviderAdapter>();
 
@@ -107,7 +133,7 @@ export class ProviderRegistry {
     };
 
     try {
-      const model = adapter.createLanguageModel(req.modelId, req.apiKey);
+      const model = adapter.createLanguageModel(req.modelId, req.apiKey, req.onResponseId);
       // streamText is lazy: retry the first actual stream read, not its synchronous factory.
       // SDK retries are disabled so there is exactly one retry owner. Once any provider
       // output arrives, never replay the stream (especially after a tool side effect).
@@ -135,7 +161,7 @@ export class ProviderRegistry {
             while (true) {
               const first = await iterator.next();
               signal.throwIfAborted();
-              if (first.done) throw new Error("Provider stream ended without a finish event");
+              if (first.done) throw incompleteStream();
               if (first.value.type === "error") throw first.value.error;
               if (first.value.type === "start" || first.value.type === "start-step") continue;
               return { iterator, first };
@@ -175,15 +201,38 @@ export class ProviderRegistry {
             throw part.error;
           } else if (part.type === "abort") {
             throw new DOMException("Aborted", "AbortError");
+          } else if (part.type === "finish-step") {
+            if (["error", "interrupted", "unknown", "other"].includes(part.finishReason)) {
+              throw incompleteStream();
+            }
+            if (!hasTokenCounts(part.usage)) throw usageUnavailable();
+            // The Google SDK fills omitted native counters with zero. Validate the raw
+            // per-request metadata so an absent counter never becomes known zero usage.
+            if (providerId === "google") {
+              const raw = part.providerMetadata?.google?.usageMetadata as
+                { promptTokenCount?: unknown; candidatesTokenCount?: unknown } | undefined;
+              if (
+                !raw ||
+                !hasTokenCounts({
+                  inputTokens: raw.promptTokenCount,
+                  outputTokens: raw.candidatesTokenCount,
+                })
+              ) {
+                throw usageUnavailable();
+              }
+            }
           } else if (part.type === "finish") {
-            if (part.finishReason === "error") throw new Error("Provider stream failed");
+            if (["error", "interrupted", "unknown", "other"].includes(part.finishReason)) {
+              throw incompleteStream();
+            }
+            if (!hasTokenCounts(part.totalUsage)) throw usageUnavailable();
             finished = true;
             yield {
               type: "finish",
               finishReason: part.finishReason,
               usage: {
-                inputTokens: part.totalUsage.inputTokens ?? 0,
-                outputTokens: part.totalUsage.outputTokens ?? 0,
+                inputTokens: part.totalUsage.inputTokens,
+                outputTokens: part.totalUsage.outputTokens,
                 reasoningTokens: part.totalUsage.outputTokenDetails?.reasoningTokens ?? 0,
               },
             };
@@ -191,7 +240,7 @@ export class ProviderRegistry {
           next = await iterator.next();
         }
         signal.throwIfAborted();
-        if (!finished) throw new Error("Provider stream ended without a finish event");
+        if (!finished) throw incompleteStream();
       } finally {
         controller.abort();
         await iterator.return?.();

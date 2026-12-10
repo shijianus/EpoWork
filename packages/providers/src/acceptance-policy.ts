@@ -91,9 +91,9 @@ export interface AcceptanceUsage {
 }
 const snapshotSchema = z
   .object({
-    requests: z.number().int().nonnegative(),
-    inputTokens: z.number().int().nonnegative(),
-    outputTokens: z.number().int().nonnegative(),
+    requests: z.number().int().nonnegative().safe(),
+    inputTokens: z.number().int().nonnegative().safe(),
+    outputTokens: z.number().int().nonnegative().safe(),
     usageKnown: z.boolean(),
     blocked: z.boolean(),
     toolRounds: z.number().int().nonnegative(),
@@ -117,6 +117,7 @@ export class AcceptanceBudget {
   private usageKnown = true;
   private blocked = false;
   private pending?: { inputUpperBound: number; maxOutputTokens: number };
+  private toolRoundAvailable = false;
 
   constructor(
     authorization: AcceptanceAuthorization | AcceptanceLimits,
@@ -181,8 +182,8 @@ export class AcceptanceBudget {
     this.assertActive({ allowPendingUsage: true });
     if (this.toolRounds >= this.limits.maxAgentToolRounds)
       this.fail("Acceptance agent tool-round limit exceeded");
-    if (this.toolRounds >= this.requests)
-      this.fail("Acceptance tool round has no new provider request");
+    if (!this.toolRoundAvailable) this.fail("Acceptance tool round has no new provider request");
+    this.toolRoundAvailable = false;
     this.toolRounds += 1;
   }
   reserve(
@@ -209,6 +210,7 @@ export class AcceptanceBudget {
     this.requests += 1;
     this.usageKnown = false;
     this.pending = { inputUpperBound, maxOutputTokens };
+    this.toolRoundAvailable = true;
     return { maxOutputTokens };
   }
   recordUsage(usage: AcceptanceUsage): void {
@@ -236,6 +238,36 @@ export class AcceptanceBudget {
     )
       this.fail("Acceptance provider usage exceeded the reserved token budget");
     this.assertActive();
+  }
+  /** Preserve individually verified usage from an incomplete provider response, then fail closed. */
+  recordIncompleteUsage(usage: AcceptanceUsage): void {
+    const pending = this.pending;
+    if (!pending) this.fail("Acceptance usage has no pending provider request");
+    this.pending = undefined;
+    const inputTokens = usage.inputTokens;
+    const outputTokens = usage.outputTokens;
+    const inputValid = tokenCount(inputTokens);
+    const outputValid = tokenCount(outputTokens);
+    if (inputValid) this.inputTokens += inputTokens;
+    if (outputValid) this.outputTokens += outputTokens;
+    this.usageKnown = false;
+    this.blocked = true;
+    if (
+      (usage.inputTokens !== undefined && !inputValid) ||
+      (usage.outputTokens !== undefined && !outputValid) ||
+      (usage.reasoningTokens !== undefined &&
+        (!tokenCount(usage.reasoningTokens) ||
+          !outputValid ||
+          usage.reasoningTokens > usage.outputTokens!))
+    )
+      this.fail("Acceptance provider partial usage is invalid");
+    if (
+      (inputValid && usage.inputTokens! > pending.inputUpperBound) ||
+      (outputValid && usage.outputTokens! > pending.maxOutputTokens) ||
+      this.inputTokens > this.limits.maxInputTokens ||
+      this.inputTokens + this.outputTokens > this.limits.maxTotalTokens
+    )
+      this.fail("Acceptance provider partial usage exceeded the reserved token budget");
   }
   snapshot(): AcceptanceBudgetSnapshot {
     const now = this.now();

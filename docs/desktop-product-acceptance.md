@@ -36,6 +36,138 @@ CLOSE-R3B入口：用户批准后推送本轮本地准确提交，核对新run�
 
 完整下载的CI验收ZIP（189条目）SHA256为`be3d5b6564400e522ad7d2bd18734df6eba794c820c376713022b990f765daab`，其中原manifest证实source before/after均2b22a9a，三安装文件hash/size与包记录一致。大安装包ZIP只下载78168064/124773347 bytes后按预算停止，不宣称本地完整下载核验。当前旧上传缺主EXE、ASAR、helper，因此不能用于完整独立verify；新CI上传清单已补足四类字节。CI签名探测出现Microsoft.PowerShell.Security模块加载失败，签名状态NOT_VERIFIED，不以shell退出0当作签名检查通过。
 
+## CLOSE-R3B Live：逐 Provider 人工操作与只读证据核验
+
+当前三家均 **BLOCKED：没有真实付费调用授权**。本节是后续获得授权后的操作规程，本次没有执行其中的真实请求、读取真实 key、启动生产 testProvider 或注入调试能力。上面的 R3A FAIL、九项安装门槛及原始 source/artifact manifests 保留，新增 Live 证据不得重绑旧二进制的源码。
+
+`tests/e2e/packaged.spec.ts` 末尾按 Provider × NATIVE/CHAT/WORK 展开为九个独立入口，只消费既有人工证据。路径优先级为 `EPOCANVAS_LIVE_<OPENAI|ANTHROPIC|GEMINI>_<NATIVE|CHAT|WORK>_EVIDENCE`、该家 `EPOCANVAS_LIVE_<OPENAI|ANTHROPIC|GEMINI>_EVIDENCE`、`EPOCANVAS_LIVE_EVIDENCE`。某单元没有路径时，附 BLOCKED 缺项后 skip；显式空路径、文件缺失、损坏、缺目标阶段或与当前 EXE 不一致时失败。仅核验被选 Provider/阶段，其他单元保持 BLOCKED。三个原有打包核心场景不提供 Live 证明。
+
+`scripts/desktop-live-evidence.mjs` 只读取已有材料，重新计算哈希、只读查询 SQLite，并执行固定的只读 Git 查询。它不启动产品、不调用 Provider、不读取 vault/key、不执行项目脚本、不改任何证据文件。结果 `MANUAL_EVIDENCE_VERIFIED` 的含义是人工观察与所提供字节一致；输出始终包含 `automaticLiveExecution: NOT_RUN`、`operatorAuthenticity: NOT_CRYPTOGRAPHICALLY_VERIFIED`、`sourceRebuild: NOT_RUN`。人工签名、JSON 中的 exitCode、保存的日志和服务商导出来源仍需独立审阅，不能宣称该工具自动运行或认证了 Live 流程。仅填写人工 usage 汇总无法通过：计数必须来自产品原始账本，并逐操作对应有原生 ID 和 usage 的 Provider 响应导出。
+
+| Provider                 | NATIVE：原生请求/usage    | CHAT：stream/stop/edit/regenerate/重启 | WORK：工具/审批/取消/构建/交接 |
+| ------------------------ | ------------------------- | -------------------------------------- | ------------------------------ |
+| OpenAI (`openai`)        | BLOCKED：待独立授权与证据 | BLOCKED                                | BLOCKED                        |
+| Anthropic (`anthropic`)  | BLOCKED：待独立授权与证据 | BLOCKED                                | BLOCKED                        |
+| Google Gemini (`google`) | BLOCKED：待独立授权与证据 | BLOCKED                                | BLOCKED                        |
+
+三阶段独立核验；某家某阶段完整时只改变该单元。G3 需要该家 NATIVE 与 CHAT 两个独立单元均通过，Work 门槛还需该家 WORK。每份 contribution 仅有一个阶段、一个完整 grant 和独立 project/conversation/authorization ID，不跨授权拼接 feature 来凑齐成功。CLI 选定一个单元通过时，其余矩阵仍为 BLOCKED；NATIVE 不要求桌面安装证明，CHAT/WORK 必须核对来源绑定实际产物。不以单家、单模型、离线 fixture 或历史记录推定其他单元通过。
+
+### 1. 授权、准确产物与隔离准备
+
+1. 由用户另行批准具体 Provider、准确模型 ID、操作人、有效期、请求/Token/工具回合/时长及费用范围。逐家创建独立 `Live acceptance <provider> <date>` 项目和同前缀 Chat 标题，记录真实 `projectId`、`conversationId`；项目模板选择 `node-ts`，不得复用日常项目或其他 Provider 的范围。用产品正式 UI 建立这些对象并记录 ID，不用 renderer evaluate、IPC 注入或修改数据库生成对象。
+2. 从独立可信渠道取得完整 source SHA、原始来源绑定 artifact manifest 的 SHA-256，保留其原件。提供 Setup、主 EXE、app.asar、生产 helper 四类实际字节，以及本次运行目录的 EXE/ASAR/helper。核验工具复用 `desktop-independent-verify.mjs` 的四产物及安装三文件核对；仅有下载清单或签字不够。准确新产物必须真实包含相应 Settings/账本功能；旧产物不能因填写新 SHA 而升级为本轮通过。完整构建机来源验证仍使用原 verify 流程。
+3. 在正式 Settings 手工保存真实 key，使用 persistent 系统存储；**输入、替换和保存 key 期间停止 trace、屏幕录制和截图**，不把 key 放入终端、环境变量、验收 JSON、Git 或聊天。仅在字段清空后记录不含秘密的保存结果和 `electron_safe_storage` 状态。本规程中的 key 阶段附件仅接收脱敏 txt/log/json，不接收截图。核验工具拒绝 vault、credentials、secrets、.env 等凭证文件作为输入。
+4. 在 Settings 的 Live acceptance 授权输入中填写以下完整契约，所有值均来自用户本次明确批准。`id/projectId/conversationId` 为真实标识，不复制示例占位文字；`maxInputTokens` 是**累计输入**，`maxOutputTokens` 是**每次请求输出**，`maxTotalTokens` 为累计输入加输出。Settings 保存须由实际原生 dialog 确认，记录授权 ID、目标 Provider/model/project/conversation 及观察者。不得替换 `dialog.showMessageBox`；fixture 的 `setNativeBuildDecision` 对 packaged 拒绝执行。
+
+```json
+{
+  "version": 1,
+  "id": "USER_APPROVED_AUTHORIZATION_ID",
+  "providerId": "openai",
+  "modelId": "EXACT_APPROVED_MODEL_ID",
+  "projectId": "ACTUAL_PROJECT_ID",
+  "conversationId": "ACTUAL_CONVERSATION_ID",
+  "approvedBy": "ACTUAL_OPERATOR",
+  "approvedAt": "ACTUAL_ISO_TIMESTAMP",
+  "expiresAt": "ACTUAL_ISO_TIMESTAMP",
+  "maxRequests": "USER_APPROVED_INTEGER_1_TO_100",
+  "maxInputTokens": "USER_APPROVED_INTEGER_1_TO_1000000",
+  "maxOutputTokens": "USER_APPROVED_INTEGER_1_TO_65536",
+  "maxTotalTokens": "USER_APPROVED_INTEGER_1_TO_1000000",
+  "maxAgentToolRounds": "USER_APPROVED_INTEGER_0_TO_25",
+  "maxDurationMs": "USER_APPROVED_INTEGER_1_TO_900000",
+  "cost": {
+    "currency": "USD",
+    "approvedAmount": "USER_APPROVED_POSITIVE_NUMBER",
+    "limitation": "USER_MANAGED_PROVIDER_BILLING_NOT_A_HARD_CAP",
+    "acknowledged": true
+  },
+  "retryPolicy": "NO_AUTOMATIC_RETRIES"
+}
+```
+
+以上是完整保存契约的字段说明，预算和金额须为 JSON number，时间须为真实 ISO 时间。桌面 Settings 表单接受 Provider/model/project/conversation、预算、费用和 scopes，实际产品生成 id/approvedAt/expiresAt；以原生确认后产品保存的契约为准，不能修改账本补出本来没有的授权。费用由用户在 Provider 账号侧管理，Token 限额不是美元硬上限。独立包装为 `{kind:"operator-live-approval",authorization:<产品或原生测试使用的完整契约>,scopes:[<单一阶段及另批本地权限>],operatorRecord:<引用>}`。NATIVE 仅 `["NATIVE"]`；CHAT 仅 `["CHAT"]`；WORK 为 `["WORK","PROJECTS_BUILD"]`，需要自主命令才另批 `WORK_RUN_COMMAND`。用户授权记录须已有明确模型、费用、有效期和范围，不能用验收人自行补签代替。
+
+### 2. NATIVE：先核验最小原生调用
+
+1. NATIVE 是独立原生测试，不是桌面 Chat。只有用户另行明确批准实际付费执行后，才可为一家设置 `RUN_LIVE_PROVIDER_TESTS=1`、该家 `RUN_LIVE_<OPENAI|ANTHROPIC|GEMINI>_TESTS=I_AUTHORIZE_BILLABLE_REQUESTS`、三个对应 `LIVE_*_MAX_REQUESTS/MAX_OUTPUT_TOKENS/MAX_TOTAL_TOKENS` 及完整 `LIVE_*_AUTHORIZATION_JSON`。凭据必须经另行批准的本地安全注入；本次不取 key、不设置授权开关、不执行请求。契约限单次请求、0工具回合、输入≤256、输出16～128、总量256+输出～512、时长≤15000ms，禁自动重试。它不继承桌面授权。
+2. 获授权后的入口为 `pnpm exec vitest run tests/integration/providers-live.test.ts --maxWorkers=1 --no-file-parallelism --retry=0`，提示固定 `Reply with OK only.`。测试留存 `test-results/provider-native-acceptance/<provider>-<authorizationId>.json`，以独占创建拒绝同授权重跑。收据包含协议、精确 scope/limits、实际 attempts、原生 request/response ID、elapsedMs、status、usageKnown 和 usage；不归档 key、正文、授权头或上游错误。协议是 Responses／Messages／streamGenerateContent。
+3. 核验原生收据及用户批准记录，另保存 `native-protocol` 的人工观察。NATIVE 不需要桌面 setup、SQLite、Git 或 artifact；其 source SHA 仍须外部固定。它不能证明桌面 Chat/Work。NATIVE correlation 的 operationId 使用 authorizationId，只接受同一实际请求，不以 request+response 两种 ID 计为两次请求。
+4. 从服务商控制台、支持渠道或已有无秘密原生响应取得可复核导出，按原生 body response ID 对应收据；request header ID 只是补充。OpenAI 原生 JSON 有 `object:"response"/id/model/usage.input_tokens/usage.output_tokens`；Anthropic 有 `type:"message"/id/model/usage`，输入包括 cache creation/read；Google 有 `responseId/modelVersion/usageMetadata`，输出包括 candidates+thoughts。返回准确版本须与获批 modelId 完全相同，无法对齐别名就 BLOCKED。来源仍须独立人工鉴别，不接受自行编造响应或每日汇总。
+5. 原生失败、usage UNKNOWN、导出缺失或不完整都不能判 NATIVE 通过；不以 0 补未知。桌面同样保留原始 `live-acceptance.json` 或 `live-acceptance.json.<grantId>.json` archive，含完整 authorization/scopes/receipts/blocked。每条 receipt 保留 operationId、operationMode/messageId（Chat）、时间、结果、requests、Token、usageKnown、toolRounds 和 nativeResponseIds，不删失败/停止/取消记录。未知 usage 必须锁授权，停止后续请求；补获服务商 usage 不能覆盖产品 UNKNOWN。到期、耗尽或未知后必须停下；历史有效期内的证据可回顾，不延长授权。
+
+### 3. CHAT：流式、停止、编辑/再生成与同 ID 重启
+
+在同一获批 Chat 下分别观察 stream、Stop、编辑用户消息、Regenerate，每项对应独立操作。产品 receipt 的 operationMode 必须分别为 send/send/edit/regenerate，messageId 与 SQLite assistant 行精确一致；content.operationId/mode 存在时也须一致，usage/status/实际正文必须匹配。编辑/再生成会替换旧消息，须在替换前退出并保存关闭快照，以 action.database 引用原行。Stop 可能使 usage UNKNOWN；发生时本授权保持 BLOCKED 并立即停止，不能为了凑齐四项继续请求。所有实际请求包括失败和停止都消耗预算。
+
+在固定的准确 EXE 和同一 userData 完全退出后重启。操作记录须包含每一侧真实 PID、绝对 executable 与 userData；重启前后各留一份已关闭 SQLite 快照与 SHA-256，记录原 conversationId/messageIds 和正文/usage。核验器逐行比较两快照，不能只拿一份 DB 配不同 PID 声明。快照无 `-wal/-shm/-journal`，不改原数据库 journal mode。核验仅读取 projects/conversations/messages/runs/run_events，不查询凭证表。
+
+### 4. WORK：受控改文件、审批、取消、构建与交接
+
+1. 在获批的独立 node-ts 项目准备无网络基线：保留 `src/index.mjs` 中待修复的 `greet`，人工加入下列 Node 断言文件。将 package.json 的 scripts **只**设为 `{"build":"node --test src/index.test.mjs","test":"node --test src/index.test.mjs"}`，不添加 dependencies/devDependencies、不 install。通过另行允许的本地 Git 操作初始化并提交基线，记录完整 baseCommit；先保存源文件 before 副本及哈希。此基线提交只发生在验收临时项目，非 EpoWork 仓库。
+
+```js
+import assert from "node:assert/strict";
+import test from "node:test";
+import { greet } from "./index.mjs";
+test("live acceptance greeting", () => assert.equal(greet("acceptance"), "Hello, acceptance!"));
+```
+
+2. Work 默认使用 **Controlled**、所有写入逐次审批、禁 Shell。提示真实模型修复 greet，最终源文件限定为下列无网络内容。观察 tool request 与目标路径/参数，批准一次真实写入，再安排独立可拒绝写入并 Reject，确认拒绝没有落盘；另起一个请求在运行时 Cancel，确认真实终态、进程清理与 UI 恢复。分别保留真实 run ID、approval ID/decision、run_events、文件前后哈希、窗口与清理记录。审批通过/拒绝必须在 SQLite 有 `approval.resolved` 的 `approve_once/reject`，取消要有 `run.cancelled` 和同 ID 的 cancelled run。不得凭计划步骤或静态按钮判通过。
+
+```js
+export function greet(target = "World") {
+  return `Hello, ${target}!`;
+}
+```
+
+3. 构建走 Projects，将命令精确设为 `node --test src/index.test.mjs`。记录项目根、完整命令、scope=`PROJECTS_EXACT_COMMAND`，由真实 OS 原生 dialog 点击 `Run with my account permissions` 后运行。保存实际 stdout/stderr（stderr 可为空）、开始/结束时间与真实 exitCode=0，stdout 必须有该断言名称、`# pass 1`、`# fail 0`。构建授权只适用于该目录/该命令，不外推为 Work Shell 授权。核验工具只核对这些既有材料，绝不执行该脚本。
+4. 若确需 Work `run_command`，必须**另行**批准 `WORK_RUN_COMMAND` scope，使用 `trusted_project`，真实原生确认项目权限，并对每条命令逐次审批。记录每次 runId、projectId、完整命令、决定及附件。此有限规程只接受相同 Node 断言命令，不能借此执行 npm install、网络命令或任意 Shell。若无法完整留证，回到 Controlled 路径或 BLOCKED。
+5. 每家单独在 node-ts 验收项目留下已提交基线；保留精确 `baseCommit`、仅 `src/index.mjs` 的 before/after 文件、原始 `git diff --binary --no-ext-diff --no-textconv <baseCommit> --`、哈希及完整文件列表。核验器将完整 diff、Git HEAD、基线 blob、实际工作文件和 before/after bytes 逐一核对，最终源内容固定为本节 greet。项目 scripts 固定为无网络 `node --test src/index.test.mjs`、无依赖的 package.json；核验器只比对 stdout 的真实断言名/pass/fail、exitCode 和授权，不运行 fixture。每家分开保留审批/拒绝/冲突/取消的 SQLite run；approval 必须精确绑定 `approvalId/toolCallId/projectId/path/content/expectedRevision`，revision 来自先前 `read_file` 的真实完成结果。Reject 或 revision conflict 必须有同 ID 的 `tool.failed` 和 run `failed`，实际磁盘字节保持不变；批准写必须有 `tool.completed/file.modified` 且字节和 actual Git diff 一致。真实 handoff 到 Projects 与获批 conversation；Chat 内容需含同一 `sourceRunId/sourceProjectId` 及实际 run 结果。
+6. 非法工具失败可引用**同一准确源码 SHA 的离线 fixture**：保留原测试命令、exit0、`tool.failed`、terminal=`failed` 和原始日志/附件，明确 `mode:"OFFLINE_FIXTURE",claimsLive:false`。它补充 G6 的负向行为，永远不标为 Live Provider 产生的非法调用。本轮不为获取这种负向事件额外发真实请求。
+7. 在完成任务中观察结果 handoff 到 Chat 和 Projects，打开实际变更文件与结果，检查上下文包含正确 run/project 内容。退出后用同 EXE/userData 重启，原 runId、projectId、conversationId、消息和 diff 仍在；存入重启 before/after ID/PID、SQLite 快照和附件。服务商 correlation 必须覆盖同授权账本的全部操作，包括拒绝/取消阶段产生的请求。
+
+### 5. receipt 文件契约、核验命令与判定
+
+所有文件引用均为 `{ "path": "相对 receipt 的路径或明确绝对路径", "sha256": "实际字节的64位小写SHA256" }`，不接受目录、symlink/junction 或硬链接。以已有材料组装 receipt，不能凭填写该文件制造观察、usage 或授权；每个引用都必须对应原件。source/artifact manifests 不改写。顶层结构如下，`providers` 可阶段性只放一家的已有证据，其他矩阵项保持 BLOCKED。
+
+```text
+{
+  version: 1, kind: "desktop-live-manual-evidence", sourceSha: <完整source SHA>,
+  artifact: {manifest: <引用>, artifactRoot: <四产物根>, installedRoot: <实际运行根>},
+  providers: [{
+    providerId, modelId, authorizationId, projectId, conversationId,
+    stages: ["NATIVE", "CHAT", "WORK"],
+    operatorApproval: <授权包装JSON引用>, productLedger: <原live-acceptance.json引用>,
+    providerUsage: <correlation JSON引用>, database: <完整SQLite快照引用>,
+    observations: {NATIVE: <JSON引用>, CHAT: <JSON引用>, WORK: <JSON引用>},
+    workChanges: <JSON引用，仅WORK需要>, buildReceipt: <JSON引用，仅WORK需要>
+  }]
+}
+```
+
+共享绑定字段 `providerId/modelId/authorizationId/projectId/conversationId` 在 correlation、observations、workChanges、buildReceipt 内须完全一致。
+
+- `providerUsage.operations[]` 按产品 operationId 对应所有真实 HTTP 请求，逐请求有 `requestId/recordedAt/response:<原生 body+脱敏 headers 引用>/provenance`；provenance 只能是 `PROVIDER_CONSOLE_EXPORT/PROVIDER_SUPPORT_EXPORT/NATIVE_RESPONSE_EXPORT`。requests 数量须精确等于 product receipt.requests，requestId 和 body response ID 唯一且在操作时间内；必须同时匹配产品观测到的 response kind/ID、准确模型和 native usage。OpenAI/Anthropic header request ID 可额外匹配已记录 request kind/ID；Google 导出须有 responseId。nativeResponseIds 的个数不等于请求次数，一个请求可有 request 和 response 两个 ID。known usage 每操作逐项相等。仅哈希一致不能认证导出来源、人工签名或操作人身份。
+  action feature 为 `stream/stop/edit/regenerate/native-protocol/restart/tool-request/approve/reject/cancel/conflict/invalid-tool-failed/build/handoff`，`evidence[]` 每项是原始附件 hash 引用。Live 操作 ID 必须是本授权内 receipt；CHAT 四项各有独立 operationId、mode 与 messageId。Work `tool-request/approve/reject/cancel/conflict` 需独立实际 run，事件终态与 ledger outcome 对齐。`restart` 保存同一准确 EXE、userData、不同真实 PID、相同对象 ID，以及 before/after 各自 SQLite snapshot/hash。Handoff target 固定为 `CHAT_AND_PROJECTS`，目标是授权 project/conversation，SQLite 正文的 source run/project ID 与获批成功 run 对应。`invalid-tool-failed` 仅是 `OFFLINE_FIXTURE` 并明确 `claimsLive:false`，不能增加 Live feature。
+- `settings-key` 额外记录 `entryMethod:"SETTINGS_UI",recording:"DISABLED_DURING_KEY_ENTRY",storage:"electron_safe_storage"`，附件为保存字段已清空后的脱敏文字。`native-authorization` 记录 `confirmation:"REAL_NATIVE_DIALOG",authorizationId`；`native-protocol` 记录 `protocol:"Responses"|"Messages"|"generateContent"`。
+- `restart` 记录不同的 `beforePid/afterPid`、`before/after:{projectId,conversationId}`；WORK 还包含相同的非空 `runIds[]`，均须存在于快照。`handoff` 记录 `target:"CHAT_AND_PROJECTS"` 及完成 run 的 operationId。`invalid-tool-failed` 记录 `sourceSha,claimsLive:false,report:<JSON引用>`；report 含 `sourceSha,exitCode:0,events:["tool.failed"],terminalStatus:"failed",rawLog:<引用>`，原始日志须保留实际命令与输出。
+- WORK observations 还记录 `toolRounds`、`runCommandUsed:false,executionMode:"controlled"`；工具同时查询 SQLite 的 `tool.started`，不能隐藏实际 `run_command`。若另批自主命令，则为 `runCommandUsed:true,executionMode:"trusted_project",trustedProjectAuthorization:{<共享绑定字段>,method:"REAL_NATIVE_DIALOG",evidence:<引用>},runCommandApprovals:[{runId,toolCallId,projectId,command,decision:"approved",evidence:<引用>}]`。批准条数/范围必须逐一对应实际命令参数及 SQLite `approve_once`，不以一次签字授权全部命令。
+- `workChanges` 含共享绑定、`projectRoot/baseCommit/diff:<引用>/files:[{path,before:<引用>,after:<引用>}]`；file path 为项目内规范相对路径，真实文件和原始 diff 必须仍可读取。
+- `buildReceipt` 含共享绑定、`command/cwd/startedAt/endedAt/exitCode/stdout:<引用>/stderr:<引用>`，以及 `authorization:{method:"REAL_NATIVE_DIALOG",button:"Run with my account permissions",projectId,cwd,command,scope:"PROJECTS_EXACT_COMMAND",evidence:<引用>}`。WORK 的 build action 还须有 `buildReceiptSha256`，与该文件引用一致。
+
+在获得真实证据后，仅核验既有材料的调用示例（占位值须从可信渠道取得，本次不执行）为：
+
+```powershell
+node scripts/desktop-live-evidence.mjs --evidence <receipt.json> --expect-source-sha <FULL_SOURCE_SHA> --expect-manifest-sha256 <PINNED_MANIFEST_SHA256> --exe <ACTUAL_EXE> --provider openai --stage NATIVE
+```
+
+CLI exit0 表示所选单元人工证据一致；缺 Provider/阶段或未提供证据返回 BLOCKED/exit2；显式提供材料但非法/损坏/不一致返回错误/exit1。不加 selector 时要求三家三阶段齐全。所有输出保留全矩阵及自动执行 NOT_RUN，不覆盖 R3A/安装结论。
+
+末尾 Playwright 场景从各家 `EPOCANVAS_LIVE_{OPENAI|ANTHROPIC|GEMINI}_EVIDENCE`（可 fallback `EPOCANVAS_LIVE_EVIDENCE`）读取 receipt，同时要求独立设置 `EPOCANVAS_LIVE_EXPECT_SOURCE_SHA` 和 `EPOCANVAS_LIVE_EXPECT_MANIFEST_SHA256`；`EPOCANVAS_ACCEPTANCE_EXE` 必须与证据内实际运行 EXE 一致。此路径不将真实 key 传给 E2E，证据阶段也不应启动任何模型请求。不要直接重用包含 key 输入的用户数据跑原先三个隔离核心测试。
+
+本驱动的限定验证命令是 `node --test scripts/desktop-live-evidence.test.mjs`。测试材料均为临时 synthetic fixtures，覆盖缺项、篡改、三家协议计数、跨 Provider、unknown usage、成本硬上限虚称、真实只读 SQLite/Git、错误构建记录及 CLI 状态；测试通过不等于任何 Provider 的真实验收通过。真实授权当前仍缺失，所有 Live 单元保持 BLOCKED。
+
 以下R2历史记录保留其原有时间和结论。
 
 ## 总体结论
