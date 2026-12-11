@@ -646,3 +646,38 @@ Entry HEAD: `6f81618341b0b815530edeeaf627d68fa441ea13`, branch `desktop/stage1-r
 - `pnpm --dir 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0: `All matched files use Prettier code style!`.
 
 This follow-up commit updates the mandatory records only. Source typecheck, lint, full formatting, tests, build, E2E and remote CI were not rerun; the failures recorded in the preceding section remain unresolved. No task is promoted to VERIFIED. Final documentation-commit push and SHA comparison follow the commit and are reported in the session result.
+
+## R02-A / INTEGRATION-STATIC — 2026-12-11
+
+All commands in this section ran in the independent worktree `D:/_work/EpoWork-R02-static`, not the user's primary worktree. The primary worktree remained on `desktop/stage1-readiness` at `0a2dc30409a1f1adf2748b0f4983ec04bfed9278` with only the pre-existing untracked `.zcode/` plan.
+
+### Repository and source identity
+
+- `git fetch origin`: exit 0. `origin/desktop/stage1-readiness`: `0a2dc30409a1f1adf2748b0f4983ec04bfed9278`.
+- The confirmed remote SHA differs from `6f81618341b0b815530edeeaf627d68fa441ea13` only in the three mandatory project records.
+- `git cat-file -t` returned `commit` for all requested R01 objects. A `1dc26ea88cc96287be3d5d2f7063e8dc1dd205b8`, B `9c89d8799f023d32c11940219f84aecc38cfeb44`, and C `e31b71f022026a075b16d927f65df0836d6197f0` each has the exact parent `6f81618341b0b815530edeeaf627d68fa441ea13`.
+- R01-A changed `packages/chat-core/src/chat-core.test.ts` and `packages/chat-core/src/chat-service.ts`; R01-B changed `scripts/desktop-live-evidence.mjs` and `scripts/desktop-live-evidence.test.mjs`; R01-C changed `apps/desktop/electron/main.ts` and `tests/e2e/stability.spec.ts`. The three source branches and worktrees remained unchanged and clean.
+- Independent evidence review: A's original local raw output records the focused two-file Vitest command at exit 0 with 25/25 tests, targeted Chat-core typecheck/lint/Prettier, and `git diff --check` all at exit 0. The commit blobs match current files; the original parent-to-commit diff, file timestamps before test execution, and clean original worktree provide cross-evidence, but no complete contemporaneous source-tree manifest exists. B keeps explicit invalid/contradictory response/status/usage evidence on FAILED paths and missing provider completion material on BLOCKED paths. Its original evidence directory is `D:/_work/EpoWork-R01-B-evidence-2026-12-11T12-18-49-893Z/`; the final raw complete-suite stdout/JSON reports 205/205, exit 0, while `result.json` self-reports 209/209. The raw final run is used conservatively. B source/test hashes match committed blobs and final JSON hashes, but the runner computes source hashes after the test child exits, so execution-time binding is medium-strength. A broad `ENOENT` fallback may classify an unexpected missing internal file as BLOCKED and remains a residual boundary. C removes unused imports and changes two SQLite annotations to a type-only import; no runtime control-flow change was observed. C's claimed lint/format/typecheck/list and emitted-runtime comparison have no raw output in its worktree or the bounded host-log search; self-reports are not treated as evidence.
+
+### Integration
+
+- Created `integration/r02-static` from the confirmed remote SHA and ran `git cherry-pick -x` in A, B, C order without conflict.
+- New source commit SHAs: A `619cbf5`; B `947931b`; C `6bbb0eea930fc4b64190cefc245a7ff1215e7be8`.
+- The integrated source diff from the remote baseline contains exactly six R01 files. The three original R01 worktrees remain present.
+- After formatting the ten pre-existing tracked style violations, saved the source as code checkpoint `5f46650e567e9f840aa07720c4a7b91fba058624`; this is the unique product-source SHA to use for R02-B/C. Authority-record changes are saved separately and do not change that source SHA.
+
+### Static checks
+
+| Command                          | First result | Final result | Observation                                                                       |
+| -------------------------------- | -----------: | -----------: | --------------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile` |            0 |            0 | Lockfile resolution stayed frozen; 14 workspace projects, 695 packages installed. |
+| `pnpm typecheck`                 |            0 |            0 | All workspace package/app typechecks completed.                                   |
+| `pnpm lint`                      |            0 |            0 | ESLint completed with no diagnostics.                                             |
+| `pnpm format:check`              |            1 |            0 | First run listed 10 tracked files; only those files were formatted with Prettier. |
+| `git diff --check`               |            0 |            0 | No whitespace errors.                                                             |
+
+The ten narrowly formatted files were `apps/desktop/electron/acceptance-store.test.ts`, `apps/desktop/electron/acceptance-store.ts`, `apps/web/src/worker/routes/chat.ts`, `packages/chat-core/src/repository.ts`, `packages/chat-core/src/types.ts`, `packages/local-executor/src/process-host.ts`, `packages/local-executor/src/rpc-client.ts`, `scripts/desktop-independent-verify.mjs`, `tests/e2e/offline.spec.ts`, and `tests/e2e/projects.spec.ts`. The untracked `.zcode/` plan was not included, and no ignore rule was changed. Raw phase logs and command result tables are in `D:/_work/EpoWork-R02-static/test-results/r02-static-20261211/`.
+
+### Scope and final state
+
+The full offline suite, Electron E2E, packaging, installation, remote CI and real Provider requests were intentionally not run. `SOURCE_STATIC_VERIFICATION=PASS`. The primary worktree was not fast-forwarded because its untracked `.zcode/` plan must be preserved; the clean integration branch and its final documentation/checkpoint SHA are the only source reference for R02-B/C. Broader product states remain as recorded in the checklist; no product task was marked VERIFIED by this static integration.
