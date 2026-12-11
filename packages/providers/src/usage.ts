@@ -19,6 +19,20 @@ export function isUsageRecord(value: unknown): value is Record<string, unknown> 
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+export function sumUsage(values: readonly ProviderUsage[]): ProviderUsage {
+  if (!values.length) return { state: "NOT_DISPATCHED" };
+  const totals: UsageCounts = {};
+  for (const value of values) {
+    for (const key of ["inputTokens", "outputTokens", "reasoningTokens"] as const) {
+      const count = value[key];
+      if (count !== undefined) totals[key] = (totals[key] ?? 0) + count;
+    }
+  }
+  const result = inspectUsage(totals, values.every(value => value.state === "KNOWN"));
+  if (values.some(value => value.state === "INVALID")) result.state = "INVALID";
+  return result;
+}
+
 export function inspectUsage(value: unknown, complete = true): ProviderUsage {
   if (!isUsageRecord(value)) return { state: "UNKNOWN" };
   const input = value.inputTokens;

@@ -1,5 +1,13 @@
 import type { ProviderId } from "@ai-workspace/contracts";
 import type { LanguageModel, ModelMessage, ToolSet } from "ai";
+import type { ProviderUsage } from "./usage.js";
+
+export interface ProviderDispatch {
+  dispatchId: string;
+  providerId: ProviderId;
+  usage: ProviderUsage;
+}
+
 
 export interface NativeProviderOptions {
   /** Native API root, including its version (e.g. OpenAI /v1). */
@@ -11,6 +19,7 @@ export interface NativeResponseId {
   providerId: ProviderId;
   kind: "request" | "response";
   id: string;
+  dispatchId?: string;
 }
 
 export type NativeResponseIdObserver = (identity: NativeResponseId) => void;
@@ -18,6 +27,8 @@ export type NativeResponseIdObserver = (identity: NativeResponseId) => void;
 export interface ProviderStreamRequest {
   /** Observes each supplied native request/response ID once per stream; never uses SDK fallback IDs. */
   onResponseId?: NativeResponseIdObserver;
+  /** Must persist the conservative dispatch boundary before allowing the native call. */
+  onDispatch?: (dispatch: ProviderDispatch) => Promise<void> | void;
   modelId: string;
   apiKey: string;
   systemPrompt?: string;
@@ -36,6 +47,7 @@ export interface ProviderStreamRequest {
 }
 
 export type NormalizedStreamEvent =
+  | { type: "usage"; dispatch: ProviderDispatch; totalUsage: ProviderUsage }
   | { type: "text-delta"; delta: string }
   | { type: "reasoning-delta"; delta: string }
   | { type: "tool-call"; toolCallId: string; toolName: string; input: unknown }

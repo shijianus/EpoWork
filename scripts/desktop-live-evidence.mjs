@@ -87,6 +87,13 @@ function same(left, right, label) {
 function fileBytes(file, limit = Infinity) {
   check(nonempty(file), "missing file path");
   const absolute = path.resolve(file);
+  // Apply before any filesystem access, including the top-level receipt.
+  check(
+    !/(?:^|[\\/])(?:vault(?:\.[^\\/]*)?|\.env(?:\.[^\\/]*)?|credentials?[^\\/]*|secrets?[^\\/]*|\.(?:ssh|aws|azure|codex|claude|gemini|zcode))(?:[\\/]|$)/i.test(
+      absolute,
+    ),
+    "credential files are forbidden evidence",
+  );
   for (let current = absolute; ; current = path.dirname(current)) {
     const stat = fs.lstatSync(current);
     check(!stat.isSymbolicLink(), "symlink/junction evidence is forbidden");
@@ -132,15 +139,8 @@ function json(data) {
 function evidence(root, ref, asJson = false) {
   exact(ref, ["path", "sha256"], "file reference");
   check(nonempty(ref.path) && sha256(ref.sha256), "file reference requires path and SHA-256");
-  // Explicit paths may point at an installed tree or closed product data, but
-  // credential/vault files are never evidence inputs, even with a supplied hash.
+  // Explicit paths may point at an installed tree or closed product data.
   const absolute = path.resolve(root, ref.path);
-  check(
-    !/(?:^|[\\/])(?:vault(?:\.[^\\/]*)?|\.env(?:\.[^\\/]*)?|credentials?[^\\/]*|secrets?[^\\/]*|\.(?:ssh|aws|azure|codex|claude|gemini|zcode))(?:[\\/]|$)/i.test(
-      absolute,
-    ),
-    "credential files are forbidden evidence",
-  );
   const bytes = fileBytes(absolute, asJson ? MAX_JSON_BYTES : Infinity);
   check(hash(bytes) === ref.sha256, `SHA-256 mismatch: ${path.basename(absolute)}`);
   return { absolute, bytes, value: asJson ? json(bytes) : undefined };
@@ -247,6 +247,7 @@ function receiptsFromLedger(value, grant, context) {
     requests = 0,
     input = 0,
     output = 0,
+    elapsedMs = 0,
     previousEnd = 0;
   for (const receipt of entry.receipts) {
     check(
@@ -281,6 +282,7 @@ function receiptsFromLedger(value, grant, context) {
       "operation outside authorization time/duration or concurrent",
     );
     previousEnd = end;
+    elapsedMs += end - start;
     requests += count(receipt.requests, "ledger requests", grant.maxRequests);
     input += count(receipt.inputTokens, "ledger input tokens");
     output += count(receipt.outputTokens, "ledger output tokens");
@@ -304,6 +306,10 @@ function receiptsFromLedger(value, grant, context) {
       input <= grant.maxInputTokens &&
       input + output <= grant.maxTotalTokens,
     "product ledger exceeds cumulative authorization limits",
+  );
+  check(
+    elapsedMs <= grant.maxDurationMs,
+    "product ledger exceeds cumulative authorized duration",
   );
   return {
     receipts,
@@ -652,6 +658,10 @@ function assertReadOnlyGit(root) {
   check(
     fs.lstatSync(gitDirectory).isDirectory() && !fs.lstatSync(gitDirectory).isSymbolicLink(),
     "Git evidence requires a standalone repository",
+  );
+  check(
+    !fs.lstatSync(path.join(gitDirectory, "commondir"), { throwIfNoEntry: false }),
+    "Git common directory redirection is forbidden",
   );
   const config = fileBytes(path.join(gitDirectory, "config"), MAX_JSON_BYTES).toString();
   const allowed = {
@@ -1036,6 +1046,8 @@ function observedActions(value, stage, ledger, grant, stored, context) {
     observedAt >= Date.parse(grant.approvedAt) && observedAt <= Date.now(),
     "observations predate authorization or are in the future",
   );
+  if (stage === "NATIVE")
+    check(observedAt >= context.nativeEndedAt, "observation predates native operation");
   if (ledger)
     check(
       [...ledger.receipts.values()].every((item) => Date.parse(item.endedAt) <= observedAt),
@@ -1322,6 +1334,7 @@ function nativeEvidence(provider, grant, context, seenIds) {
   );
   count(receipt.requests, "native HTTP attempts", 1);
   count(receipt.elapsedMs, "native elapsed time");
+  context.nativeEndedAt = start + receipt.elapsedMs;
   check(start + receipt.elapsedMs <= Date.now(), "native receipt ends in the future");
   check(
     ["PASS", "FAIL", "UNKNOWN"].includes(receipt.status) && typeof receipt.usageKnown === "boolean",

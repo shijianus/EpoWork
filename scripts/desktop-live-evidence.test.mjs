@@ -850,6 +850,21 @@ test("export IDs and times are tied to the actual operation", (t) => {
   });
   assert.throws(f.verify, /outside product operation/);
 });
+for (const providerId of PROVIDERS)
+  test(`native observations cannot predate the completed request: ${providerId}`, (t) => {
+    const f = fixture(t, [providerId], ["NATIVE"]),
+      p = f.provider(),
+      receipt = f.load(p.nativeReceipt),
+      endedAt = Date.parse(receipt.startedAt) + receipt.elapsedMs;
+    f.rewrite(p.observations.NATIVE, (observation) => {
+      observation.observedAt = new Date(endedAt - 1).toISOString();
+    });
+    assert.throws(f.verify, /observation predates native operation/);
+    f.rewrite(p.observations.NATIVE, (observation) => {
+      observation.observedAt = new Date(endedAt).toISOString();
+    });
+    assert.equal(f.verify().matrix[providerId].NATIVE.status, VERIFIED);
+  });
 test("duplicate native IDs cannot pose as separate requests", (t) => {
   const f = fixture(t, ["openai"], ["CHAT"]);
   f.rewrite(f.provider().productLedger, (value) => {
@@ -913,6 +928,40 @@ test("input budget and tool rounds are cumulative", (t) => {
     a.maxAgentToolRounds = 2;
   });
   assert.throws(f.verify, /cumulative authorized agent tool rounds/);
+});
+for (const stage of ["CHAT", "WORK"])
+  test(`operation duration is cumulative across successful and stopped/failed runs: ${stage}`, (t) => {
+    const f = fixture(t, ["openai"], [stage]),
+      p = f.provider();
+    editGrant(f, p, (grant) => {
+      grant.maxDurationMs = 40000;
+    });
+    assert.equal(f.verify().matrix.openai[stage].status, VERIFIED);
+    editGrant(f, p, (grant) => {
+      grant.maxDurationMs = 30000;
+    });
+    assert.throws(f.verify, /cumulative authorized duration/);
+  });
+test("refused zero-request operations still consume cumulative duration", (t) => {
+  const f = fixture(t, ["openai"], ["CHAT"]),
+    p = f.provider();
+  editGrant(f, p, (grant) => {
+    grant.maxDurationMs = 40000;
+  });
+  f.rewrite(p.productLedger, (value) => {
+    value.openai.receipts.push({
+      operationId: "openai-CHAT_refused",
+      operation: "chat",
+      startedAt: "2026-12-01T00:03:20.000Z",
+      endedAt: "2026-12-01T00:03:21.000Z",
+      outcome: "REFUSED_BEFORE_REQUEST",
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      usageKnown: true,
+    });
+  });
+  assert.throws(f.verify, /cumulative authorized duration/);
 });
 test("stopped/cancelled receipts cannot bypass expiry or duration", (t) => {
   const f = fixture(t, ["openai"], ["CHAT"]);
@@ -1101,6 +1150,22 @@ test("repinned fake diff cannot replace the actual Git diff", (t) => {
   });
   assert.throws(f.verify, /saved Git diff differs/);
 });
+for (const kind of ["file", "directory"])
+  test(`Git commondir is rejected before reading Git metadata: ${kind}`, (t) => {
+    const f = fixture(t),
+      gitDirectory = path.join(f.load(f.provider().workChanges).projectRoot, ".git"),
+      commondir = path.join(gitDirectory, "commondir");
+    if (kind === "file") fs.writeFileSync(commondir, "../unreviewed-common-directory\n");
+    else fs.mkdirSync(commondir);
+    const forbidden = new Set([commondir, path.join(gitDirectory, "config")]);
+    const open = fs.openSync;
+    t.mock.method(fs, "openSync", (file, ...args) => {
+      if (typeof file === "string")
+        assert.equal(forbidden.has(path.resolve(file)), false, "Git metadata must not be opened");
+      return open(file, ...args);
+    });
+    assert.throws(f.verify, /Git common directory redirection/);
+  });
 test("Git includes, filters and external commands are forbidden", (t) => {
   const f = fixture(t),
     root = f.load(f.provider().workChanges).projectRoot;
@@ -1160,12 +1225,25 @@ test("a hidden run_command cannot pass Controlled Work", (t) => {
   });
   assert.throws(f.verify, /run_command usage versus SQLite/);
 });
-for (const file of ["vault.json", ".env", "secrets/nested.json", ".codex/auth.json"])
+for (const file of ["vault.json", ".env", "secrets/nested.json", ".codex/auth.json"]) {
   test(`credential inputs are rejected before reading: ${file}`, (t) => {
     const f = fixture(t, ["openai"], ["NATIVE"]);
     f.provider().nativeReceipt = { path: file, sha256: "f".repeat(64) };
     assert.throws(f.verify, /credential files are forbidden/);
   });
+  test(`top-level credential receipts are rejected before filesystem access: ${file}`, (t) => {
+    t.mock.method(fs, "lstatSync", () => assert.fail("Credential input must not be inspected"));
+    t.mock.method(fs, "openSync", () => assert.fail("Credential input must not be opened"));
+    assert.throws(
+      () =>
+        verifyLiveEvidence({
+          evidencePath: path.join(os.tmpdir(), "epocanvas-forbidden-receipt", file),
+          expectSourceSha: SOURCE,
+        }),
+      /credential files are forbidden/,
+    );
+  });
+}
 test("CLI distinguishes absent evidence, invalid input and a selected manual verdict", (t) => {
   const f = fixture(t, ["openai"], ["NATIVE"]);
   f.verify();

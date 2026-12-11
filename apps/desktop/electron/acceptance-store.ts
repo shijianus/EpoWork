@@ -6,6 +6,8 @@ import {
   parseAcceptanceAuthorization,
   type AcceptanceAuthorization,
   type NativeResponseId,
+  type ProviderDispatch,
+  type UsageState,
 } from "@ai-workspace/providers";
 import { z } from "zod";
 
@@ -25,6 +27,8 @@ export interface AcceptanceUsage {
   inputTokens: number;
   outputTokens: number;
   usageKnown: boolean;
+  usageState?: UsageState;
+  dispatches?: ProviderDispatch[];
   toolRounds?: number;
   nativeResponseIds?: NativeResponseId[];
 }
@@ -61,7 +65,8 @@ const responseIdsSchema = z
       .object({
         providerId: z.enum(["openai", "anthropic", "google"]),
         kind: z.enum(["request", "response"]),
-        id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/),
+        id: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
+        dispatchId: z.string().min(1).max(200).optional(),
       })
       .strict(),
   )
@@ -349,6 +354,21 @@ export class DesktopAcceptanceStore {
     this.save(input.providerId, { ...entry, receipts: [...entry.receipts, receipt] });
     this.active.add(input.providerId);
     return remaining;
+  }
+  /** Persist before transport; a crash leaves this exact dispatch unresolved and blocks the grant. */
+  dispatch(providerId: ProviderId, operationId: string, dispatch: ProviderDispatch): void {
+    const entry = this.entries[providerId];
+    const receipt = entry?.receipts.find(item => item.operationId === operationId);
+    if (!entry || !receipt || receipt.endedAt || !this.active.has(providerId) ||
+        dispatch.providerId !== providerId || dispatch.usage.state !== "UNKNOWN" ||
+        !/^[A-Za-z0-9_-]{1,200}$/.test(dispatch.dispatchId) ||
+        entry.receipts.some(item => item.dispatches?.some(prior => prior.dispatchId === dispatch.dispatchId)))
+      throw new Error("Invalid or duplicate provider dispatch; request refused.");
+    const next = { ...receipt, requests: (receipt.dispatches?.length ?? 0) + 1,
+      dispatches: [...(receipt.dispatches ?? []), copy(dispatch)], usageKnown: false, usageState: "UNKNOWN" };
+    if (this.totals({ ...entry, receipts: entry.receipts.map(item => item === receipt ? next : item) }, Date.now()).requests > entry.authorization.maxRequests)
+      throw new Error("Acceptance provider request limit exceeded before dispatch.");
+    this.save(providerId, { ...entry, receipts: entry.receipts.map(item => item === receipt ? next : item) });
   }
   finish(
     providerId: ProviderId,

@@ -6,6 +6,8 @@ import {
   ProviderRegistry,
   ProviderError,
   type NativeResponseId,
+  type ProviderDispatch,
+  inspectUsage,
   parseAcceptanceLimits,
 } from "@ai-workspace/providers";
 import { createId } from "@ai-workspace/shared";
@@ -163,6 +165,7 @@ export class NativeAgentLoop implements AgentAdapter {
     let runTimer: ReturnType<typeof setTimeout> | undefined;
     let budget: AcceptanceBudget | undefined;
     const nativeResponseIds: NativeResponseId[] = [];
+    const dispatches: ProviderDispatch[] = [];
     let stepToolRoundCounted = false;
     let dispatchId: string | undefined;
     const usage = () => {
@@ -182,7 +185,10 @@ export class NativeAgentLoop implements AgentAdapter {
     const settleFailure = async (error: unknown): Promise<unknown> => {
       if (budget?.hasPendingUsage()) {
         try {
-          budget.recordIncompleteUsage(safePartialUsage(error));
+          const partial = safePartialUsage(error);
+          const dispatch = dispatches.at(-1);
+          if (dispatch) dispatch.usage = { ...inspectUsage(partial, false), ...(partial.state === "INVALID" ? { state: "INVALID" } : {}) };
+          budget.recordIncompleteUsage(partial);
         } catch (settlementError) {
           error = settlementError;
         } finally {
@@ -461,7 +467,7 @@ export class NativeAgentLoop implements AgentAdapter {
       const nativeModel = adapter.createLanguageModel(
         input.modelId,
         input.apiKey,
-        acceptance ? (identity) => nativeResponseIds.push(identity) : undefined,
+        (identity) => nativeResponseIds.push({ ...identity, ...(dispatchId ? { dispatchId } : {}) }),
       );
       if (typeof nativeModel === "string")
         throw new Error("Native provider must supply a local model adapter");
@@ -470,6 +476,11 @@ export class NativeAgentLoop implements AgentAdapter {
         model: nativeModel,
         middleware: {
           wrapStream: async ({ doStream }) => {
+            if (!dispatchId) throw new Error("Provider dispatch has no reservation");
+            const dispatch: ProviderDispatch = { dispatchId, providerId: input.providerId, usage: { state: "UNKNOWN" } };
+            await input.onDispatch?.(dispatch);
+            signal.throwIfAborted();
+            dispatches.push(dispatch);
             const response = await doStream();
             return {
               ...response,
@@ -555,6 +566,8 @@ export class NativeAgentLoop implements AgentAdapter {
               if (!reportedTokenCount(metadata?.promptTokenCount)) inputTokens = undefined;
               if (!reportedTokenCount(metadata?.candidatesTokenCount)) outputTokens = undefined;
             }
+            const dispatch = dispatches.at(-1);
+            if (dispatch) dispatch.usage = inspectUsage({ inputTokens, outputTokens, reasoningTokens: step.usage.outputTokenDetails?.reasoningTokens });
             runBudget.recordUsage({
               inputTokens,
               outputTokens,
@@ -690,6 +703,7 @@ export class NativeAgentLoop implements AgentAdapter {
       status,
       finalMessage,
       ...finalUsage,
+      dispatches,
       ...(input.acceptanceLimits ? { budgetBlocked: budget?.snapshot().blocked ?? false } : {}),
       ...(nativeResponseIds.length ? { nativeResponseIds } : {}),
       ...(errorMessage ? { errorMessage } : {}),

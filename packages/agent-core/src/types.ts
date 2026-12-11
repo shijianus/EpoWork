@@ -1,5 +1,5 @@
 import type { AgentEvent, ProviderId, RunStatus } from "@ai-workspace/contracts";
-import type { AcceptanceLimits, NativeResponseId } from "@ai-workspace/providers";
+import type { AcceptanceLimits, NativeResponseId, ProviderDispatch, UsageState } from "@ai-workspace/providers";
 
 export type { AcceptanceLimits } from "@ai-workspace/providers";
 
@@ -102,6 +102,7 @@ export interface StartAgentRunInput {
   executionMode?: ExecutionPolicyMode;
   trustedExecution?: TrustedExecutionAuthorization;
   signal?: AbortSignal;
+  onDispatch?: (dispatch: ProviderDispatch) => Promise<void> | void;
   onEvent: (event: AgentEvent) => Promise<void> | void;
 }
 export interface AgentRunResult {
@@ -113,6 +114,8 @@ export interface AgentRunResult {
   requests?: number;
   toolRounds?: number;
   usageKnown?: boolean;
+  usageState?: UsageState;
+  dispatches?: ProviderDispatch[];
   budgetBlocked?: boolean;
   nativeResponseIds?: NativeResponseId[];
   errorMessage?: string;

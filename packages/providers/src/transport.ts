@@ -178,6 +178,7 @@ export function nativeStreamModel(
 /** Deliberately excludes upstream bodies, headers, URL, request data, and error causes. */
 export class ProviderError extends Error {
   readonly statusCode?: number;
+  usage?: ProviderUsage;
   readonly details?: { partialUsage?: PartialProviderUsage };
   readonly code:
     | "PROVIDER_HTTP_ERROR"

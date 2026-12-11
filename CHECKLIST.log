@@ -4,7 +4,7 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-09 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R3B-RESUME P0修复；先保存ef4d47f继承的R3B/R3C WIP为UNVERIFIED恢复提交，再统一usage/预算及Agent异常结算。R3C停止扩展，LIVE_PROVIDER/INSTALLED_PRODUCT/REMOTE_CI外部门槛及STAGE1_RC保持BLOCKED。独立恢复快照D:/_work/EpoWork-R3B-recovery-20261211-v2，65源码文件、75哈希核验通过。
+当前进行中的任务: CLOSE-R3B-RESUME P0修复；本次初始HEAD 2264db45ff2276da0bcef5c2b2fada1e3acacec6，10个tracked WIP完整保留。最新独立恢复快照 D:/_work/EpoWork-R3B-recovery-20261211-165849，112项SHA256及all-refs bundle核验通过；唯一开发工作树仍为EpoWork。USAGE_CONTRACT/AGENT_USAGE_SETTLEMENT/全仓回归/新候选交付IN_PROGRESS；LIVE_PROVIDER/INSTALLED_PRODUCT/REMOTE_CI及STAGE1_RC保持BLOCKED。
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务

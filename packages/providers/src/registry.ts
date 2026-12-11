@@ -1,6 +1,8 @@
 import { AppError, type ProviderId } from "@ai-workspace/contracts";
 import { getModelById } from "@ai-workspace/model-registry";
-import { stepCountIs, streamText } from "ai";
+import { stepCountIs, streamText, wrapLanguageModel } from "ai";
+import { createId } from "@ai-workspace/shared";
+import { inspectUsage, isUsageRecord, sumUsage } from "./usage.js";
 import { AnthropicNativeAdapter } from "./anthropic.js";
 import { GoogleNativeAdapter } from "./google.js";
 import { OpenAINativeAdapter } from "./openai.js";
@@ -8,6 +10,7 @@ import { withTransientRetry } from "./retry.js";
 import { ProviderError } from "./transport.js";
 import type {
   NativeProviderAdapter,
+  ProviderDispatch,
   NormalizedStreamEvent,
   ProviderStreamRequest,
 } from "./types.js";
@@ -132,8 +135,28 @@ export class ProviderRegistry {
         : {}),
     };
 
+    const dispatches: ProviderDispatch[] = [];
+    let currentDispatch: ProviderDispatch | undefined;
+    let publishedUsage = 0;
+    const totalUsage = () => sumUsage(dispatches.map(dispatch => dispatch.usage));
     try {
-      const model = adapter.createLanguageModel(req.modelId, req.apiKey, req.onResponseId);
+      const native = adapter.createLanguageModel(req.modelId, req.apiKey, (identity) =>
+        req.onResponseId?.({ ...identity, ...(currentDispatch ? { dispatchId: currentDispatch.dispatchId } : {}) }),
+      );
+      const model = wrapLanguageModel({
+        model: native,
+        middleware: {
+          wrapStream: async ({ doStream }) => {
+            signal.throwIfAborted();
+            const dispatch: ProviderDispatch = { dispatchId: createId("dsp"), providerId, usage: { state: "UNKNOWN" } };
+            await req.onDispatch?.(dispatch);
+            signal.throwIfAborted();
+            currentDispatch = dispatch;
+            dispatches.push(dispatch);
+            return doStream();
+          },
+        },
+      });
       // streamText is lazy: retry the first actual stream read, not its synchronous factory.
       // SDK retries are disabled so there is exactly one retry owner. Once any provider
       // output arrives, never replay the stream (especially after a tool side effect).
@@ -152,6 +175,12 @@ export class ProviderRegistry {
             ...(req.tools ? { tools: req.tools, stopWhen: stepCountIs(maxSteps) } : {}),
             providerOptions,
             maxRetries: 0,
+            streamRetries: 0,
+            onLanguageModelCallEnd: (step) => {
+              if (!currentDispatch) throw incompleteStream();
+              currentDispatch.usage = inspectUsage({ inputTokens: step.usage.inputTokens, outputTokens: step.usage.outputTokens, reasoningTokens: step.usage.outputTokenDetails?.reasoningTokens });
+              if (currentDispatch.usage.state !== "KNOWN") throw usageUnavailable();
+            },
             abortSignal: AbortSignal.any([signal, attempt.signal]),
             // The SDK default logs the raw API error, including request data. Never use it.
             onError: () => {},
@@ -209,23 +238,21 @@ export class ProviderRegistry {
             // The Google SDK fills omitted native counters with zero. Validate the raw
             // per-request metadata so an absent counter never becomes known zero usage.
             if (providerId === "google") {
-              const raw = part.providerMetadata?.google?.usageMetadata as
-                { promptTokenCount?: unknown; candidatesTokenCount?: unknown } | undefined;
-              if (
-                !raw ||
-                !hasTokenCounts({
-                  inputTokens: raw.promptTokenCount,
-                  outputTokens: raw.candidatesTokenCount,
-                })
-              ) {
+              const raw = part.providerMetadata?.google?.usageMetadata;
+              if (!isUsageRecord(raw) || !hasTokenCounts({ inputTokens: raw.promptTokenCount, outputTokens: raw.candidatesTokenCount }))
                 throw usageUnavailable();
-              }
+            }
+            while (publishedUsage < dispatches.length) {
+              const dispatch = dispatches[publishedUsage];
+              if (!dispatch || dispatch.usage.state !== "KNOWN") break;
+              publishedUsage += 1;
+              yield { type: "usage", dispatch, totalUsage: sumUsage(dispatches.slice(0, publishedUsage).map(item => item.usage)) };
             }
           } else if (part.type === "finish") {
             if (["error", "interrupted", "unknown", "other"].includes(part.finishReason)) {
               throw incompleteStream();
             }
-            if (!hasTokenCounts(part.totalUsage)) throw usageUnavailable();
+            if (!hasTokenCounts(part.totalUsage) || totalUsage().state !== "KNOWN") throw usageUnavailable();
             finished = true;
             yield {
               type: "finish",
@@ -252,7 +279,15 @@ export class ProviderRegistry {
             controller.signal.reason.name === "TimeoutError"
           ? controller.signal
           : undefined;
-      throw new ProviderError(providerId, error, failureSignal);
+      const failure = new ProviderError(providerId, error, failureSignal);
+      if (currentDispatch?.usage.state !== "KNOWN" && currentDispatch) {
+        const partial = isUsageRecord(error) && isUsageRecord(error.details) ? error.details.partialUsage : undefined;
+        const measured = inspectUsage(partial, false);
+        if (isUsageRecord(partial) && partial.state === "INVALID") measured.state = "INVALID";
+        currentDispatch.usage = measured;
+      }
+      failure.usage = totalUsage();
+      throw failure;
     } finally {
       clearTimeout(timer);
       controller.abort();
