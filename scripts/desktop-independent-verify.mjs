@@ -518,7 +518,9 @@ function installedPlaywrightSummary(binding) {
   };
   for (const suite of report.suites) visit(suite);
   if (specs.length !== 3 + report.stats.skipped)
-    reject("Installed Playwright report must contain three core tests and two legacy or six provider gates");
+    reject(
+      "Installed Playwright report must contain three core tests and two legacy or six provider gates",
+    );
   let passed = 0;
   let skipped = 0;
   for (const spec of specs) {
@@ -581,7 +583,9 @@ function installedPlaywrightSummary(binding) {
     for (const provider of ["openai", "anthropic", "google"])
       for (const gate of ["G3", "G5/G6/G7/G13"]) {
         const prefix = `CLOSE-R3B/${gate}/${provider}:`;
-        const matches = specs.filter((spec) => typeof spec.title === "string" && spec.title.startsWith(prefix));
+        const matches = specs.filter(
+          (spec) => typeof spec.title === "string" && spec.title.startsWith(prefix),
+        );
         if (matches.length !== 1 || matches[0].tests[0].status !== "skipped")
           reject("Installed Playwright report lacks an independent blocked provider gate");
       }

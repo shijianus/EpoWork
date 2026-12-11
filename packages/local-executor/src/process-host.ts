@@ -69,7 +69,13 @@ export type WorkerInboundMessage =
       userInitiated: true;
       timeoutMs?: number;
     } & ExecutionAuthorization)
-  | { type: "provider.dispatch.ack"; runId: string; dispatchId: string; ok: boolean; error?: string }
+  | {
+      type: "provider.dispatch.ack";
+      runId: string;
+      dispatchId: string;
+      ok: boolean;
+      error?: string;
+    }
   | { type: "approve"; approvalId: string; decision: ApprovalDecision; binding?: ApprovalBinding }
   | { type: "cancel"; runId: string };
 export type WorkerOutboundMessage =
@@ -223,16 +229,28 @@ export function startWorkerMessageLoop(
         dispatchAcks.delete(dispatch.dispatchId);
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
-        if (error) reject(error); else resolve();
+        if (error) reject(error);
+        else resolve();
       };
-      const abort = () => settle(new DOMException("Provider dispatch cancelled before acknowledgement", "AbortError"));
-      const timer = setTimeout(() => settle(new Error("Provider dispatch persistence acknowledgement timed out")), 30_000);
+      const abort = () =>
+        settle(
+          new DOMException("Provider dispatch cancelled before acknowledgement", "AbortError"),
+        );
+      const timer = setTimeout(
+        () => settle(new Error("Provider dispatch persistence acknowledgement timed out")),
+        30_000,
+      );
       dispatchAcks.set(dispatch.dispatchId, { runId, settle });
       signal.addEventListener("abort", abort, { once: true });
       if (typeof process.send !== "function" || !process.connected)
         settle(new Error("Executor IPC disconnected before provider dispatch"));
-      else process.send({ type: "provider.dispatch", runId, dispatch } satisfies WorkerOutboundMessage,
-        (error) => { if (error) settle(error); });
+      else
+        process.send(
+          { type: "provider.dispatch", runId, dispatch } satisfies WorkerOutboundMessage,
+          (error) => {
+            if (error) settle(error);
+          },
+        );
     });
   const remember = (id: string) => {
     if (active.has(id) || usedIds.has(id)) throw new Error("Duplicate run/request ID");
@@ -362,7 +380,11 @@ export function startWorkerMessageLoop(
     if (message.type === "provider.dispatch.ack") {
       const pending = dispatchAcks.get(message.dispatchId);
       if (pending?.runId === message.runId)
-        pending.settle(message.ok ? undefined : new Error(message.error ?? "Provider dispatch persistence refused"));
+        pending.settle(
+          message.ok
+            ? undefined
+            : new Error(message.error ?? "Provider dispatch persistence refused"),
+        );
       return;
     }
     if (message.type === "approve") {
@@ -421,7 +443,8 @@ export function startWorkerMessageLoop(
             const result = await agent.run({
               ...message,
               signal: work.controller.signal,
-              onDispatch: (dispatch) => awaitDispatch(message.runId, dispatch, work.controller.signal),
+              onDispatch: (dispatch) =>
+                awaitDispatch(message.runId, dispatch, work.controller.signal),
               onEvent: (event) => send({ type: "event", event }),
             });
             send({ type: "done", result });

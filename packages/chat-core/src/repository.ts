@@ -11,7 +11,11 @@ import type {
 
 function requireWrite(result: { success: boolean; meta?: { changes?: number } }): void {
   if (!result.success || result.meta?.changes === 0)
-    throw new AppError("INTERNAL_ERROR", "Chat persistence failed; review storage before retrying", 500);
+    throw new AppError(
+      "INTERNAL_ERROR",
+      "Chat persistence failed; review storage before retrying",
+      500,
+    );
 }
 
 export class ConversationRepository {
@@ -164,14 +168,23 @@ export class MessageRepository {
 
   async assertSendable(userId: string, conversationId: string): Promise<void> {
     const result = await this.db
-      .prepare("SELECT content_json, status FROM messages WHERE conversation_id = ? AND user_id = ? AND role = 'assistant'")
+      .prepare(
+        "SELECT content_json, status FROM messages WHERE conversation_id = ? AND user_id = ? AND role = 'assistant'",
+      )
       .bind(conversationId, userId)
       .all<Pick<MessageRow, "content_json" | "status">>();
     for (const message of result.results) {
       const content = JSON.parse(message.content_json) as StoredMessageContent;
-      if (message.status === "streaming" || content.persistenceError ||
-          (content.usage !== undefined && !["KNOWN", "NOT_DISPATCHED"].includes(content.usage.state)))
-        throw new AppError("CONFLICT", "Previous Chat usage or persistence is unresolved; review storage before sending again", 409);
+      if (
+        message.status === "streaming" ||
+        content.persistenceError ||
+        (content.usage !== undefined && !["KNOWN", "NOT_DISPATCHED"].includes(content.usage.state))
+      )
+        throw new AppError(
+          "CONFLICT",
+          "Previous Chat usage or persistence is unresolved; review storage before sending again",
+          409,
+        );
     }
   }
 
@@ -454,8 +467,10 @@ export class UsageRepository {
       )
       .run();
     requireWrite(result);
-    const saved = await this.db.prepare("SELECT * FROM usage_records WHERE id = ? AND user_id = ?")
-      .bind(id, input.userId).first<UsageRecordRow>();
+    const saved = await this.db
+      .prepare("SELECT * FROM usage_records WHERE id = ? AND user_id = ?")
+      .bind(id, input.userId)
+      .first<UsageRecordRow>();
     if (!saved) throw new AppError("INTERNAL_ERROR", "Chat usage persistence failed", 500);
     return saved;
   }

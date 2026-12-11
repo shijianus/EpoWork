@@ -72,8 +72,11 @@ function createSseResponse(streamGen: AsyncGenerator<unknown>, signal: AbortSign
     async start(controller) {
       const send = (payload: unknown) => {
         if (cancelled || signal.aborted) return;
-        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); }
-        catch { cancelled = true; }
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          cancelled = true;
+        }
       };
       try {
         // Drain after HTTP abort so the generator's usage settlement finishes.
@@ -272,12 +275,7 @@ chatRoutes.patch("/conversations/:id/messages/:messageId", async (c) => {
 
   const messages = new MessageRepository(db);
   await messages.assertSendable(user.id, conversationId);
-  await messages.editUserMessageAndTruncateAfter(
-    user.id,
-    conversationId,
-    messageId,
-    input.text,
-  );
+  await messages.editUserMessageAndTruncateAfter(user.id, conversationId, messageId, input.text);
 
   const chat = new ChatService(db, bucket);
   const gen = chat.streamTurn({

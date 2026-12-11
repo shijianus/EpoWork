@@ -242,64 +242,192 @@ describe("durable desktop acceptance ledger", () => {
   it("persists the exact dispatch before transport and retains partial usage across restart", () => {
     const { store, file, input } = fixture();
     store.begin(input);
-    store.dispatch("openai", input.operationId, { dispatchId: "dsp_one", providerId: "openai", usage: { state: "UNKNOWN" } });
-    expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({ blocked: true, receipts: [{ dispatches: [{ dispatchId: "dsp_one", usage: { state: "UNKNOWN" } }] }] });
-    store.finish("openai", input.operationId, {
-      requests: 1, inputTokens: 0, outputTokens: 6, usageKnown: false, usageState: "PARTIAL",
-      dispatches: [{ dispatchId: "dsp_one", providerId: "openai", usage: { state: "PARTIAL", inputTokens: 0, outputTokens: 6 } }],
-    }, "stopped");
-    expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({ outputTokens: 6, blocked: true, receipts: [{ usageState: "PARTIAL" }] });
+    store.dispatch("openai", input.operationId, {
+      dispatchId: "dsp_one",
+      providerId: "openai",
+      usage: { state: "UNKNOWN" },
+    });
+    expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({
+      blocked: true,
+      receipts: [{ dispatches: [{ dispatchId: "dsp_one", usage: { state: "UNKNOWN" } }] }],
+    });
+    store.finish(
+      "openai",
+      input.operationId,
+      {
+        requests: 1,
+        inputTokens: 0,
+        outputTokens: 6,
+        usageKnown: false,
+        usageState: "PARTIAL",
+        dispatches: [
+          {
+            dispatchId: "dsp_one",
+            providerId: "openai",
+            usage: { state: "PARTIAL", inputTokens: 0, outputTokens: 6 },
+          },
+        ],
+      },
+      "stopped",
+    );
+    expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({
+      outputTokens: 6,
+      blocked: true,
+      receipts: [{ usageState: "PARTIAL" }],
+    });
     expect(() => store.begin({ ...input, operationId: "retry" })).toThrow("BUDGET_EXHAUSTED");
   });
   it("requires persisted known usage before another dispatch and refuses settlement that drops an attempt", () => {
     const { store, file, input } = fixture();
     store.begin(input);
-    const first = { dispatchId: "dsp_one", providerId: "openai" as const, usage: { state: "UNKNOWN" as const } };
+    const first = {
+      dispatchId: "dsp_one",
+      providerId: "openai" as const,
+      usage: { state: "UNKNOWN" as const },
+    };
     const second = { ...first, dispatchId: "dsp_two" };
     store.dispatch("openai", input.operationId, first);
     expect(() => store.dispatch("openai", input.operationId, second)).toThrow(/dispatch/);
-    const known = { ...first, usage: { state: "KNOWN" as const, inputTokens: 10, outputTokens: 2 } };
+    const known = {
+      ...first,
+      usage: { state: "KNOWN" as const, inputTokens: 10, outputTokens: 2 },
+    };
     store.progress("openai", input.operationId, {
-      requests: 1, inputTokens: 10, outputTokens: 2, usageKnown: true, usageState: "KNOWN", dispatches: [known],
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 2,
+      usageKnown: true,
+      usageState: "KNOWN",
+      dispatches: [known],
     });
     store.dispatch("openai", input.operationId, second);
-    expect(() => store.finish("openai", input.operationId, {
-      requests: 1, inputTokens: 10, outputTokens: 2, usageKnown: true, usageState: "KNOWN", dispatches: [known],
-    }, "completed")).toThrow(/settlement/);
+    expect(() =>
+      store.finish(
+        "openai",
+        input.operationId,
+        {
+          requests: 1,
+          inputTokens: 10,
+          outputTokens: 2,
+          usageKnown: true,
+          usageState: "KNOWN",
+          dispatches: [known],
+        },
+        "completed",
+      ),
+    ).toThrow(/settlement/);
     const unknown = { ...second, usage: { state: "UNKNOWN" as const } };
-    store.finish("openai", input.operationId, {
-      requests: 2, inputTokens: 10, outputTokens: 2, usageKnown: false, usageState: "PARTIAL", dispatches: [known, unknown],
-    }, "failed");
-    expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({ requests: 2, inputTokens: 10, outputTokens: 2, blocked: true });
+    store.finish(
+      "openai",
+      input.operationId,
+      {
+        requests: 2,
+        inputTokens: 10,
+        outputTokens: 2,
+        usageKnown: false,
+        usageState: "PARTIAL",
+        dispatches: [known, unknown],
+      },
+      "failed",
+    );
+    expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({
+      requests: 2,
+      inputTokens: 10,
+      outputTokens: 2,
+      blocked: true,
+    });
   });
   it("keeps the pending operation when a dispatch write fails and never acknowledges it as persisted", () => {
     const { store, file, input } = fixture();
     store.begin(input);
     const before = fs.readFileSync(file, "utf8");
-    const failure = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => { throw new Error("offline disk failure"); });
+    const failure = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+      throw new Error("offline disk failure");
+    });
     try {
-      expect(() => store.dispatch("openai", input.operationId, { dispatchId: "dsp_one", providerId: "openai", usage: { state: "UNKNOWN" } })).toThrow("offline disk failure");
+      expect(() =>
+        store.dispatch("openai", input.operationId, {
+          dispatchId: "dsp_one",
+          providerId: "openai",
+          usage: { state: "UNKNOWN" },
+        }),
+      ).toThrow("offline disk failure");
       expect(fs.readFileSync(file, "utf8")).toBe(before);
       expect(() => store.begin({ ...input, operationId: "retry" })).toThrow(/one acceptance/i);
-      expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({ blocked: true, usageKnown: false });
-    } finally { failure.mockRestore(); }
+      expect(new DesktopAcceptanceStore(file).list()[0]).toMatchObject({
+        blocked: true,
+        usageKnown: false,
+      });
+    } finally {
+      failure.mockRestore();
+    }
   });
   it("refuses fabricated known totals and response identities outside persisted dispatches", () => {
     const { store, input } = fixture();
     store.begin(input);
-    const dispatch = { dispatchId: "dsp_one", providerId: "openai" as const, usage: { state: "UNKNOWN" as const } };
+    const dispatch = {
+      dispatchId: "dsp_one",
+      providerId: "openai" as const,
+      usage: { state: "UNKNOWN" as const },
+    };
     store.dispatch("openai", input.operationId, dispatch);
-    expect(() => store.finish("openai", input.operationId, {
-      requests: 1, inputTokens: 1, outputTokens: 1, usageKnown: true, usageState: "KNOWN", dispatches: [dispatch],
-    }, "completed")).toThrow(/settlement/);
-    const known = { ...dispatch, usage: { state: "KNOWN" as const, inputTokens: 1, outputTokens: 1 } };
-    expect(() => store.finish("openai", input.operationId, {
-      requests: 1, inputTokens: 1, outputTokens: 1, usageKnown: true, usageState: "KNOWN", dispatches: [known],
-      nativeResponseIds: [{ providerId: "openai", kind: "response", id: "response_fixture", dispatchId: "dsp_unrelated" }],
-    }, "completed")).toThrow(/matching provider dispatch/);
-    expect(() => store.finish("openai", input.operationId, {
-      requests: 0, inputTokens: 0, outputTokens: 0, usageKnown: true, usageState: "NOT_DISPATCHED", dispatches: [],
-    }, "REFUSED_BEFORE_REQUEST")).toThrow(/dispatches/);
+    expect(() =>
+      store.finish(
+        "openai",
+        input.operationId,
+        {
+          requests: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          usageKnown: true,
+          usageState: "KNOWN",
+          dispatches: [dispatch],
+        },
+        "completed",
+      ),
+    ).toThrow(/settlement/);
+    const known = {
+      ...dispatch,
+      usage: { state: "KNOWN" as const, inputTokens: 1, outputTokens: 1 },
+    };
+    expect(() =>
+      store.finish(
+        "openai",
+        input.operationId,
+        {
+          requests: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          usageKnown: true,
+          usageState: "KNOWN",
+          dispatches: [known],
+          nativeResponseIds: [
+            {
+              providerId: "openai",
+              kind: "response",
+              id: "response_fixture",
+              dispatchId: "dsp_unrelated",
+            },
+          ],
+        },
+        "completed",
+      ),
+    ).toThrow(/matching provider dispatch/);
+    expect(() =>
+      store.finish(
+        "openai",
+        input.operationId,
+        {
+          requests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          usageKnown: true,
+          usageState: "NOT_DISPATCHED",
+          dispatches: [],
+        },
+        "REFUSED_BEFORE_REQUEST",
+      ),
+    ).toThrow(/dispatches/);
   });
   it("requires agent round counts and validates receipt timestamps on restart", () => {
     const { store, file, input, grant } = fixture();
