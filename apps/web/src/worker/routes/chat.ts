@@ -67,27 +67,30 @@ const RegenerateSchema = z.object({
 
 function createSseResponse(streamGen: AsyncGenerator<unknown>, signal: AbortSignal): Response {
   const encoder = new TextEncoder();
+  let cancelled = false;
   const stream = new ReadableStream({
     async start(controller) {
       const send = (payload: unknown) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        if (cancelled || signal.aborted) return;
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); }
+        catch { cancelled = true; }
       };
       try {
-        for await (const event of streamGen) {
-          if (signal.aborted) break;
-          send(event);
-        }
+        // Drain after HTTP abort so the generator's usage settlement finishes.
+        for await (const event of streamGen) send(event);
       } catch (err) {
-        if (!signal.aborted) {
-          send({
-            type: "error",
-            code: err instanceof AppError ? err.code : "UPSTREAM_ERROR",
-            message: err instanceof Error ? err.message : "Streaming error",
-          });
-        }
+        send({
+          type: "error",
+          code: err instanceof AppError ? err.code : "UPSTREAM_ERROR",
+          message: err instanceof Error ? err.message : "Streaming error",
+        });
       } finally {
-        controller.close();
+        if (!cancelled) controller.close();
       }
+    },
+    async cancel() {
+      cancelled = true;
+      await streamGen.return(undefined);
     },
   });
 
@@ -267,7 +270,9 @@ chatRoutes.patch("/conversations/:id/messages/:messageId", async (c) => {
     throw new AppError("NOT_FOUND", "Conversation not found", 404);
   }
 
-  await new MessageRepository(db).editUserMessageAndTruncateAfter(
+  const messages = new MessageRepository(db);
+  await messages.assertSendable(user.id, conversationId);
+  await messages.editUserMessageAndTruncateAfter(
     user.id,
     conversationId,
     messageId,
@@ -308,6 +313,7 @@ chatRoutes.post("/conversations/:id/regenerate", async (c) => {
   }
 
   const msgRepo = new MessageRepository(db);
+  await msgRepo.assertSendable(user.id, conversationId);
   await msgRepo.removeTrailingAssistantMessages(user.id, conversationId);
   const remaining = await msgRepo.listByConversation(user.id, conversationId);
   const lastUser = [...remaining].reverse().find((m) => m.role === "user");

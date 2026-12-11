@@ -7,7 +7,15 @@ import {
   type R2BucketLike,
 } from "@ai-workspace/database";
 import { assertModelCapability } from "@ai-workspace/model-registry";
-import { ProviderRegistry } from "@ai-workspace/providers";
+import {
+  inspectUsage,
+  ProviderError,
+  ProviderRegistry,
+  sumUsage,
+  type NativeResponseId,
+  type ProviderDispatch,
+  type ProviderUsage,
+} from "@ai-workspace/providers";
 import type { ModelMessage } from "ai";
 import {
   ArtifactRepository,
@@ -28,6 +36,89 @@ function uint8ToBase64(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin);
+}
+
+function validatedUsage(value: ProviderUsage): ProviderUsage {
+  if (value.state === "NOT_DISPATCHED" &&
+      value.inputTokens === undefined && value.outputTokens === undefined &&
+      value.reasoningTokens === undefined) return { state: "NOT_DISPATCHED" };
+  return inspectUsage(value, value.state === "KNOWN");
+}
+
+/** Merge observations of the same counters without discarding a validated lower bound. */
+function mergeUsage(previous: ProviderUsage, observation: ProviderUsage): ProviderUsage {
+  const next = validatedUsage(observation);
+  if (previous.state === "NOT_DISPATCHED") return next;
+  if (next.state === "NOT_DISPATCHED") return { ...previous };
+  const merged: ProviderUsage = { state: next.state };
+  let decreased = false;
+  for (const key of ["inputTokens", "outputTokens", "reasoningTokens"] as const) {
+    const before = previous[key];
+    const after = next[key];
+    if (before !== undefined || after !== undefined)
+      merged[key] = Math.max(before ?? 0, after ?? 0);
+    if (next.state === "KNOWN" && before !== undefined && after !== undefined && after < before)
+      decreased = true;
+  }
+  merged.state = previous.state === "INVALID" || next.state === "INVALID" || decreased
+    ? "INVALID"
+    : next.state === "KNOWN" || previous.state === "KNOWN"
+      ? "KNOWN"
+      : merged.inputTokens !== undefined || merged.outputTokens !== undefined
+        ? "PARTIAL"
+        : "UNKNOWN";
+  return inspectUsage(merged, merged.state === "KNOWN");
+}
+
+/** Shared by Web and Desktop Chat; native dispatch objects may gain usage during iterator cleanup. */
+export class ChatUsageTracker {
+  private readonly observed = new Map<string, ProviderDispatch>();
+  private readonly lowerBounds = new Map<string, ProviderUsage>();
+  private aggregate: ProviderUsage = { state: "NOT_DISPATCHED" };
+
+  observeDispatch(dispatch: ProviderDispatch): void {
+    const prior = this.observed.get(dispatch.dispatchId);
+    if (prior && prior.providerId !== dispatch.providerId)
+      throw new Error("Provider dispatch identity changed.");
+    this.observed.set(dispatch.dispatchId, dispatch);
+    this.lowerBounds.set(dispatch.dispatchId, mergeUsage(
+      this.lowerBounds.get(dispatch.dispatchId) ?? { state: "NOT_DISPATCHED" }, dispatch.usage,
+    ));
+  }
+  observeTotal(usage: ProviderUsage): void {
+    this.aggregate = mergeUsage(this.aggregate, usage);
+  }
+  observeError(error: unknown): void {
+    if (!(error instanceof ProviderError)) return;
+    for (const dispatch of error.dispatches ?? []) this.observeDispatch(dispatch);
+    if (error.usage) this.observeTotal(error.usage);
+    else if (error.details?.partialUsage) {
+      const partial = inspectUsage(error.details.partialUsage, false);
+      const last = [...this.observed.values()].at(-1);
+      if (last) this.observeDispatch({ ...last, usage: partial });
+      else this.observeTotal(partial);
+    }
+  }
+  snapshot(): { usage: ProviderUsage; dispatches: ProviderDispatch[] } {
+    const dispatches = [...this.observed.values()].map((dispatch) => {
+      const usage = mergeUsage(this.lowerBounds.get(dispatch.dispatchId)!, dispatch.usage);
+      this.lowerBounds.set(dispatch.dispatchId, usage);
+      return { ...dispatch, usage: { ...usage } };
+    });
+    if (!dispatches.length) return { usage: { ...this.aggregate }, dispatches };
+    const summed = sumUsage(dispatches.map((dispatch) => dispatch.usage));
+    const usage: ProviderUsage = { ...summed };
+    for (const key of ["inputTokens", "outputTokens", "reasoningTokens"] as const) {
+      if (this.aggregate[key] !== undefined)
+        usage[key] = Math.max(usage[key] ?? 0, this.aggregate[key]!);
+    }
+    if (this.aggregate.state === "INVALID") usage.state = "INVALID";
+    // A total cannot resolve a native attempt whose usage is still unavailable.
+    if (summed.state !== "KNOWN" && usage.state !== "INVALID")
+      usage.state = usage.inputTokens !== undefined || usage.outputTokens !== undefined
+        ? "PARTIAL" : "UNKNOWN";
+    return { usage: validatedUsage(usage), dispatches };
+  }
 }
 
 export class ChatService {
@@ -154,6 +245,8 @@ export class ChatService {
       throw new AppError("NOT_FOUND", "Conversation not found", 404);
     }
 
+    await this.messages.assertSendable(input.userId, conv.id);
+    input.signal?.throwIfAborted();
     const providerId = (input.providerId ?? conv.provider_id) as ProviderId;
     const modelId = input.modelId ?? conv.model_id;
     const apiKey = await this.resolveApiKey(
@@ -218,21 +311,34 @@ export class ChatService {
       status: "streaming",
     });
 
-    yield {
-      type: "message.started",
-      messageId: assistantMsg.id,
-      conversationId: conv.id,
-      modelId,
-    };
-
     const startedAt = Date.now();
     let accumulatedText = "";
     let accumulatedReasoning = "";
     const toolCalls: StoredToolCall[] = [];
-    let usageTotals = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
-    let finalStatus: "completed" | "stopped" | "failed" = "completed";
+    const tracker = new ChatUsageTracker();
+    const nativeResponseIds: NativeResponseId[] = [];
+    let streamEnded = false;
+    let finished = false;
+    let failure: unknown;
+    let finalStatus: "completed" | "stopped" | "failed" = "stopped";
+    let evidence = tracker.snapshot();
+    const content = (): StoredMessageContent => ({
+      text: accumulatedText,
+      operationId: assistantMsg.id,
+      usage: evidence.usage,
+      usageState: evidence.usage.state,
+      usageKnown: ["KNOWN", "NOT_DISPATCHED"].includes(evidence.usage.state),
+      dispatches: evidence.dispatches,
+      nativeResponseIds,
+      ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
+      ...(toolCalls.length ? { toolCalls } : {}),
+      ...(failure ? { error: failure instanceof Error ? failure.message : "Model generation failed" } : {}),
+    });
 
     try {
+      yield {
+        type: "message.started", messageId: assistantMsg.id, conversationId: conv.id, modelId,
+      };
       const tools = buildChatTools({ enableWebSearch: input.enableWebSearch });
       for await (const chunk of this.providers.streamChat(providerId, {
         modelId,
@@ -244,94 +350,80 @@ export class ChatService {
         reasoningEffort: input.reasoningEffort,
         tools,
         signal: input.signal,
+        onDispatch: (dispatch) => tracker.observeDispatch(dispatch),
+        onResponseId: (identity) => nativeResponseIds.push(identity),
       })) {
-        if (chunk.type === "text-delta") {
+        if (chunk.type === "usage") {
+          tracker.observeDispatch(chunk.dispatch);
+          tracker.observeTotal(chunk.totalUsage);
+        } else if (chunk.type === "finish") {
+          tracker.observeTotal(chunk.usage);
+          finished = true;
+          if (chunk.finishReason !== "stop")
+            failure = new Error(`The model did not complete a text response (${chunk.finishReason}).`);
+        } else if (chunk.type === "text-delta") {
           accumulatedText += chunk.delta;
           yield { type: "message.delta", delta: chunk.delta };
         } else if (chunk.type === "reasoning-delta") {
           accumulatedReasoning += chunk.delta;
           yield { type: "reasoning.delta", delta: chunk.delta };
         } else if (chunk.type === "tool-call") {
-          toolCalls.push({
-            toolCallId: chunk.toolCallId,
-            toolName: chunk.toolName,
-            input: chunk.input,
-            status: "running",
-          });
-          yield {
-            type: "tool.call",
-            toolCallId: chunk.toolCallId,
-            toolName: chunk.toolName,
-            input: chunk.input,
-          };
+          toolCalls.push({ toolCallId: chunk.toolCallId, toolName: chunk.toolName, input: chunk.input, status: "running" });
+          yield { type: "tool.call", toolCallId: chunk.toolCallId, toolName: chunk.toolName, input: chunk.input };
         } else if (chunk.type === "tool-result") {
           const existing = toolCalls.find((tc) => tc.toolCallId === chunk.toolCallId);
-          if (existing) {
-            existing.output = chunk.output;
-            existing.status = "completed";
-          }
-          yield {
-            type: "tool.result",
-            toolCallId: chunk.toolCallId,
-            toolName: chunk.toolName,
-            output: chunk.output,
-          };
-        } else if (chunk.type === "finish") {
-          usageTotals = chunk.usage;
+          if (existing) { existing.output = chunk.output; existing.status = "completed"; }
+          yield { type: "tool.result", toolCallId: chunk.toolCallId, toolName: chunk.toolName, output: chunk.output };
         }
       }
-    } catch (err) {
-      if (input.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-        finalStatus = "stopped";
-      } else {
-        finalStatus = "failed";
-        await this.messages.updateContentAndStatus(
-          input.userId,
-          assistantMsg.id,
-          {
-            text: accumulatedText,
-            ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
-            ...(toolCalls.length > 0 ? { toolCalls } : {}),
-          },
-          "failed",
-        );
-        yield {
-          type: "error",
-          code: err instanceof AppError ? err.code : "UPSTREAM_ERROR",
-          message: err instanceof Error ? err.message : "Model generation failed",
-        };
-        return;
+      streamEnded = true;
+    } catch (error) {
+      tracker.observeError(error);
+      if (!input.signal?.aborted && !(error instanceof Error && error.name === "AbortError"))
+        failure = error;
+    } finally {
+      evidence = tracker.snapshot();
+      if (streamEnded && !input.signal?.aborted &&
+          (!finished || evidence.usage.state !== "KNOWN" || !accumulatedText.trim()))
+        failure ??= new Error("The model ended without a complete text response and reported usage.");
+      finalStatus = failure ? "failed" : !streamEnded || input.signal?.aborted ? "stopped" : "completed";
+      const persistenceErrors: unknown[] = [];
+      // Persist usage independently of message/title writes. It is safe to repeat this stable ID.
+      try {
+        await this.usage.record({
+          userId: input.userId, providerId, modelId, operationType: "chat", operationId: assistantMsg.id,
+          inputTokens: evidence.usage.inputTokens ?? 0,
+          outputTokens: evidence.usage.outputTokens ?? 0,
+          reasoningTokens: evidence.usage.reasoningTokens,
+          latencyMs: Date.now() - startedAt,
+        });
+      } catch (error) { persistenceErrors.push(error); }
+      try { await this.conversations.touch(input.userId, conv.id); }
+      catch (error) { persistenceErrors.push(error); }
+      try {
+        await this.messages.updateContentAndStatus(input.userId, assistantMsg.id,
+          { ...content(), ...(persistenceErrors.length ? { persistenceError: true, error: "Chat settlement persistence failed; review storage before retrying." } : {}) },
+          persistenceErrors.length ? "failed" : finalStatus);
+      } catch (error) {
+        persistenceErrors.push(error);
+        try {
+          await this.messages.updateContentAndStatus(input.userId, assistantMsg.id,
+            { ...content(), persistenceError: true, error: "Chat settlement persistence failed; review storage before retrying." }, "failed");
+        } catch (retryError) { persistenceErrors.push(retryError); }
       }
+      if (persistenceErrors.length)
+        throw new AggregateError(persistenceErrors, "Chat settlement persistence failed; review storage before retrying.");
     }
 
-    await this.messages.updateContentAndStatus(
-      input.userId,
-      assistantMsg.id,
-      {
-        text: accumulatedText,
-        ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
-        ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      },
-      finalStatus === "stopped" ? "stopped" : "completed",
-    );
-    await this.conversations.touch(input.userId, conv.id);
-
-    await this.usage.record({
-      userId: input.userId,
-      providerId,
-      modelId,
-      operationType: "chat",
-      inputTokens: usageTotals.inputTokens,
-      outputTokens: usageTotals.outputTokens,
-      reasoningTokens: usageTotals.reasoningTokens,
-      latencyMs: Date.now() - startedAt,
-    });
-
+    if (failure) yield {
+      type: "error", code: failure instanceof AppError ? failure.code : "UPSTREAM_ERROR",
+      message: failure instanceof Error ? failure.message : "Model generation failed",
+    };
     yield {
-      type: "message.completed",
-      messageId: assistantMsg.id,
-      status: finalStatus === "stopped" ? "stopped" : "completed",
-      usage: usageTotals,
+      type: "message.completed", messageId: assistantMsg.id, status: finalStatus,
+      usage: evidence.usage, usageState: evidence.usage.state,
+      usageKnown: ["KNOWN", "NOT_DISPATCHED"].includes(evidence.usage.state),
+      dispatches: evidence.dispatches, nativeResponseIds,
     };
   }
 }

@@ -10,10 +10,14 @@ import {
   type D1PreparedStatementLike,
   type R2BucketLike,
 } from "@ai-workspace/database";
-import { ProviderRegistry, type NormalizedStreamEvent } from "@ai-workspace/providers";
-import { describe, expect, it } from "vitest";
+import {
+  ProviderError, ProviderRegistry, type NormalizedStreamEvent, type ProviderDispatch,
+  type ProviderStreamRequest, type ProviderUsage,
+} from "@ai-workspace/providers";
+import { describe, expect, it, vi } from "vitest";
 import {
   ChatService,
+  ChatUsageTracker,
   ConversationRepository,
   MessageRepository,
   UsageRepository,
@@ -111,6 +115,95 @@ function createMemoryR2(): R2BucketLike {
   };
 }
 
+describe("Chat usage settlement failures", () => {
+  async function setup(registry: ProviderRegistry) {
+    const db = createSqliteD1();
+    const user = await new UserRepository(db).create({ email: "settlement@example.com", displayName: "Settlement", passwordHash: "offline", passwordSalt: "offline" });
+    const conversation = await new ConversationRepository(db).create({ userId: user.id, title: "Settlement", providerId: "openai", modelId: "gpt-6.1-sol" });
+    return { db, user, conversation, chat: new ChatService(db, createMemoryR2(), registry),
+      input: { userId: user.id, conversationId: conversation.id, prompt: "offline settlement", masterKeyHex: TEST_MASTER_KEY,
+        envFallbackKeys: { openai: "offline-fixture-key" } } };
+  }
+  class SettlementRegistry extends ProviderRegistry {
+    constructor(private readonly reported: ProviderUsage, private readonly reject = false) { super(); }
+    override async *streamChat(_id: "openai" | "anthropic" | "google", req: ProviderStreamRequest): AsyncGenerator<NormalizedStreamEvent> {
+      const dispatch: ProviderDispatch = { dispatchId: "dsp_settlement", providerId: "openai", usage: { state: "UNKNOWN" } };
+      await req.onDispatch?.(dispatch);
+      try {
+        yield { type: "text-delta", delta: "Partial answer" };
+        req.signal?.throwIfAborted();
+        dispatch.usage = this.reported;
+        if (this.reject) {
+          const error = new ProviderError("openai", new Error("offline failure"));
+          error.usage = this.reported; error.dispatches = [dispatch]; throw error;
+        }
+        yield { type: "usage", dispatch, totalUsage: this.reported };
+        yield { type: "finish", finishReason: "stop", usage: this.reported };
+      } finally { dispatch.usage = this.reported; }
+    }
+  }
+  it("keeps valid input-only lower bounds on provider error and refuses another send", async () => {
+    const f = await setup(new SettlementRegistry({ state: "PARTIAL", inputTokens: 17 }, true));
+    const events = [];
+    for await (const event of f.chat.streamTurn(f.input)) events.push(event);
+    const rows = await new MessageRepository(f.db).listByConversation(f.user.id, f.conversation.id);
+    expect(rows.at(-1)?.status).toBe("failed");
+    expect(JSON.parse(rows.at(-1)!.content_json)).toMatchObject({ usage: { state: "PARTIAL", inputTokens: 17 }, usageKnown: false, usageState: "PARTIAL", dispatches: [{ dispatchId: "dsp_settlement" }] });
+    expect(await new UsageRepository(f.db).listByUser(f.user.id)).toEqual([expect.objectContaining({ input_tokens: 17, output_tokens: 0 })]);
+    expect(events.some(event => event.type === "error")).toBe(true);
+    await expect(f.chat.streamTurn(f.input).next()).rejects.toThrow(/unresolved/);
+  });
+  for (const stop of ["abort", "return"] as const) it(`settles ${stop} after iterator cleanup without inventing zero completion`, async () => {
+    const f = await setup(new SettlementRegistry({ state: "PARTIAL", inputTokens: 0, outputTokens: 4 }));
+    const controller = new AbortController();
+    const generator = f.chat.streamTurn({ ...f.input, signal: controller.signal });
+    expect((await generator.next()).value).toMatchObject({ type: "message.started" });
+    expect((await generator.next()).value).toMatchObject({ type: "message.delta" });
+    if (stop === "abort") {
+      controller.abort();
+      while (!(await generator.next()).done) { /* Drain the final settlement. */ }
+    } else await generator.return(undefined);
+    const rows = await new MessageRepository(f.db).listByConversation(f.user.id, f.conversation.id);
+    expect(rows.at(-1)?.status).toBe("stopped");
+    expect(JSON.parse(rows.at(-1)!.content_json).usage).toEqual({ state: "PARTIAL", inputTokens: 0, outputTokens: 4 });
+    expect(await new UsageRepository(f.db).listByUser(f.user.id)).toEqual([expect.objectContaining({ input_tokens: 0, output_tokens: 4 })]);
+  });
+  for (const target of ["usage", "touch", "message"] as const) it(`preserves evidence and rejects success when ${target} persistence fails`, async () => {
+    const f = await setup(new SettlementRegistry({ state: "KNOWN", inputTokens: 12, outputTokens: 8 }));
+    const injected = new Error(`offline ${target} write failed`);
+    const spy = target === "usage" ? vi.spyOn(UsageRepository.prototype, "record").mockRejectedValueOnce(injected)
+      : target === "touch" ? vi.spyOn(ConversationRepository.prototype, "touch").mockRejectedValueOnce(injected)
+        : vi.spyOn(MessageRepository.prototype, "updateContentAndStatus").mockRejectedValueOnce(injected);
+    try {
+      const events = [];
+      await expect((async () => { for await (const event of f.chat.streamTurn(f.input)) events.push(event); })()).rejects.toThrow(/persistence failed/);
+      expect(events.some(event => event.type === "message.completed")).toBe(false);
+      const rows = await new MessageRepository(f.db).listByConversation(f.user.id, f.conversation.id);
+      expect(rows.at(-1)?.status).toBe("failed");
+      expect(JSON.parse(rows.at(-1)!.content_json)).toMatchObject({ persistenceError: true, usage: { state: "KNOWN", inputTokens: 12, outputTokens: 8 } });
+      await expect(f.chat.streamTurn(f.input).next()).rejects.toThrow(/unresolved/);
+      if (target !== "usage") expect(await new UsageRepository(f.db).listByUser(f.user.id)).toHaveLength(1);
+    } finally { spy.mockRestore(); }
+  });
+  it("updates one stable usage row while retaining monotone lower bounds", async () => {
+    const f = await setup(new SettlementRegistry({ state: "KNOWN", inputTokens: 0, outputTokens: 0 }));
+    const repo = new UsageRepository(f.db);
+    const input = { userId: f.user.id, providerId: "openai" as const, modelId: "gpt-6.1-sol", operationType: "chat" as const, operationId: "same-message" };
+    await repo.record({ ...input, inputTokens: 3, outputTokens: 1 });
+    await repo.record({ ...input, inputTokens: 3, outputTokens: 7 });
+    await repo.record({ ...input, inputTokens: 0, outputTokens: 0 });
+    expect(await repo.listByUser(f.user.id)).toEqual([expect.objectContaining({ input_tokens: 3, output_tokens: 7 })]);
+  });
+  it("does not lose earlier successful requests when a later request is partial", () => {
+    const tracker = new ChatUsageTracker();
+    tracker.observeDispatch({ dispatchId: "dsp_first", providerId: "openai", usage: { state: "KNOWN", inputTokens: 5, outputTokens: 2 } });
+    const second: ProviderDispatch = { dispatchId: "dsp_second", providerId: "openai", usage: { state: "UNKNOWN" } };
+    tracker.observeDispatch(second);
+    second.usage = { state: "PARTIAL", inputTokens: 7 };
+    expect(tracker.snapshot().usage).toEqual({ state: "PARTIAL", inputTokens: 12, outputTokens: 2 });
+  });
+});
+
 describe("chat-core persistence, isolation, streaming, edit & stop", () => {
   it("isolates conversations across users, edits messages with truncation, and records stopped partial turns + usage", async () => {
     const db = createSqliteD1();
@@ -144,17 +237,21 @@ describe("chat-core persistence, isolation, streaming, edit & stop", () => {
     class FakeStreamProviderRegistry extends ProviderRegistry {
       override async *streamChat(
         _providerId: "openai" | "anthropic" | "google",
-        req: { signal?: AbortSignal },
+        req: ProviderStreamRequest,
       ): AsyncGenerator<NormalizedStreamEvent> {
+        const dispatch: ProviderDispatch = { dispatchId: "dsp_fixture", providerId: "openai", usage: { state: "UNKNOWN" } };
+        await req.onDispatch?.(dispatch);
         yield { type: "text-delta", delta: "Hello " };
         if (req.signal?.aborted) {
           throw new DOMException("Aborted", "AbortError");
         }
         yield { type: "text-delta", delta: "world!" };
+        dispatch.usage = { state: "KNOWN", inputTokens: 12, outputTokens: 8, reasoningTokens: 0 };
+        yield { type: "usage", dispatch, totalUsage: dispatch.usage };
         yield {
           type: "finish",
           finishReason: "stop",
-          usage: { inputTokens: 12, outputTokens: 8, reasoningTokens: 0 },
+          usage: dispatch.usage,
         };
       }
     }

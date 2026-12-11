@@ -462,7 +462,7 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
     await work.click();
     await openResult.click();
     await page.getByRole("button", { name: "Keep editing", exact: true }).click();
-    await expect(editor).toHaveValue("Unsaved in the other project");
+    await expect.poll(() => editor.locator(".cm-line").allTextContents()).toEqual(["Unsaved in the other project"]);
     await work.click();
     await openResult.click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
@@ -470,14 +470,22 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       page.getByRole("heading", { name: "Offline real tool project", exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "src/index.mjs", exact: true }).click();
-    await expect(editor).toHaveValue(expected);
+    await expect.poll(() => editor.locator(".cm-line").allTextContents()).toEqual(expected.split("\n"));
+    const sameProjectDraft = "Unsaved in the same project\n";
+    await editor.fill(sameProjectDraft);
+    await work.click();
+    await openResult.click();
+    await expect.poll(() => editor.locator(".cm-line").allTextContents()).toEqual(sameProjectDraft.split("\n"));
+    expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"), "utf8")).toBe(expected);
+    await expect(page.getByRole("button", { name: "Discard changes", exact: true })).toHaveCount(0);
+    await editor.fill(expected);
     await page.getByRole("button", { name: "package.json", exact: true }).click();
     const manifestEditor = page.getByRole("textbox", { name: "Edit package.json", exact: true });
-    const beforeRefresh = await manifestEditor.inputValue();
+    const beforeRefresh = (await manifestEditor.locator(".cm-line").allTextContents()).join("\n");
     await work.click();
     fs.appendFileSync(path.join(desktop.projectDir, "package.json"), "\n");
     await openResult.click();
-    await expect(manifestEditor).toHaveValue(`${beforeRefresh}\n`);
+    await expect.poll(() => manifestEditor.locator(".cm-line").allTextContents()).toEqual(`${beforeRefresh}\n`.split("\n"));
     await work.click();
     await page.getByRole("button", { name: "Send results to Chat", exact: true }).click();
     await expect(page.getByRole("button", { name: "Chat", exact: true })).toHaveAttribute(

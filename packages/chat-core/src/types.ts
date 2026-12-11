@@ -1,4 +1,5 @@
 import type { ProviderId } from "@ai-workspace/contracts";
+import type { NativeResponseId, ProviderDispatch, ProviderUsage, UsageState } from "@ai-workspace/providers";
 
 export interface StoredAttachmentRef {
   artifactId: string;
@@ -20,6 +21,11 @@ export interface StoredMessageContent {
   operationId?: string;
   operationMode?: "send" | "edit" | "regenerate";
   usageKnown?: boolean;
+  usage?: ProviderUsage;
+  usageState?: UsageState;
+  dispatches?: ProviderDispatch[];
+  nativeResponseIds?: NativeResponseId[];
+  persistenceError?: boolean;
   error?: string;
   sourceRunId?: string;
   sourceProjectId?: string;
@@ -105,7 +111,11 @@ export type ChatSseEvent =
   | {
       type: "message.completed";
       messageId: string;
-      status: "completed" | "stopped";
-      usage: { inputTokens: number; outputTokens: number; reasoningTokens: number };
+      status: "completed" | "stopped" | "failed";
+      usage: ProviderUsage;
+      usageState: UsageState;
+      usageKnown: boolean;
+      dispatches: ProviderDispatch[];
+      nativeResponseIds: NativeResponseId[];
     }
   | { type: "error"; code: string; message: string };

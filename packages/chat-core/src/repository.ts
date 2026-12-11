@@ -9,6 +9,11 @@ import type {
   UsageRecordRow,
 } from "./types.js";
 
+function requireWrite(result: { success: boolean; meta?: { changes?: number } }): void {
+  if (!result.success || result.meta?.changes === 0)
+    throw new AppError("INTERNAL_ERROR", "Chat persistence failed; review storage before retrying", 500);
+}
+
 export class ConversationRepository {
   constructor(private readonly db: D1DatabaseLike) {}
 
@@ -126,10 +131,11 @@ export class ConversationRepository {
   }
 
   async touch(userId: string, conversationId: string): Promise<void> {
-    await this.db
+    const result = await this.db
       .prepare("UPDATE conversations SET updated_at = ? WHERE id = ? AND user_id = ?")
       .bind(new Date().toISOString(), conversationId, userId)
       .run();
+    requireWrite(result);
   }
 
   async deleteForUser(userId: string, conversationId: string): Promise<boolean> {
@@ -154,6 +160,19 @@ export class MessageRepository {
       .bind(conversationId, userId, FREE_TIER_BUDGETS.MAX_LIST_LIMIT)
       .all<MessageRow>();
     return res.results.reverse();
+  }
+
+  async assertSendable(userId: string, conversationId: string): Promise<void> {
+    const result = await this.db
+      .prepare("SELECT content_json, status FROM messages WHERE conversation_id = ? AND user_id = ? AND role = 'assistant'")
+      .bind(conversationId, userId)
+      .all<Pick<MessageRow, "content_json" | "status">>();
+    for (const message of result.results) {
+      const content = JSON.parse(message.content_json) as StoredMessageContent;
+      if (message.status === "streaming" || content.persistenceError ||
+          (content.usage !== undefined && !["KNOWN", "NOT_DISPATCHED"].includes(content.usage.state)))
+        throw new AppError("CONFLICT", "Previous Chat usage or persistence is unresolved; review storage before sending again", 409);
+    }
   }
 
   /** Load the exact bounded context that survives an edit or regeneration, before truncating it. */
@@ -204,7 +223,7 @@ export class MessageRepository {
     const status = input.status ?? "completed";
     const contentJson = JSON.stringify(input.content);
 
-    await this.db
+    const write = await this.db
       .prepare(
         `INSERT INTO messages (id, conversation_id, user_id, role, content_json, model_id, status, seq, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -221,6 +240,7 @@ export class MessageRepository {
         now,
       )
       .run();
+    requireWrite(write);
 
     return {
       id,
@@ -241,10 +261,11 @@ export class MessageRepository {
     content: StoredMessageContent,
     status: "streaming" | "completed" | "stopped" | "failed",
   ): Promise<void> {
-    await this.db
+    const result = await this.db
       .prepare("UPDATE messages SET content_json = ?, status = ? WHERE id = ? AND user_id = ?")
       .bind(JSON.stringify(content), status, messageId, userId)
       .run();
+    requireWrite(result);
   }
 
   /**
@@ -393,17 +414,31 @@ export class UsageRepository {
     providerId: ProviderId;
     modelId: string;
     operationType: "chat" | "work" | "studio";
+    /** Stable operation/message identity makes repeated settlement update the same evidence row. */
+    operationId?: string;
     inputTokens: number;
     outputTokens: number;
     reasoningTokens?: number;
     latencyMs?: number;
   }): Promise<UsageRecordRow> {
-    const id = createId("usg");
+    for (const count of [input.inputTokens, input.outputTokens, input.reasoningTokens ?? 0])
+      if (!Number.isSafeInteger(count) || count < 0)
+        throw new AppError("INTERNAL_ERROR", "Invalid Chat usage evidence", 500);
+    const id = input.operationId
+      ? `usg_${input.operationType}_${input.userId}_${input.operationId}`
+      : createId("usg");
     const now = new Date().toISOString();
-    await this.db
+    const result = await this.db
       .prepare(
         `INSERT INTO usage_records (id, user_id, provider_id, model_id, operation_type, input_tokens, output_tokens, reasoning_tokens, latency_ms, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           input_tokens = MAX(usage_records.input_tokens, excluded.input_tokens),
+           output_tokens = MAX(usage_records.output_tokens, excluded.output_tokens),
+           reasoning_tokens = MAX(usage_records.reasoning_tokens, excluded.reasoning_tokens),
+           latency_ms = MAX(COALESCE(usage_records.latency_ms, 0), COALESCE(excluded.latency_ms, 0))
+         WHERE usage_records.user_id = excluded.user_id AND usage_records.provider_id = excluded.provider_id
+           AND usage_records.model_id = excluded.model_id AND usage_records.operation_type = excluded.operation_type`,
       )
       .bind(
         id,
@@ -418,19 +453,11 @@ export class UsageRepository {
         now,
       )
       .run();
-
-    return {
-      id,
-      user_id: input.userId,
-      provider_id: input.providerId,
-      model_id: input.modelId,
-      operation_type: input.operationType,
-      input_tokens: input.inputTokens,
-      output_tokens: input.outputTokens,
-      reasoning_tokens: input.reasoningTokens ?? 0,
-      latency_ms: input.latencyMs ?? null,
-      created_at: now,
-    };
+    requireWrite(result);
+    const saved = await this.db.prepare("SELECT * FROM usage_records WHERE id = ? AND user_id = ?")
+      .bind(id, input.userId).first<UsageRecordRow>();
+    if (!saved) throw new AppError("INTERNAL_ERROR", "Chat usage persistence failed", 500);
+    return saved;
   }
 
   async listByUser(userId: string, limit = 30): Promise<UsageRecordRow[]> {

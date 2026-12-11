@@ -4,6 +4,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  ChatUsageTracker,
   ConversationRepository,
   MessageRepository,
   UsageRepository,
@@ -39,6 +40,8 @@ import {
   ProviderError,
   ProviderRegistry,
   type NativeResponseId,
+  type ProviderDispatch,
+  type UsageState,
 } from "@ai-workspace/providers";
 import { createId, createLogger, FREE_TIER_BUDGETS, redactString } from "@ai-workspace/shared";
 import {
@@ -327,15 +330,15 @@ app
     const settleRun = (runId: string, error?: Error) => {
       const providerId = runProviders.get(runId);
       if (providerId && acceptanceRuns.delete(runId)) {
+        const progress = runUsage.get(runId);
         try {
           acceptanceStore.finish(
             providerId,
             runId,
-            {
-              ...(runUsage.get(runId) ?? { requests: 0, inputTokens: 0, outputTokens: 0 }),
-              usageKnown: false,
-            },
+            progress ?? { requests: 0, inputTokens: 0, outputTokens: 0, toolRounds: 0,
+              usageKnown: false, usageState: "UNKNOWN" },
             "interrupted: final usage unavailable",
+            true,
           );
         } catch (ledgerError) {
           logger.error("Acceptance ledger requires review", { message: publicError(ledgerError) });
@@ -396,6 +399,33 @@ app
 
     async function onExecutorMessage(msg: WorkerOutboundMessage) {
       if (!msg || typeof msg !== "object") return;
+      if (msg.type === "provider.dispatch") {
+        let failure: string | undefined;
+        try {
+          const run = await runRepo.findById(msg.runId);
+          const providerId = runProviders.get(msg.runId);
+          if (!activeRuns.has(msg.runId) || !run || !providerId ||
+              cancellationRequests.has(msg.runId) || !["running", "starting"].includes(run.status) ||
+              msg.dispatch.providerId !== providerId)
+            throw new Error("Provider dispatch does not belong to an active authorized Run.");
+          if (acceptanceRuns.has(msg.runId))
+            await acceptanceStore.dispatch(providerId, msg.runId, msg.dispatch);
+          const previous = runUsage.get(msg.runId);
+          const dispatches = [...(previous?.dispatches ?? []), msg.dispatch];
+          runUsage.set(msg.runId, {
+            requests: dispatches.length, inputTokens: previous?.inputTokens ?? 0,
+            outputTokens: previous?.outputTokens ?? 0, toolRounds: previous?.toolRounds ?? 0,
+            usageKnown: false, usageState: "UNKNOWN", dispatches,
+          });
+        } catch (error) { failure = publicError(error); }
+        const child = executorChild;
+        if (!child?.connected) throw new Error("Executor disconnected before provider dispatch acknowledgement.");
+        child.send({ type: "provider.dispatch.ack", runId: msg.runId,
+          dispatchId: msg.dispatch.dispatchId, ok: failure === undefined,
+          ...(failure ? { error: failure } : {}) } satisfies WorkerInboundMessage);
+        if (failure) throw new Error(failure);
+        return;
+      }
       if (msg.type === "project.started") {
         const pending = pendingProjects.get(msg.requestId);
         if (!pending || pending.cancelling) return;
@@ -509,15 +539,23 @@ app
             [requests, inputTokens, outputTokens].every(
               (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
             )
-          )
-            runUsage.set(event.runId, {
+          ) {
+            const progress: AcceptanceUsage = {
               requests: requests as number,
               inputTokens: inputTokens as number,
               outputTokens: outputTokens as number,
               usageKnown: usageKnown === true,
+              usageState: event.payload.usageState as UsageState | undefined,
+              dispatches: event.payload.dispatches as ProviderDispatch[] | undefined,
+              nativeResponseIds: event.payload.nativeResponseIds as NativeResponseId[] | undefined,
               toolRounds:
                 typeof event.payload.toolRounds === "number" ? event.payload.toolRounds : undefined,
-            });
+            };
+            const providerId = runProviders.get(event.runId);
+            if (providerId && acceptanceRuns.has(event.runId))
+              acceptanceStore.progress(providerId, event.runId, progress);
+            runUsage.set(event.runId, progress);
+          }
         }
         if (event.type === "approval.required") {
           const run = await runRepo.findById(event.runId);
@@ -567,23 +605,30 @@ app
           });
         }
         const providerId = runProviders.get(msg.result.runId);
+        const settlement: AcceptanceUsage = {
+          requests: msg.result.requests ?? 0, toolRounds: msg.result.toolRounds ?? 0,
+          inputTokens: msg.result.inputTokens, outputTokens: msg.result.outputTokens,
+          usageKnown: msg.result.usageKnown === true,
+          usageState: msg.result.usageState,
+          dispatches: msg.result.dispatches,
+          nativeResponseIds: msg.result.nativeResponseIds,
+        };
+        runUsage.set(msg.result.runId, settlement);
         if (providerId) {
+          await usageRepo.record({
+            userId: LOCAL_DESKTOP_USER_ID, providerId, modelId: run.model_id,
+            operationType: "work", operationId: run.id,
+            inputTokens: settlement.inputTokens, outputTokens: settlement.outputTokens,
+          });
           if (acceptanceRuns.has(msg.result.runId)) {
             acceptanceStore.finish(
               providerId,
               msg.result.runId,
-              {
-                requests: msg.result.requests ?? 0,
-                toolRounds: msg.result.toolRounds ?? 0,
-                inputTokens: msg.result.inputTokens,
-                outputTokens: msg.result.outputTokens,
-                usageKnown: msg.result.usageKnown === true && run.status === msg.result.status,
-                nativeResponseIds: msg.result.nativeResponseIds,
-              },
+              settlement,
               msg.result.requests === 0 && msg.result.usageKnown === true
                 ? "REFUSED_BEFORE_REQUEST"
                 : run.status,
-              msg.result.budgetBlocked,
+              msg.result.budgetBlocked || run.status !== msg.result.status,
             );
             acceptanceRuns.delete(msg.result.runId);
           }
@@ -1212,7 +1257,10 @@ app
             id: message.id,
             role: message.role,
             content,
-            usage: content.usageKnown === false ? undefined : content.usage,
+            usage: content.usage,
+            usageState: content.usageState,
+            dispatches: content.dispatches,
+            nativeResponseIds: content.nativeResponseIds,
             usageKnown: content.usageKnown,
             modelId: message.model_id,
             status: message.status,
@@ -1274,6 +1322,7 @@ app
       try {
         const conv = await convRepo.findByIdForUser(LOCAL_DESKTOP_USER_ID, input.conversationId);
         if (!conv) throw new Error("Conversation not found.");
+        await msgRepo.assertSendable(LOCAL_DESKTOP_USER_ID, conv.id);
         const providerId = (input.providerId ?? conv.provider_id) as ProviderId;
         const modelId = input.modelId ?? conv.model_id;
         const model = assertModel(providerId, modelId);
@@ -1356,7 +1405,8 @@ app
           userId: LOCAL_DESKTOP_USER_ID,
           conversationId: conv.id,
           role: "assistant",
-          content: { text: "" },
+          content: { text: "", operationId: streamId, operationMode: mode, usageKnown: false,
+            usage: { state: "UNKNOWN" }, usageState: "UNKNOWN" },
           modelId,
           status: "streaming",
         });
@@ -1373,30 +1423,53 @@ app
           void (async () => {
             let text = "";
             let reasoning = "";
-            let usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
-            let usageKnown = false;
+            const tracker = new ChatUsageTracker();
             const nativeResponseIds: NativeResponseId[] = [];
             let failure: string | undefined;
+            let persistenceFailure = false;
+            let finished = false;
             let persistedAt = 0;
             const filterText = createStreamingRedactor(knownSecrets, safeText);
             const filterReasoning = createStreamingRedactor(knownSecrets, safeText);
+            const evidenceContent = () => {
+              const evidence = tracker.snapshot();
+              return {
+                text: safeText(text), operationId: streamId, operationMode: mode,
+                ...(reasoning ? { reasoning: safeText(reasoning) } : {}),
+                ...(failure ? { error: failure } : {}),
+                ...(persistenceFailure ? { persistenceError: true } : {}),
+                usage: evidence.usage, usageState: evidence.usage.state,
+                usageKnown: ["KNOWN", "NOT_DISPATCHED"].includes(evidence.usage.state),
+                dispatches: evidence.dispatches, nativeResponseIds,
+              };
+            };
             emit({ type: "message.started", messageId: assistant.id });
             try {
               for await (const part of providers.streamChat(providerId, {
-                modelId,
-                apiKey,
-                messages: modelMessages,
-                temperature: input.temperature,
-                reasoningEffort: input.reasoningEffort,
-                signal: controller.signal,
-                maxTokens,
-                maxRetries: 0,
-                maxSteps: 1,
-                timeoutMs,
+                modelId, apiKey, messages: modelMessages,
+                temperature: input.temperature, reasoningEffort: input.reasoningEffort,
+                signal: controller.signal, maxTokens, maxRetries: 0, maxSteps: 1, timeoutMs,
                 onResponseId: (identity) => nativeResponseIds.push(identity),
+                onDispatch: async (dispatch) => {
+                  try {
+                    if (reservedProvider) await acceptanceStore.dispatch(providerId, streamId, dispatch);
+                    tracker.observeDispatch(dispatch);
+                    await msgRepo.updateContentAndStatus(LOCAL_DESKTOP_USER_ID, assistant.id,
+                      evidenceContent(), "streaming");
+                  } catch (error) { persistenceFailure = true; throw error; }
+                },
               })) {
-                if (controller.signal.aborted) break;
-                if (part.type === "text-delta") {
+                if (part.type === "usage") {
+                  tracker.observeDispatch(part.dispatch);
+                  tracker.observeTotal(part.totalUsage);
+                } else if (part.type === "finish") {
+                  tracker.observeTotal(part.usage);
+                  finished = true;
+                  if (part.finishReason === "length")
+                    failure = "The model reached its output limit; the response is incomplete.";
+                  else if (part.finishReason !== "stop")
+                    failure = `The model did not complete a text response (${part.finishReason}).`;
+                } else if (part.type === "text-delta") {
                   text += part.delta;
                   const delta = filterText(part.delta);
                   if (delta) emit({ type: "message.delta", delta });
@@ -1404,106 +1477,92 @@ app
                   reasoning += part.delta;
                   const delta = filterReasoning(part.delta);
                   if (delta) emit({ type: "reasoning.delta", delta });
-                } else if (part.type === "finish") {
-                  usage = part.usage;
-                  usageKnown = true;
-                  if (part.finishReason === "length")
-                    failure = "The model reached its output limit; the response is incomplete.";
-                  else if (part.finishReason !== "stop")
-                    failure = `The model did not complete a text response (${part.finishReason}).`;
-                  acceptanceBudget?.recordUsage(usage);
                 }
                 if (text.length + reasoning.length > 4_000_000)
                   throw new Error("The response exceeded the desktop output limit.");
                 if (Date.now() - persistedAt > 250) {
-                  await msgRepo.updateContentAndStatus(
-                    LOCAL_DESKTOP_USER_ID,
-                    assistant.id,
-                    { text: safeText(text), reasoning: safeText(reasoning) },
-                    "streaming",
-                  );
-                  persistedAt = Date.now();
+                  try {
+                    await msgRepo.updateContentAndStatus(LOCAL_DESKTOP_USER_ID, assistant.id,
+                      evidenceContent(), "streaming");
+                    persistedAt = Date.now();
+                  } catch (error) { persistenceFailure = true; throw error; }
                 }
               }
             } catch (error) {
-              if (!controller.signal.aborted) failure = publicError(error);
+              tracker.observeError(error);
+              if (!controller.signal.aborted || persistenceFailure) failure = publicError(error);
             }
             try {
               const tailText = filterText("", true);
               const tailReasoning = filterReasoning("", true);
               if (tailText) emit({ type: "message.delta", delta: tailText });
               if (tailReasoning) emit({ type: "reasoning.delta", delta: tailReasoning });
-              const timedOut =
-                controller.signal.aborted &&
-                controller.signal.reason instanceof Error &&
+              const timedOut = controller.signal.aborted && controller.signal.reason instanceof Error &&
                 controller.signal.reason.message.includes("timed out");
               if (timedOut) failure = `The model request timed out after ${timeoutMs}ms.`;
-              if (!failure && !controller.signal.aborted && (!usageKnown || !text.trim()))
+              const evidence = tracker.snapshot();
+              const usageKnown = ["KNOWN", "NOT_DISPATCHED"].includes(evidence.usage.state);
+              if (!failure && !controller.signal.aborted &&
+                  (!finished || evidence.usage.state !== "KNOWN" || !text.trim()))
                 failure = "The model ended without a complete text response and reported usage.";
-              const budgetSnapshot = acceptanceBudget?.snapshot();
-              if (budgetSnapshot) {
-                acceptanceStore.finish(
-                  providerId,
-                  streamId,
-                  { ...budgetSnapshot, nativeResponseIds },
-                  failure ? "failed" : controller.signal.aborted ? "stopped" : "completed",
-                  budgetSnapshot.blocked,
-                );
+              if (acceptanceBudget?.hasPendingUsage() && evidence.dispatches.length) {
+                try {
+                  const measured = { ...evidence.usage,
+                    inputTokens: evidence.usage.inputTokens, outputTokens: evidence.usage.outputTokens };
+                  if (evidence.usage.state === "KNOWN") acceptanceBudget.recordUsage(measured);
+                  else acceptanceBudget.recordIncompleteUsage(measured);
+                } catch (error) { failure ??= publicError(error); }
               }
-              setProviderState(
-                providerId,
-                modelId,
-                budgetSnapshot?.blocked || (budgetSnapshot && !budgetSnapshot.usageKnown)
-                  ? "BUDGET_EXHAUSTED"
-                  : failure
-                    ? "REQUEST_FAILED"
-                    : controller.signal.aborted
-                      ? "REQUEST_FAILED"
-                      : "CONNECTION_OK",
-                failure ??
-                  (controller.signal.aborted
-                    ? "Generation stopped; usage may be unavailable."
-                    : undefined),
-              );
-              const status = failure
-                ? "failed"
-                : controller.signal.aborted
-                  ? "stopped"
-                  : "completed";
-              const content = {
-                text: safeText(text),
-                operationId: streamId,
-                operationMode: mode,
-                ...(failure ? { error: failure } : {}),
-                ...(reasoning ? { reasoning: safeText(reasoning) } : {}),
-                usage,
-                usageKnown,
-              };
-              await msgRepo.updateContentAndStatus(
-                LOCAL_DESKTOP_USER_ID,
-                assistant.id,
-                content,
-                status,
-              );
-              await convRepo.touch(LOCAL_DESKTOP_USER_ID, conv.id);
-              if (usageKnown)
+              const errors: unknown[] = [];
+              try {
                 await usageRepo.record({
-                  userId: LOCAL_DESKTOP_USER_ID,
-                  providerId,
-                  modelId,
-                  operationType: "chat",
-                  ...usage,
+                  userId: LOCAL_DESKTOP_USER_ID, providerId, modelId, operationType: "chat",
+                  operationId: assistant.id,
+                  inputTokens: evidence.usage.inputTokens ?? 0,
+                  outputTokens: evidence.usage.outputTokens ?? 0,
+                  reasoningTokens: evidence.usage.reasoningTokens,
                   latencyMs: Date.now() - startedAt,
                 });
+              } catch (error) { errors.push(error); }
+              try { await convRepo.touch(LOCAL_DESKTOP_USER_ID, conv.id); }
+              catch (error) { errors.push(error); }
+              if (errors.length) persistenceFailure = true;
+              if (persistenceFailure) failure = "Chat settlement persistence failed; review storage before retrying.";
+              let status: "completed" | "failed" | "stopped" = failure ? "failed" : controller.signal.aborted ? "stopped" : "completed";
+              try {
+                await msgRepo.updateContentAndStatus(LOCAL_DESKTOP_USER_ID, assistant.id,
+                  evidenceContent(), status);
+              } catch (error) { errors.push(error); persistenceFailure = true; }
+              const budgetSnapshot = acceptanceBudget?.snapshot();
+              if (reservedProvider && !persistenceFailure) {
+                try {
+                  const settlement: AcceptanceUsage = {
+                    requests: evidence.dispatches.length,
+                    inputTokens: evidence.usage.inputTokens ?? 0,
+                    outputTokens: evidence.usage.outputTokens ?? 0,
+                    usageKnown, usageState: evidence.usage.state,
+                    dispatches: evidence.dispatches, nativeResponseIds,
+                  };
+                  acceptanceStore.finish(providerId, streamId, settlement,
+                    evidence.dispatches.length ? status : "REFUSED_BEFORE_REQUEST", budgetSnapshot?.blocked);
+                } catch (error) { errors.push(error); persistenceFailure = true; }
+              }
+              if (persistenceFailure) {
+                status = "failed";
+                failure = "Chat settlement persistence failed; review storage before retrying.";
+                try {
+                  await msgRepo.updateContentAndStatus(LOCAL_DESKTOP_USER_ID, assistant.id,
+                    evidenceContent(), "failed");
+                } catch (error) { errors.push(error); }
+              }
+              setProviderState(providerId, modelId,
+                !usageKnown || budgetSnapshot?.blocked ? "BUDGET_EXHAUSTED" : failure || controller.signal.aborted ? "REQUEST_FAILED" : "CONNECTION_OK",
+                failure ?? (controller.signal.aborted ? "Generation stopped; review usage before retrying." : undefined));
               if (failure) emit({ type: "error", message: failure });
-              emit({
-                type: "message.completed",
-                messageId: assistant.id,
-                status,
-                usage,
-                usageKnown,
-                latencyMs: Date.now() - startedAt,
-              });
+              emit({ type: "message.completed", messageId: assistant.id, status,
+                usage: evidence.usage, usageState: evidence.usage.state, usageKnown,
+                dispatches: evidence.dispatches, nativeResponseIds, latencyMs: Date.now() - startedAt });
+              if (errors.length) throw new AggregateError(errors, failure);
             } finally {
               clearTimeout(timer);
               chatAborts.delete(streamId);
@@ -1518,15 +1577,16 @@ app
         });
         return { streamId };
       } catch (error) {
-        if (reservedProvider) {
-          acceptanceStore.finish(
-            reservedProvider,
-            streamId,
-            { requests: 0, inputTokens: 0, outputTokens: 0, usageKnown: true },
-            "REFUSED_BEFORE_REQUEST",
+        try {
+          if (reservedProvider) acceptanceStore.finish(
+            reservedProvider, streamId,
+            { requests: 0, inputTokens: 0, outputTokens: 0, usageKnown: true,
+              usageState: "NOT_DISPATCHED", dispatches: [] },
+            "REFUSED_BEFORE_REQUEST", true,
           );
+        } finally {
+          conversationStreams.delete(input.conversationId);
         }
-        conversationStreams.delete(input.conversationId);
         throw error;
       }
     }

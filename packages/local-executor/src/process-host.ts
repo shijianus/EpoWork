@@ -19,6 +19,7 @@ import {
 import { ProviderIdSchema, type AgentEvent, type ProviderId } from "@ai-workspace/contracts";
 import { createLoopbackTestProviders } from "@ai-workspace/agent-core";
 import { redactString } from "@ai-workspace/shared";
+type ProviderDispatch = NonNullable<AgentRunResult["dispatches"]>[number];
 import { LocalProjectExecutor, scaffoldLocalProject } from "./executor.js";
 
 export type ProjectOperation =
@@ -68,9 +69,11 @@ export type WorkerInboundMessage =
       userInitiated: true;
       timeoutMs?: number;
     } & ExecutionAuthorization)
+  | { type: "provider.dispatch.ack"; runId: string; dispatchId: string; ok: boolean; error?: string }
   | { type: "approve"; approvalId: string; decision: ApprovalDecision; binding?: ApprovalBinding }
   | { type: "cancel"; runId: string };
 export type WorkerOutboundMessage =
+  | { type: "provider.dispatch"; runId: string; dispatch: ProviderDispatch }
   | { type: "event"; event: AgentEvent }
   | { type: "done"; result: AgentRunResult }
   | { type: "error"; runId: string; message: string }
@@ -102,7 +105,12 @@ function validateBudget(value: unknown, name: string, maximum: number): void {
 }
 function validateEnvelope(raw: unknown): WorkerInboundMessage {
   if (!record(raw)) throw new Error("Invalid worker message");
-  if (raw.type === "approve") {
+  if (raw.type === "provider.dispatch.ack") {
+    requiredString(raw.runId, "runId", 200);
+    requiredString(raw.dispatchId, "dispatchId", 200);
+    if (typeof raw.ok !== "boolean") throw new Error("Invalid dispatch acknowledgement");
+    if (raw.error !== undefined) requiredString(raw.error, "dispatch error", 2000);
+  } else if (raw.type === "approve") {
     requiredString(raw.approvalId, "approvalId");
     if (raw.decision !== "approve_once" && raw.decision !== "reject")
       throw new Error("Invalid approval decision");
@@ -201,11 +209,31 @@ export function startWorkerMessageLoop(
   const active = new Map<string, ActiveWork>();
   const usedIds = new Set<string>();
   const projectQueues = new Map<string, Promise<void>>();
+  const dispatchAcks = new Map<string, { runId: string; settle: (error?: Error) => void }>();
   let closing = false;
   const send = (message: WorkerOutboundMessage) => {
     if (typeof process.send === "function" && process.connected)
       process.send(message, () => undefined);
   };
+  const awaitDispatch = (runId: string, dispatch: ProviderDispatch, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      if (dispatchAcks.has(dispatch.dispatchId)) throw new Error("Duplicate provider dispatch");
+      const settle = (error?: Error) => {
+        dispatchAcks.delete(dispatch.dispatchId);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        if (error) reject(error); else resolve();
+      };
+      const abort = () => settle(new DOMException("Provider dispatch cancelled before acknowledgement", "AbortError"));
+      const timer = setTimeout(() => settle(new Error("Provider dispatch persistence acknowledgement timed out")), 30_000);
+      dispatchAcks.set(dispatch.dispatchId, { runId, settle });
+      signal.addEventListener("abort", abort, { once: true });
+      if (typeof process.send !== "function" || !process.connected)
+        settle(new Error("Executor IPC disconnected before provider dispatch"));
+      else process.send({ type: "provider.dispatch", runId, dispatch } satisfies WorkerOutboundMessage,
+        (error) => { if (error) settle(error); });
+    });
   const remember = (id: string) => {
     if (active.has(id) || usedIds.has(id)) throw new Error("Duplicate run/request ID");
     if (usedIds.size >= 100_000) throw new Error("Host request limit reached; restart executor");
@@ -331,6 +359,12 @@ export function startWorkerMessageLoop(
         send({ type: "error", runId: raw.runId, message: safe });
       return;
     }
+    if (message.type === "provider.dispatch.ack") {
+      const pending = dispatchAcks.get(message.dispatchId);
+      if (pending?.runId === message.runId)
+        pending.settle(message.ok ? undefined : new Error(message.error ?? "Provider dispatch persistence refused"));
+      return;
+    }
     if (message.type === "approve") {
       approvals.resolve(message.approvalId, message.decision, message.binding);
       return;
@@ -387,6 +421,7 @@ export function startWorkerMessageLoop(
             const result = await agent.run({
               ...message,
               signal: work.controller.signal,
+              onDispatch: (dispatch) => awaitDispatch(message.runId, dispatch, work.controller.signal),
               onEvent: (event) => send({ type: "event", event }),
             });
             send({ type: "done", result });

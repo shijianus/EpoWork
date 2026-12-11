@@ -10,6 +10,8 @@ export interface WorkerRpcCrash {
 }
 export interface WorkerRpcClientOptions {
   onEvent?: (event: AgentEvent) => void;
+  /** Resolve only after the embedding host has persisted the dispatch boundary. */
+  onDispatch?: (runId: string, dispatch: NonNullable<AgentRunResult["dispatches"]>[number]) => Promise<void> | void;
   onDone?: (result: AgentRunResult) => void;
   onCrash?: (info: WorkerRpcCrash) => void;
 }
@@ -22,6 +24,7 @@ interface PendingRequest {
 export class WorkerRpcClient {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly runs = new Set<string>();
+  private readonly acceptanceRuns = new Set<string>();
   private unavailable = false;
   constructor(
     private readonly child: ChildProcess,
@@ -35,7 +38,20 @@ export class WorkerRpcClient {
   private readonly onMessage = (raw: unknown) => {
     if (!raw || typeof raw !== "object") return;
     const message = raw as WorkerOutboundMessage;
-    if (message.type === "project.result") {
+    if (message.type === "provider.dispatch") {
+      if (!this.runs.has(message.runId)) return;
+      void (async () => {
+        let error: string | undefined;
+        try {
+          if (this.acceptanceRuns.has(message.runId) && !this.options.onDispatch)
+            throw new Error("Acceptance dispatch persistence is unavailable");
+          await this.options.onDispatch?.(message.runId, message.dispatch);
+        } catch (caught) { error = caught instanceof Error ? caught.message : "Provider dispatch persistence failed"; }
+        this.send({ type: "provider.dispatch.ack", runId: message.runId,
+          dispatchId: message.dispatch.dispatchId, ok: error === undefined,
+          ...(error ? { error: error.slice(0, 2000) } : {}) });
+      })().catch((error: unknown) => this.fail(error instanceof Error ? error.message : "Provider dispatch acknowledgement failed"));
+    } else if (message.type === "project.result") {
       const pending = this.pending.get(message.requestId);
       if (!pending) return;
       this.pending.delete(message.requestId);
@@ -51,6 +67,7 @@ export class WorkerRpcClient {
     } else if (message.type === "event") this.options.onEvent?.(message.event);
     else if (message.type === "done") {
       this.runs.delete(message.result.runId);
+      this.acceptanceRuns.delete(message.result.runId);
       this.options.onDone?.(message.result);
     } else if (message.type === "error") {
       if (this.runs.delete(message.runId))
@@ -78,6 +95,7 @@ export class WorkerRpcClient {
     }
     this.pending.clear();
     this.runs.clear();
+    this.acceptanceRuns.clear();
     this.detach();
     this.options.onCrash?.(info);
   }
@@ -118,10 +136,12 @@ export class WorkerRpcClient {
     if (this.runs.has(message.runId) || this.pending.has(message.runId))
       throw new Error("Duplicate run ID");
     this.runs.add(message.runId);
+    if (message.acceptanceLimits) this.acceptanceRuns.add(message.runId);
     try {
       this.send(message);
     } catch (error) {
       this.runs.delete(message.runId);
+      this.acceptanceRuns.delete(message.runId);
       throw error;
     }
   }
