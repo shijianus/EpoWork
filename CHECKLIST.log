@@ -2,9 +2,9 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-11 (Asia/Taipei)
+最后更新时间: 2026-12-12 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R3B-RESUME P0修复仍IN_PROGRESS；2026-12-11按用户明确指令将14个tracked更新保存为WIP提交ad4bc9b39ed583afb26920753a2a127beea3504d并push。本次复核入口6f81618341b0b815530edeeaf627d68fa441ea13与远端同名分支一致，普通push返回Everything up-to-date；仅补同步记录。既有typecheck/lint/format及1项证据测试失败未复跑，不标VERIFIED；LIVE_PROVIDER/INSTALLED_PRODUCT及STAGE1_RC保持BLOCKED，当前准确head的REMOTE_CI未观察。
+当前进行中的任务: CLOSE-R3B-RESUME P0修复仍IN_PROGRESS；2026-12-11按用户明确指令将14个tracked更新保存为WIP提交ad4bc9b39ed583afb26920753a2a127beea3504d并push。2026-12-12复核入口0a2dc30409a1f1adf2748b0f4983ec04bfed9278与远端同名分支一致，普通push返回Everything up-to-date；仅补同步记录。既有typecheck/lint/format及1项证据测试失败未复跑，不标VERIFIED；LIVE_PROVIDER/INSTALLED_PRODUCT及STAGE1_RC保持BLOCKED，当前准确head的REMOTE_CI未观察。
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
@@ -2378,3 +2378,12 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 入口：6f81618341b0b815530edeeaf627d68fa441ea13，无tracked/staged修改；唯一未跟踪.zcode/plans文件保留本地。
 验证：fetch退出0；rev-list左右计数0/0；diff --check退出0；普通push退出0并返回Everything up-to-date；独立ls-remote完整SHA与入口一致。
 范围：仅CHECKLIST.log、IMPLEMENTATION_LOG.md、TEST_REPORT.md；记录提交后普通push并在会话结果报告最终SHA核对。既有工程检查失败未复跑，不提升VERIFIED；CLOSE-R3B-RESUME仍IN_PROGRESS，STAGE1_RC仍BLOCKED。
+
+[x] REPO-SYNC-20261212 — 用户授权推送与远端核对
+阶段：REPO
+优先级：P0
+状态：DONE（入口代码已同步；仅补本次同步记录，产品WIP状态不变）
+授权：用户要求“请你将本地的更新push更新到远端”；目标origin/desktop/stage1-readiness。
+入口：0a2dc30409a1f1adf2748b0f4983ec04bfed9278，无tracked/staged修改；唯一未跟踪.zcode/plans文件保留本地。
+验证：git fetch origin退出0；rev-list左右计数0/0；git diff --check退出0；普通push退出0并返回Everything up-to-date；独立ls-remote完整SHA与入口一致。
+范围：仅更新CHECKLIST.log、IMPLEMENTATION_LOG.md、TEST_REPORT.md；随后提交并普通push记录，在最终回复核对远端SHA。未复跑产品检查，既有失败未解决；CLOSE-R3B-RESUME仍IN_PROGRESS，STAGE1_RC仍BLOCKED。

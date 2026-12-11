@@ -646,3 +646,18 @@ Entry HEAD: `6f81618341b0b815530edeeaf627d68fa441ea13`, branch `desktop/stage1-r
 - `pnpm --dir 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0: `All matched files use Prettier code style!`.
 
 This follow-up commit updates the mandatory records only. Source typecheck, lint, full formatting, tests, build, E2E and remote CI were not rerun; the failures recorded in the preceding section remain unresolved. No task is promoted to VERIFIED. Final documentation-commit push and SHA comparison follow the commit and are reported in the session result.
+
+## Repository push verification — 2026-12-12
+
+Entry HEAD: `0a2dc30409a1f1adf2748b0f4983ec04bfed9278`, branch `desktop/stage1-readiness`. All local Git commands explicitly targeted `D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork`. The initial read-only file MCP pointed to another repository; no files or refs were changed through that connection.
+
+- The initial local shell batch (`pwd`, explicit-root `git rev-parse --show-toplevel`, `git status --short --branch`, `git log -6 --oneline` and `wc -l` for the implementation/test logs) timed out after 16000ms with no captured output. Standalone `pwd` subsequently exited 0 with `/d/Users/Smart Kevin/OneDrive/Desktop/EpoWork`.
+- `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' status --short --branch`, `log -6 --oneline`, `branch -vv` and `rev-parse --show-toplevel` exited 0: expected root, HEAD `0a2dc30`, tracking `origin/desktop/stage1-readiness`, only untracked `.zcode/`.
+- `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' fetch origin` exited 0 with no output. `rg --files --hidden --glob '!node_modules' --glob '!*.log' 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork/.zcode'` exited 0 and identified one generated plan.
+- `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' remote -v`, `rev-parse HEAD`, `status --porcelain=v1 --untracked-files=all`, `rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` and `show --stat --oneline HEAD` all exited 0: origin `https://github.com/shijianus/EpoWork.git`, exact entry SHA, no tracked/staged changes and `0 0` divergence count.
+- `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' diff --check` exited 0 with no output.
+- `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0 with `Everything up-to-date`.
+- `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' ls-remote --heads origin refs/heads/desktop/stage1-readiness` exited 0 and returned `0a2dc30409a1f1adf2748b0f4983ec04bfed9278`, matching local HEAD.
+- `pnpm --dir 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0: `All matched files use Prettier code style!`. The three-record `git diff --check` also exited 0; Git reported a CRLF-to-LF normalization warning for CHECKLIST.log.
+
+Only the three required project records are updated by the following documentation commit. Product checks and remote CI were not rerun, and their existing failures or blocked states remain. No product task is promoted to VERIFIED. The ordinary push of this record commit and the final independent remote-SHA comparison follow the commit and are reported in the final session result.
