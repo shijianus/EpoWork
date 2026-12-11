@@ -2,9 +2,9 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-09 (Asia/Taipei)
+最后更新时间: 2026-12-11 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前进行中的任务: CLOSE-R3B-RESUME P0修复；本次初始HEAD 2264db45ff2276da0bcef5c2b2fada1e3acacec6，10个tracked WIP完整保留。最新独立恢复快照 D:/_work/EpoWork-R3B-recovery-20261211-165849，112项SHA256及all-refs bundle核验通过；唯一开发工作树仍为EpoWork。USAGE_CONTRACT/AGENT_USAGE_SETTLEMENT/全仓回归/新候选交付IN_PROGRESS；LIVE_PROVIDER/INSTALLED_PRODUCT/REMOTE_CI及STAGE1_RC保持BLOCKED。
+当前进行中的任务: CLOSE-R3B-RESUME P0修复仍IN_PROGRESS；2026-12-11按用户明确指令将14个tracked更新保存为WIP提交ad4bc9b39ed583afb26920753a2a127beea3504d并push，远端同名分支已读回一致；当前typecheck/lint/format及1项证据测试未通过，不标VERIFIED。历史独立恢复快照及all-refs bundle保留；LIVE_PROVIDER/INSTALLED_PRODUCT及STAGE1_RC保持BLOCKED，准确新head的REMOTE_CI待观察。
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
@@ -19,8 +19,8 @@
 - 异步系统safeStorage、失败关闭/session-only、历史AES重新授权、SQLite迁移及事务/恢复；受控文件/审批/项目RPC已有实现，不宣称OS沙箱。
 - 205 PASS / 源码Electron 18 PASS 是上一轮历史结果，不是本次修改通过记录。
 尚未验证的功能: 实际安装/升级/卸载与安装数据保留、Windows10覆盖、当前远端CI、真实外部LLM驱动Chat/Work完整闭环。实际打包核心已3 PASS/2授权BLOCKED skip，零残留。
-部署状态: 本轮已来源绑定构建NSIS并实际运行打包EXE；未安装、未推送、未合并、未部署或公开发布。
-下一步行动: 内部候选已交付并核验；仅用户批准后push当前desktop/stage1-readiness，核对准确head_sha与CI产物；在授权隔离系统补实际安装、分别Win10/11、升级/卸载保留；三家真实Provider另行授权预算。
+部署状态: 历史来源绑定NSIS及实际打包EXE记录保留；2026-12-11按用户明确指令push当前WIP代码ad4bc9b到desktop/stage1-readiness；未安装、未合并、未部署或公开发布。
+下一步行动: 修复当前typecheck/lint/format与证据测试失败，核对已推送准确head的CI结果；在授权隔离系统补实际安装、分别Win10/11、升级/卸载保留；三家真实Provider另行授权预算。
 交付最终复核: h-01格式/h-02 lint/h-03 format:check/h-04 diff/h-05 integrity/h-06进程审计全部exit0；171命令日志摘要匹配、原始四产物与71交付文件及ZIP哈希一致；无未经验证产品改动或候选进程残留。
 
 ---
@@ -2357,3 +2357,15 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 实际CI证据：验收artifact16082445003完整6664124 bytes/SHA256 be3d5b6564400e522ad7d2bd18734df6eba794c820c376713022b990f765daab；189条目有100处未脱敏路径字段及截图/trace，未据文件名发现vault/DB/.env条目但不宣称完成秘密内容审计。原包manifest SHA256 0b1f1c653cb8be6e909eb939aefc29f6257a258cd9ab5be1edb4ed72d3a9cb5b；CI三安装文件size/hash与它一致。大installer ZIP仅78168064/124773347 bytes后按预算主动停止，不能作完整下载验证。旧上传缺主EXE/ASAR/helper；CI Authenticode模块加载失败，签名NOT_VERIFIED。新候选上传四类产物和受控完整性材料，原始verify不弱化。
 独立摘要：remote-final/ci-independent-audit.json与public-failure/evidence-summary.json已实际生成并核对，均保留FAIL/NOT_RUN及来源绑定边界，无原始私人路径复制或对外上传。最终HEAD/工作区及全证据SHA清单由最后只读封存写入final-refs.json与证据清单；不自我重绑原NSIS源码。
 执行预算：16个命令批次以内；另3次浏览器读取和1次停止本轮只读下载，总实际执行控制动作不超过20。最终本地提交后停止新增工作，R3B需要新的授权环境/旧版本基线与用户批准push。
+
+## REPO-SYNC — 2026-12-11 用户明确授权提交与推送
+
+[x] REPO-SYNC-20261211 — 保存并推送现有本地更新
+阶段：REPO
+优先级：P0
+状态：DONE（仅Git同步；源码WIP/UNVERIFIED，已知检查失败）
+授权：用户要求“请你将本地的更新push更新到远端”；目标为现有origin/desktop/stage1-readiness。
+范围：入场14个tracked修改完整保存为ad4bc9b39ed583afb26920753a2a127beea3504d；本地.zcode计划排除。仅追加三份项目记录，未修产品源码。
+验证：定向Vitest五文件64PASS/0FAIL，证据脚本164PASS/1FAIL；pnpm typecheck退出2（events隐式any），lint退出1（5错误），format:check退出1（17文件）；diff及staged whitespace均退出0。不提升任何产品任务为VERIFIED。
+推送：git push --set-upstream origin HEAD:refs/heads/desktop/stage1-readiness退出0，2b22a9a..ad4bc9b；独立ls-remote返回完整ad4bc9b SHA与本地一致，既有10个本地提交一并同步。
+记录：精确命令、诊断及跳过项目见TEST_REPORT.md本日同步记录；后续documentation-only提交保存此记录。新head远端CI尚未观察，完整构建/E2E/安装/三家live与Stage1 RC门槛未宣称通过。
