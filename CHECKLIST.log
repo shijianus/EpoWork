@@ -2386,4 +2386,4 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 授权：用户要求“请你将本地的更新push更新到远端”；目标origin/desktop/stage1-readiness。
 入口：0a2dc30409a1f1adf2748b0f4983ec04bfed9278，无tracked/staged修改；唯一未跟踪.zcode/plans文件保留本地。
 验证：git fetch origin退出0；rev-list左右计数0/0；git diff --check退出0；普通push退出0并返回Everything up-to-date；独立ls-remote完整SHA与入口一致。
-范围：仅更新CHECKLIST.log、IMPLEMENTATION_LOG.md、TEST_REPORT.md；随后提交并普通push记录，在最终回复核对远端SHA。未复跑产品检查，既有失败未解决；CLOSE-R3B-RESUME仍IN_PROGRESS，STAGE1_RC仍BLOCKED。
+范围：仅更新CHECKLIST.log、IMPLEMENTATION_LOG.md、TEST_REPORT.md；记录提交b302bf19589ff6722384a60f2e5e46fbea7bc716首次push遇TLS EOF退出128，普通重试退出0；独立ls-remote完整SHA匹配，领先/落后0/0。随后仅补实际重试记录并同步，最终SHA见会话结果。未复跑产品检查，既有失败未解决；CLOSE-R3B-RESUME仍IN_PROGRESS，STAGE1_RC仍BLOCKED。
