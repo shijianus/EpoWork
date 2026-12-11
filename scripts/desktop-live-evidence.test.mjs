@@ -191,7 +191,13 @@ function fixture(t, selected = ["openai"], stages = ["WORK"]) {
         outputTokens: 3,
         usageKnown: true,
         usageState: "KNOWN",
-        dispatches: [{ dispatchId: `${prefix}_dispatch_${i}`, providerId, usage: { state: "KNOWN", inputTokens: 4, outputTokens: 3, reasoningTokens: 1 } }],
+        dispatches: [
+          {
+            dispatchId: `${prefix}_dispatch_${i}`,
+            providerId,
+            usage: { state: "KNOWN", inputTokens: 4, outputTokens: 3, reasoningTokens: 1 },
+          },
+        ],
         toolRounds: stage === "WORK" && name !== "cancel" ? 1 : 0,
         ...(stage === "CHAT"
           ? {
@@ -200,10 +206,22 @@ function fixture(t, selected = ["openai"], stages = ["WORK"]) {
             }
           : {}),
         nativeResponseIds: [
-          { providerId, kind: "response", id: `${prefix}_response_${i}`, dispatchId: `${prefix}_dispatch_${i}` },
+          {
+            providerId,
+            kind: "response",
+            id: `${prefix}_response_${i}`,
+            dispatchId: `${prefix}_dispatch_${i}`,
+          },
           ...(providerId === "google"
             ? []
-            : [{ providerId, kind: "request", id: `${prefix}_request_${i}`, dispatchId: `${prefix}_dispatch_${i}` }]),
+            : [
+                {
+                  providerId,
+                  kind: "request",
+                  id: `${prefix}_request_${i}`,
+                  dispatchId: `${prefix}_dispatch_${i}`,
+                },
+              ]),
         ],
       }));
       const operations = receipts.map((item, i) => {
@@ -215,7 +233,13 @@ function fixture(t, selected = ["openai"], stages = ["WORK"]) {
                 id,
                 model: ids.modelId,
                 status: "completed",
-                usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7, input_tokens_details: { cached_tokens: 1 }, output_tokens_details: { reasoning_tokens: 1 } },
+                usage: {
+                  input_tokens: 4,
+                  output_tokens: 3,
+                  total_tokens: 7,
+                  input_tokens_details: { cached_tokens: 1 },
+                  output_tokens_details: { reasoning_tokens: 1 },
+                },
               }
             : providerId === "anthropic"
               ? {
@@ -235,7 +259,13 @@ function fixture(t, selected = ["openai"], stages = ["WORK"]) {
               : {
                   responseId: id,
                   modelVersion: ids.modelId,
-                  candidates: [{ index: 0, finishReason: "STOP", content: { role: "model", parts: [{ text: "Synthetic response" }] } }],
+                  candidates: [
+                    {
+                      index: 0,
+                      finishReason: "STOP",
+                      content: { role: "model", parts: [{ text: "Synthetic response" }] },
+                    },
+                  ],
                   usageMetadata: {
                     promptTokenCount: 4,
                     cachedContentTokenCount: 1,
@@ -447,26 +477,24 @@ function fixture(t, selected = ["openai"], stages = ["WORK"]) {
       );
       if (stage === "CHAT")
         receipts.forEach((item, i) =>
-          db
-            .prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)")
-            .run(
-              item.messageId,
-              ids.conversationId,
-              "assistant",
-              item.outcome,
-              ids.modelId,
-              JSON.stringify({
-                text: "Synthetic assistant",
-                operationId: item.operationId,
-                operationMode: item.operationMode,
-                usageKnown: true,
-                usageState: item.usageState,
-                dispatches: item.dispatches,
-                nativeResponseIds: item.nativeResponseIds,
-                usage: { state: "KNOWN", inputTokens: 4, outputTokens: 3, reasoningTokens: 1 },
-              }),
-              i,
-            ),
+          db.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+            item.messageId,
+            ids.conversationId,
+            "assistant",
+            item.outcome,
+            ids.modelId,
+            JSON.stringify({
+              text: "Synthetic assistant",
+              operationId: item.operationId,
+              operationMode: item.operationMode,
+              usageKnown: true,
+              usageState: item.usageState,
+              dispatches: item.dispatches,
+              nativeResponseIds: item.nativeResponseIds,
+              usage: { state: "KNOWN", inputTokens: 4, outputTokens: 3, reasoningTokens: 1 },
+            }),
+            i,
+          ),
         );
       if (stage === "WORK")
         receipts.forEach((item, i) => {
@@ -560,7 +588,10 @@ function fixture(t, selected = ["openai"], stages = ["WORK"]) {
             nativeResponseIds: item.nativeResponseIds,
             toolRounds: item.toolRounds,
           };
-          events.unshift(["run.progress", { providerRequest: true, dispatchId: item.dispatches[0].dispatchId, ...settlement }]);
+          events.unshift([
+            "run.progress",
+            { providerRequest: true, dispatchId: item.dispatches[0].dispatchId, ...settlement },
+          ]);
           events.push([
             item.outcome === "completed"
               ? "run.completed"
@@ -689,23 +720,53 @@ function editReceipt(f, p, index, change) {
   });
   f.editDb(p, (db) => {
     if (receipt.operation === "chat") {
-      const row = db.prepare("SELECT content_json FROM messages WHERE id = ?").get(receipt.messageId);
+      const row = db
+        .prepare("SELECT content_json FROM messages WHERE id = ?")
+        .get(receipt.messageId);
       const content = JSON.parse(row.content_json);
       Object.assign(content, {
         usageKnown: receipt.usageKnown,
         usageState: receipt.usageState,
         dispatches: receipt.dispatches,
         nativeResponseIds: receipt.nativeResponseIds,
-        usage: { state: receipt.usageState, inputTokens: receipt.inputTokens, outputTokens: receipt.outputTokens },
+        usage: {
+          state: receipt.usageState,
+          inputTokens: receipt.inputTokens,
+          outputTokens: receipt.outputTokens,
+        },
       });
-      db.prepare("UPDATE messages SET content_json = ? WHERE id = ?").run(JSON.stringify(content), receipt.messageId);
+      db.prepare("UPDATE messages SET content_json = ? WHERE id = ?").run(
+        JSON.stringify(content),
+        receipt.messageId,
+      );
     } else {
-      db.prepare("UPDATE runs SET input_tokens = ?, output_tokens = ? WHERE id = ?").run(receipt.inputTokens, receipt.outputTokens, receipt.operationId);
-      for (const row of db.prepare("SELECT seq, payload_json FROM run_events WHERE run_id = ? AND type IN ('run.progress', 'run.completed', 'run.failed', 'run.cancelled')").all(receipt.operationId)) {
+      db.prepare("UPDATE runs SET input_tokens = ?, output_tokens = ? WHERE id = ?").run(
+        receipt.inputTokens,
+        receipt.outputTokens,
+        receipt.operationId,
+      );
+      for (const row of db
+        .prepare(
+          "SELECT seq, payload_json FROM run_events WHERE run_id = ? AND type IN ('run.progress', 'run.completed', 'run.failed', 'run.cancelled')",
+        )
+        .all(receipt.operationId)) {
         const payload = JSON.parse(row.payload_json);
-        for (const key of ["requests", "inputTokens", "outputTokens", "usageKnown", "usageState", "dispatches", "nativeResponseIds"]) payload[key] = receipt[key];
+        for (const key of [
+          "requests",
+          "inputTokens",
+          "outputTokens",
+          "usageKnown",
+          "usageState",
+          "dispatches",
+          "nativeResponseIds",
+        ])
+          payload[key] = receipt[key];
         if (payload.providerRequest) payload.dispatchId = receipt.dispatches?.at(-1)?.dispatchId;
-        db.prepare("UPDATE run_events SET payload_json = ? WHERE run_id = ? AND seq = ?").run(JSON.stringify(payload), receipt.operationId, row.seq);
+        db.prepare("UPDATE run_events SET payload_json = ? WHERE run_id = ? AND seq = ?").run(
+          JSON.stringify(payload),
+          receipt.operationId,
+          row.seq,
+        );
       }
     }
   });
@@ -729,10 +790,24 @@ function twoDispatches(f, p) {
     receipt.requests = 2;
     receipt.inputTokens = 10;
     receipt.outputTokens = 4;
-    receipt.dispatches.push({ dispatchId: second.dispatchId, providerId: p.providerId, usage: { state: "KNOWN", inputTokens: 6, outputTokens: 1, reasoningTokens: 1 } });
+    receipt.dispatches.push({
+      dispatchId: second.dispatchId,
+      providerId: p.providerId,
+      usage: { state: "KNOWN", inputTokens: 6, outputTokens: 1, reasoningTokens: 1 },
+    });
     receipt.nativeResponseIds.push(
-      { providerId: p.providerId, kind: "response", id: exported.body.id, dispatchId: second.dispatchId },
-      { providerId: p.providerId, kind: "request", id: exported.headers["x-request-id"], dispatchId: second.dispatchId },
+      {
+        providerId: p.providerId,
+        kind: "response",
+        id: exported.body.id,
+        dispatchId: second.dispatchId,
+      },
+      {
+        providerId: p.providerId,
+        kind: "request",
+        id: exported.headers["x-request-id"],
+        dispatchId: second.dispatchId,
+      },
     );
   });
 }
@@ -884,11 +959,36 @@ test("omitted requested operation cannot count as complete correlation", (t) => 
   assert.equal(f.verify().matrix.openai.CHAT.status, "BLOCKED");
 });
 for (const [change, missing] of [
-  [(r) => { delete r.body.id; }, true],
-  [(r) => { delete r.body.model; }, true],
-  [(r) => { r.body.model = "other-model"; }, false],
-  [(r) => { r.body.usage.total_tokens = 6; }, false],
-  [(r) => { delete r.body.usage; }, true],
+  [
+    (r) => {
+      delete r.body.id;
+    },
+    true,
+  ],
+  [
+    (r) => {
+      delete r.body.model;
+    },
+    true,
+  ],
+  [
+    (r) => {
+      r.body.model = "other-model";
+    },
+    false,
+  ],
+  [
+    (r) => {
+      r.body.usage.total_tokens = 6;
+    },
+    false,
+  ],
+  [
+    (r) => {
+      delete r.body.usage;
+    },
+    true,
+  ],
 ])
   test("native ID/model/usage must be present and consistent", (t) => {
     const f = fixture(t, ["openai"], ["NATIVE"]);
@@ -943,14 +1043,18 @@ for (const providerId of PROVIDERS)
 test("duplicate native IDs cannot pose as separate requests", (t) => {
   const f = fixture(t, ["openai"], ["CHAT"]);
   f.rewrite(f.provider().productLedger, (value) => {
-    value.openai.receipts[1].nativeResponseIds = value.openai.receipts[0].nativeResponseIds.map((id) => ({ ...id, dispatchId: value.openai.receipts[1].dispatches[0].dispatchId }));
+    value.openai.receipts[1].nativeResponseIds = value.openai.receipts[0].nativeResponseIds.map(
+      (id) => ({ ...id, dispatchId: value.openai.receipts[1].dispatches[0].dispatchId }),
+    );
   });
   assert.throws(f.verify, /native ID reused/);
 });
 test("UNKNOWN usage locks all action and feature verdicts, even with provider exports", (t) => {
   const f = fixture(t),
     p = f.provider();
-  f.rewrite(p.productLedger, (value) => { value.openai.blocked = true; });
+  f.rewrite(p.productLedger, (value) => {
+    value.openai.blocked = true;
+  });
   editReceipt(f, p, 3, (receipt) => {
     receipt.usageKnown = false;
     receipt.usageState = "PARTIAL";
@@ -1317,7 +1421,17 @@ for (const file of ["vault.json", ".env", "secrets/nested.json", ".codex/auth.js
   });
 }
 test("execution gates disclose their independent stage, scope and required evidence", () => {
-  assert.deepEqual(Object.keys(EXECUTION_GATE_REQUIREMENTS), ["NATIVE_LIVE_PROTOCOL", "DESKTOP_CHAT", "AGENT_TOOL_CALLING", "APPROVAL", "PROJECT_FILE_CHANGE", "AUTHORIZED_BUILD", "RESULT_HANDOFF", "CANCELLATION", "BUDGET_ENFORCEMENT"]);
+  assert.deepEqual(Object.keys(EXECUTION_GATE_REQUIREMENTS), [
+    "NATIVE_LIVE_PROTOCOL",
+    "DESKTOP_CHAT",
+    "AGENT_TOOL_CALLING",
+    "APPROVAL",
+    "PROJECT_FILE_CHANGE",
+    "AUTHORIZED_BUILD",
+    "RESULT_HANDOFF",
+    "CANCELLATION",
+    "BUDGET_ENFORCEMENT",
+  ]);
   assert.deepEqual(EXECUTION_GATE_REQUIREMENTS.AUTHORIZED_BUILD.scopes, ["PROJECTS_BUILD"]);
   for (const requirement of Object.values(EXECUTION_GATE_REQUIREMENTS)) {
     assert.ok(requirement.materials.length > 0);
@@ -1339,30 +1453,96 @@ test("artifact verification preserves declared source provenance without rebuild
 for (const field of ["sourceSha", "manifestSha256"])
   test(`manual approval must bind the exact source/package: ${field}`, (t) => {
     const f = fixture(t, ["openai"], ["CHAT"]);
-    f.rewrite(f.provider().operatorApproval, (approval) => { delete approval[field]; });
+    f.rewrite(f.provider().operatorApproval, (approval) => {
+      delete approval[field];
+    });
     blocked(f);
-    f.rewrite(f.provider().operatorApproval, (approval) => { approval[field] = "f".repeat(field === "sourceSha" ? 40 : 64); });
-    assert.throws(f.verify, (error) => error.status === "FAILED" && /operator approval/.test(error.message));
+    f.rewrite(f.provider().operatorApproval, (approval) => {
+      approval[field] = "f".repeat(field === "sourceSha" ? 40 : 64);
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /operator approval/.test(error.message),
+    );
   });
 for (const stage of STAGES)
   for (const key of ["dispatches", "usageState"])
     test(`missing persisted ${key} cannot pass ${stage}`, (t) => {
-      const f = fixture(t, ["openai"], [stage]), p = f.provider();
-      if (stage === "NATIVE") f.rewrite(p.nativeReceipt, (receipt) => { delete receipt[key]; });
-      else f.rewrite(p.productLedger, (ledger) => { delete ledger.openai.receipts[0][key]; });
+      const f = fixture(t, ["openai"], [stage]),
+        p = f.provider();
+      if (stage === "NATIVE")
+        f.rewrite(p.nativeReceipt, (receipt) => {
+          delete receipt[key];
+        });
+      else
+        f.rewrite(p.productLedger, (ledger) => {
+          delete ledger.openai.receipts[0][key];
+        });
       blocked(f);
     });
 for (const [label, change] of [
-  ["count", (receipt) => { receipt.requests = 2; }],
-  ["duplicate", (receipt) => { receipt.requests = 2; receipt.dispatches.push(structuredClone(receipt.dispatches[0])); }],
-  ["provider", (receipt) => { receipt.dispatches[0].providerId = "google"; }],
-  ["state", (receipt) => { receipt.dispatches[0].usage.state = "UNKNOWN"; }],
-  ["not-dispatched", (receipt) => { receipt.dispatches[0].usage.state = "NOT_DISPATCHED"; }],
-  ["fraction", (receipt) => { receipt.dispatches[0].usage.inputTokens = 0.5; }],
-  ["negative", (receipt) => { receipt.dispatches[0].usage.outputTokens = -1; }],
-  ["null", (receipt) => { receipt.dispatches[0].usage.outputTokens = null; }],
-  ["reasoning", (receipt) => { receipt.dispatches[0].usage.reasoningTokens = 4; }],
-  ["overflow", (receipt) => { receipt.dispatches[0].usage.inputTokens = Number.MAX_SAFE_INTEGER; receipt.dispatches[0].usage.outputTokens = 1; }],
+  [
+    "count",
+    (receipt) => {
+      receipt.requests = 2;
+    },
+  ],
+  [
+    "duplicate",
+    (receipt) => {
+      receipt.requests = 2;
+      receipt.dispatches.push(structuredClone(receipt.dispatches[0]));
+    },
+  ],
+  [
+    "provider",
+    (receipt) => {
+      receipt.dispatches[0].providerId = "google";
+    },
+  ],
+  [
+    "state",
+    (receipt) => {
+      receipt.dispatches[0].usage.state = "UNKNOWN";
+    },
+  ],
+  [
+    "not-dispatched",
+    (receipt) => {
+      receipt.dispatches[0].usage.state = "NOT_DISPATCHED";
+    },
+  ],
+  [
+    "fraction",
+    (receipt) => {
+      receipt.dispatches[0].usage.inputTokens = 0.5;
+    },
+  ],
+  [
+    "negative",
+    (receipt) => {
+      receipt.dispatches[0].usage.outputTokens = -1;
+    },
+  ],
+  [
+    "null",
+    (receipt) => {
+      receipt.dispatches[0].usage.outputTokens = null;
+    },
+  ],
+  [
+    "reasoning",
+    (receipt) => {
+      receipt.dispatches[0].usage.reasoningTokens = 4;
+    },
+  ],
+  [
+    "overflow",
+    (receipt) => {
+      receipt.dispatches[0].usage.inputTokens = Number.MAX_SAFE_INTEGER;
+      receipt.dispatches[0].usage.outputTokens = 1;
+    },
+  ],
 ])
   test(`explicit persisted dispatch contradictions fail: ${label}`, (t) => {
     const f = fixture(t, ["openai"], ["CHAT"]);
@@ -1382,24 +1562,35 @@ for (const key of ["dispatchId", "usage", "inputTokens", "outputTokens"])
 for (const stage of ["CHAT", "WORK"])
   for (const state of ["UNKNOWN", "PARTIAL", "INVALID"])
     test(`${state} usage cannot pass ${stage}, even with a full native export`, (t) => {
-      const f = fixture(t, ["openai"], [stage]), p = f.provider();
-      f.rewrite(p.productLedger, (ledger) => { ledger.openai.blocked = true; });
+      const f = fixture(t, ["openai"], [stage]),
+        p = f.provider();
+      f.rewrite(p.productLedger, (ledger) => {
+        ledger.openai.blocked = true;
+      });
       editReceipt(f, p, 3, (receipt) => {
         receipt.usageKnown = false;
         receipt.usageState = state;
         receipt.dispatches[0].usage.state = state;
       });
       const result = blocked(f);
-      assert.notEqual(result.providerMatrix.openai.BUDGET_ENFORCEMENT, "RECEIPTS_WITHIN_AUTHORIZED_LIMITS");
-      if (stage === "WORK") assert.equal(result.providerMatrix.openai.AGENT_TOOL_CALLING, "BLOCKED");
+      assert.notEqual(
+        result.providerMatrix.openai.BUDGET_ENFORCEMENT,
+        "RECEIPTS_WITHIN_AUTHORIZED_LIMITS",
+      );
+      if (stage === "WORK")
+        assert.equal(result.providerMatrix.openai.AGENT_TOOL_CALLING, "BLOCKED");
     });
 test("dispatchId is unique across operations even when native IDs differ", (t) => {
   const f = fixture(t, ["openai"], ["CHAT"]);
-  f.rewrite(f.provider().productLedger, (ledger) => { ledger.openai.receipts[1].dispatches[0].dispatchId = ledger.openai.receipts[0].dispatches[0].dispatchId; });
+  f.rewrite(f.provider().productLedger, (ledger) => {
+    ledger.openai.receipts[1].dispatches[0].dispatchId =
+      ledger.openai.receipts[0].dispatches[0].dispatchId;
+  });
   assert.throws(f.verify, /dispatchId reused/);
 });
 test("header and response IDs count once per persisted dispatch", (t) => {
-  const f = fixture(t, ["openai"], ["CHAT"]), p = f.provider();
+  const f = fixture(t, ["openai"], ["CHAT"]),
+    p = f.provider();
   twoDispatches(f, p);
   const grant = f.verify().matrix.openai.CHAT.grants[0];
   assert.equal(grant.totals.requests, 5);
@@ -1407,14 +1598,21 @@ test("header and response IDs count once per persisted dispatch", (t) => {
   assert.equal(grant.nativeResponseIds.length, 10);
 });
 test("equal operation totals cannot hide per-dispatch usage swaps", (t) => {
-  const f = fixture(t, ["openai"], ["CHAT"]), p = f.provider();
+  const f = fixture(t, ["openai"], ["CHAT"]),
+    p = f.provider();
   twoDispatches(f, p);
-  editReceipt(f, p, 0, (receipt) => { [receipt.dispatches[0].usage, receipt.dispatches[1].usage] = [receipt.dispatches[1].usage, receipt.dispatches[0].usage]; });
+  editReceipt(f, p, 0, (receipt) => {
+    [receipt.dispatches[0].usage, receipt.dispatches[1].usage] = [
+      receipt.dispatches[1].usage,
+      receipt.dispatches[0].usage,
+    ];
+  });
   assert.throws(f.verify, /provider\/product dispatch/);
 });
 for (const kind of ["request", "response"])
   test(`native ${kind} IDs cannot be spliced across two exports`, (t) => {
-    const f = fixture(t, ["openai"], ["CHAT"]), p = f.provider();
+    const f = fixture(t, ["openai"], ["CHAT"]),
+      p = f.provider();
     twoDispatches(f, p);
     editReceipt(f, p, 0, (receipt) => {
       const ids = receipt.nativeResponseIds.filter((id) => id.kind === kind);
@@ -1424,45 +1622,82 @@ for (const kind of ["request", "response"])
   });
 for (const target of ["receipt", "export"])
   test(`missing ID-to-dispatch binding is BLOCKED: ${target}`, (t) => {
-    const f = fixture(t, ["openai"], ["CHAT"]), p = f.provider();
-    if (target === "receipt") f.rewrite(p.productLedger, (ledger) => { delete ledger.openai.receipts[0].nativeResponseIds[0].dispatchId; });
-    else f.rewrite(p.providerUsage, (usage) => { delete usage.operations[0].requests[0].dispatchId; });
+    const f = fixture(t, ["openai"], ["CHAT"]),
+      p = f.provider();
+    if (target === "receipt")
+      f.rewrite(p.productLedger, (ledger) => {
+        delete ledger.openai.receipts[0].nativeResponseIds[0].dispatchId;
+      });
+    else
+      f.rewrite(p.providerUsage, (usage) => {
+        delete usage.operations[0].requests[0].dispatchId;
+      });
     blocked(f);
   });
 test("all observed native IDs must match the same export", (t) => {
   const f = fixture(t, ["openai"], ["CHAT"]);
-  f.rewrite(f.provider().productLedger, (ledger) => { ledger.openai.receipts[0].nativeResponseIds[1].id = "unmatched_request_header"; });
+  f.rewrite(f.provider().productLedger, (ledger) => {
+    ledger.openai.receipts[0].nativeResponseIds[1].id = "unmatched_request_header";
+  });
   assert.throws(f.verify, /single native export/);
 });
 test("duplicate exports cannot inflate a single dispatch", (t) => {
-  const f = fixture(t, ["openai"], ["CHAT"]), p = f.provider();
+  const f = fixture(t, ["openai"], ["CHAT"]),
+    p = f.provider();
   twoDispatches(f, p);
-  f.rewrite(p.providerUsage, (usage) => { usage.operations[0].requests[1].dispatchId = usage.operations[0].requests[0].dispatchId; });
+  f.rewrite(p.providerUsage, (usage) => {
+    usage.operations[0].requests[1].dispatchId = usage.operations[0].requests[0].dispatchId;
+  });
   assert.throws(f.verify, /duplicate provider export dispatchId/);
 });
 for (const field of ["usageState", "dispatches", "nativeResponseIds"])
   test(`Chat SQLite requires matching persisted ${field}`, (t) => {
-    const f = fixture(t, ["openai"], ["CHAT"]), p = f.provider();
-    f.editDb(p, (db) => db.exec(`UPDATE messages SET content_json = json_remove(content_json, '$.${field}')`));
+    const f = fixture(t, ["openai"], ["CHAT"]),
+      p = f.provider();
+    f.editDb(p, (db) =>
+      db.exec(`UPDATE messages SET content_json = json_remove(content_json, '$.${field}')`),
+    );
     blocked(f);
   });
 for (const field of ["usageState", "dispatches", "nativeResponseIds", "dispatchId"])
   test(`Work settlement progress requires ${field}`, (t) => {
-    const f = fixture(t), p = f.provider();
-    f.editDb(p, (db) => db.exec(`UPDATE run_events SET payload_json = json_remove(payload_json, '$.${field}') WHERE type = 'run.progress'`));
+    const f = fixture(t),
+      p = f.provider();
+    f.editDb(p, (db) =>
+      db.exec(
+        `UPDATE run_events SET payload_json = json_remove(payload_json, '$.${field}') WHERE type = 'run.progress'`,
+      ),
+    );
     blocked(f);
   });
 for (const field of ["usageState", "dispatches", "nativeResponseIds"])
   test(`Work terminal requires ${field}`, (t) => {
-    const f = fixture(t), p = f.provider();
-    f.editDb(p, (db) => db.exec(`UPDATE run_events SET payload_json = json_remove(payload_json, '$.${field}') WHERE type = 'run.completed'`));
+    const f = fixture(t),
+      p = f.provider();
+    f.editDb(p, (db) =>
+      db.exec(
+        `UPDATE run_events SET payload_json = json_remove(payload_json, '$.${field}') WHERE type = 'run.completed'`,
+      ),
+    );
     blocked(f);
   });
 for (const [sql, label] of [
-  ["UPDATE run_events SET payload_json = json_set(payload_json, '$.dispatchId', 'wrong_dispatch') WHERE type = 'run.progress'", "progress identity"],
-  ["UPDATE run_events SET payload_json = json_set(payload_json, '$.requests', 2) WHERE type = 'run.progress'", "progress count"],
-  ["UPDATE run_events SET payload_json = json_set(payload_json, '$.dispatches[0].usage.inputTokens', 5) WHERE type = 'run.completed'", "terminal usage"],
-  ["UPDATE run_events SET payload_json = json_set(payload_json, '$.nativeResponseIds[0].id', 'other_id') WHERE type = 'run.completed'", "terminal IDs"],
+  [
+    "UPDATE run_events SET payload_json = json_set(payload_json, '$.dispatchId', 'wrong_dispatch') WHERE type = 'run.progress'",
+    "progress identity",
+  ],
+  [
+    "UPDATE run_events SET payload_json = json_set(payload_json, '$.requests', 2) WHERE type = 'run.progress'",
+    "progress count",
+  ],
+  [
+    "UPDATE run_events SET payload_json = json_set(payload_json, '$.dispatches[0].usage.inputTokens', 5) WHERE type = 'run.completed'",
+    "terminal usage",
+  ],
+  [
+    "UPDATE run_events SET payload_json = json_set(payload_json, '$.nativeResponseIds[0].id', 'other_id') WHERE type = 'run.completed'",
+    "terminal IDs",
+  ],
 ])
   test(`Work SQLite contradictions fail: ${label}`, (t) => {
     const f = fixture(t);
@@ -1494,15 +1729,42 @@ for (const providerId of PROVIDERS) {
     assert.throws(f.verify, (error) => error.status === "FAILED");
   });
   test(`explicit zero main counts retain successful native completion: ${providerId}`, (t) => {
-    const f = fixture(t, [providerId], ["NATIVE"]), p = f.provider();
+    const f = fixture(t, [providerId], ["NATIVE"]),
+      p = f.provider();
     f.rewrite(p.nativeReceipt, (receipt) => {
       receipt.usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      receipt.dispatches[0].usage = { state: "KNOWN", inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+      receipt.dispatches[0].usage = {
+        state: "KNOWN",
+        inputTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+      };
     });
     f.editResponse(p, (exported) => {
-      if (providerId === "openai") exported.body.usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
-      else if (providerId === "anthropic") exported.body.usage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens_details: { thinking_tokens: 0 } };
-      else exported.body.usageMetadata = { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, cachedContentTokenCount: 0, totalTokenCount: 0 };
+      if (providerId === "openai")
+        exported.body.usage = {
+          input_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 0,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens_details: { reasoning_tokens: 0 },
+        };
+      else if (providerId === "anthropic")
+        exported.body.usage = {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          output_tokens_details: { thinking_tokens: 0 },
+        };
+      else
+        exported.body.usageMetadata = {
+          promptTokenCount: 0,
+          candidatesTokenCount: 0,
+          thoughtsTokenCount: 0,
+          cachedContentTokenCount: 0,
+          totalTokenCount: 0,
+        };
     });
     assert.equal(f.verify().matrix[providerId].NATIVE.status, VERIFIED);
   });
@@ -1510,22 +1772,70 @@ for (const providerId of PROVIDERS) {
     test(`native totals cannot zero-fill absent ${missing} count: ${providerId}`, (t) => {
       const f = fixture(t, [providerId], ["NATIVE"]);
       f.editResponse(f.provider(), (exported) => {
-        if (providerId === "google") delete exported.body.usageMetadata[missing === "input" ? "promptTokenCount" : "candidatesTokenCount"];
+        if (providerId === "google")
+          delete exported.body.usageMetadata[
+            missing === "input" ? "promptTokenCount" : "candidatesTokenCount"
+          ];
         else delete exported.body.usage[missing === "input" ? "input_tokens" : "output_tokens"];
       });
       blocked(f);
     });
 }
 for (const [providerId, change] of [
-  ["openai", (body) => { body.usage.input_tokens_details.cached_tokens = 5; }],
-  ["openai", (body) => { body.usage.output_tokens_details.reasoning_tokens = 4; }],
-  ["openai", (body) => { body.usage.input_tokens_details.cached_tokens = -1; }],
-  ["anthropic", (body) => { body.usage.cache_read_input_tokens = -1; }],
-  ["anthropic", (body) => { body.usage.cache_creation.ephemeral_5m_input_tokens = 2; }],
-  ["anthropic", (body) => { body.usage.output_tokens_details.thinking_tokens = 4; }],
-  ["google", (body) => { body.usageMetadata.cachedContentTokenCount = 5; }],
-  ["google", (body) => { body.usageMetadata.thoughtsTokenCount = -1; }],
-  ["google", (body) => { body.usageMetadata.totalTokenCount = 8; }],
+  [
+    "openai",
+    (body) => {
+      body.usage.input_tokens_details.cached_tokens = 5;
+    },
+  ],
+  [
+    "openai",
+    (body) => {
+      body.usage.output_tokens_details.reasoning_tokens = 4;
+    },
+  ],
+  [
+    "openai",
+    (body) => {
+      body.usage.input_tokens_details.cached_tokens = -1;
+    },
+  ],
+  [
+    "anthropic",
+    (body) => {
+      body.usage.cache_read_input_tokens = -1;
+    },
+  ],
+  [
+    "anthropic",
+    (body) => {
+      body.usage.cache_creation.ephemeral_5m_input_tokens = 2;
+    },
+  ],
+  [
+    "anthropic",
+    (body) => {
+      body.usage.output_tokens_details.thinking_tokens = 4;
+    },
+  ],
+  [
+    "google",
+    (body) => {
+      body.usageMetadata.cachedContentTokenCount = 5;
+    },
+  ],
+  [
+    "google",
+    (body) => {
+      body.usageMetadata.thoughtsTokenCount = -1;
+    },
+  ],
+  [
+    "google",
+    (body) => {
+      body.usageMetadata.totalTokenCount = 8;
+    },
+  ],
 ])
   test(`native cache/reasoning detail cannot contradict main counts: ${providerId}`, (t) => {
     const f = fixture(t, [providerId], ["NATIVE"]);
@@ -1534,21 +1844,420 @@ for (const [providerId, change] of [
   });
 for (const providerId of PROVIDERS)
   test(`successful native stream needs its actual terminal events: ${providerId}`, (t) => {
-    const f = fixture(t, [providerId], ["NATIVE"]), p = f.provider();
+    const f = fixture(t, [providerId], ["NATIVE"]),
+      p = f.provider();
     f.editResponse(p, (exported) => {
       const body = exported.body;
-      if (providerId === "openai") exported.body = [{ type: "response.created", response: { ...body, status: "in_progress" } }, { type: "response.completed", response: body }];
-      else if (providerId === "anthropic") exported.body = [{ type: "message_start", message: { ...body, stop_reason: null, usage: { ...body.usage, output_tokens: 0 } } }, { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } }, { type: "message_stop" }];
-      else exported.body = [{ responseId: body.responseId, modelVersion: body.modelVersion, candidates: [{ index: 0, content: { role: "model", parts: [{ text: "Synthetic" }] } }] }, body];
+      if (providerId === "openai")
+        exported.body = [
+          { type: "response.created", response: { ...body, status: "in_progress" } },
+          { type: "response.completed", response: body },
+        ];
+      else if (providerId === "anthropic")
+        exported.body = [
+          {
+            type: "message_start",
+            message: { ...body, stop_reason: null, usage: { ...body.usage, output_tokens: 0 } },
+          },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 3 },
+          },
+          { type: "message_stop" },
+        ];
+      else
+        exported.body = [
+          {
+            responseId: body.responseId,
+            modelVersion: body.modelVersion,
+            candidates: [{ index: 0, content: { role: "model", parts: [{ text: "Synthetic" }] } }],
+          },
+          body,
+        ];
     });
     assert.equal(f.verify().matrix[providerId].NATIVE.status, VERIFIED);
-    f.editResponse(p, (exported) => { exported.body.pop(); });
+    f.editResponse(p, (exported) => {
+      exported.body.pop();
+    });
     blocked(f);
   });
+for (const status of ["queued", "in_progress"])
+  for (const missingUsage of [false, true])
+    test(`OpenAI stream without terminal stays BLOCKED: ${status}, missing usage ${missingUsage}`, (t) => {
+      const f = fixture(t, ["openai"], ["NATIVE"]);
+      f.editResponse(f.provider(), (exported) => {
+        const response = { ...exported.body, status };
+        if (missingUsage) delete response.usage;
+        exported.body = [{ type: "response.created", response }];
+      });
+      blocked(f);
+    });
+test("OpenAI completed response without the stream terminal stays BLOCKED", (t) => {
+  const f = fixture(t, ["openai"], ["NATIVE"]);
+  f.editResponse(f.provider(), (exported) => {
+    exported.body = [{ type: "response.created", response: exported.body }];
+  });
+  blocked(f);
+});
+for (const status of ["failed", "cancelled", "incomplete", "unexpected"])
+  test(`OpenAI fallback status contradiction survives missing terminal and usage: ${status}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const response = { ...exported.body, status };
+      delete response.usage;
+      exported.body = [
+        { type: "response.created", response },
+        { type: "response.output_text.delta", delta: "Synthetic" },
+      ];
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /OpenAI native failure status/.test(error.message),
+    );
+  });
+for (const type of ["response.failed", "response.cancelled", "response.incomplete"])
+  test(`OpenAI failure event survives missing completion and other material: ${type}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const response = { ...exported.body, status: "in_progress" };
+      delete response.usage;
+      exported.body = [{ type: "response.created", response }, { type }];
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /OpenAI native failure/.test(error.message),
+    );
+  });
+for (const status of ["queued", "in_progress"])
+  test(`OpenAI actual completed terminal cannot carry a pending status: ${status}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const response = { ...exported.body, status };
+      delete response.usage;
+      exported.body = [{ type: "response.completed", response }];
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /success terminal status/.test(error.message),
+    );
+  });
+for (const duplicate of [false, true])
+  test(`OpenAI terminal ordering contradiction survives missing usage: duplicate ${duplicate}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const response = exported.body;
+      delete response.usage;
+      const terminal = { type: "response.completed", response };
+      exported.body = [
+        terminal,
+        duplicate
+          ? structuredClone(terminal)
+          : { type: "response.output_text.delta", delta: "Synthetic" },
+      ];
+    });
+    assert.throws(
+      f.verify,
+      (error) =>
+        error.status === "FAILED" &&
+        /duplicate OpenAI native terminal|terminal is not final/.test(error.message),
+    );
+  });
+for (const invalid of [false, true])
+  test(`OpenAI stream terminal needs its own response body: invalid ${invalid}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]);
+    f.editResponse(f.provider(), (exported) => {
+      exported.body = [
+        { type: "response.created", response: exported.body },
+        { type: "response.completed", ...(invalid ? { response: null } : {}) },
+      ];
+    });
+    if (invalid)
+      assert.throws(
+        f.verify,
+        (error) =>
+          error.status === "FAILED" && /invalid OpenAI native response body/.test(error.message),
+      );
+    else blocked(f);
+  });
+test("OpenAI completed stream without its terminal status stays BLOCKED", (t) => {
+  const f = fixture(t, ["openai"], ["NATIVE"]);
+  f.editResponse(f.provider(), (exported) => {
+    delete exported.body.status;
+    exported.body = [{ type: "response.completed", response: exported.body }];
+  });
+  blocked(f);
+});
+for (const key of ["id", "model"])
+  test(`OpenAI fallback binding contradiction survives missing terminal and usage: ${key}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const response = { ...exported.body, status: "in_progress" };
+      delete response.usage;
+      exported.body = [
+        { type: "response.created", response: { ...response, [key]: "other_native_value" } },
+        { type: "response.in_progress", response },
+      ];
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /mixed OpenAI native/.test(error.message),
+    );
+  });
+for (const [label, change] of [
+  [
+    "negative input",
+    (usage) => {
+      usage.input_tokens = -1;
+    },
+  ],
+  [
+    "null output",
+    (usage) => {
+      usage.output_tokens = null;
+    },
+  ],
+  [
+    "total mismatch",
+    (usage) => {
+      usage.total_tokens = 8;
+    },
+  ],
+  [
+    "reasoning exceeds output",
+    (usage) => {
+      usage.output_tokens_details.reasoning_tokens = 4;
+    },
+  ],
+])
+  test(`OpenAI fallback usage contradiction survives missing terminal: ${label}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      change(exported.body.usage);
+      exported.body = [
+        { type: "response.created", response: { ...exported.body, status: "in_progress" } },
+      ];
+    });
+    assert.throws(f.verify, (error) => error.status === "FAILED" && /native/.test(error.message));
+  });
+for (const missing of ["usage", "input_tokens", "output_tokens"])
+  test(`OpenAI completed stream cannot zero-fill missing usage: ${missing}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]);
+    f.editResponse(f.provider(), (exported) => {
+      if (missing === "usage") delete exported.body.usage;
+      else delete exported.body.usage[missing];
+      exported.body = [{ type: "response.completed", response: exported.body }];
+    });
+    blocked(f);
+  });
+
+for (const [label, change] of [
+  [
+    "negative input",
+    (response) => {
+      response.usage.input_tokens = -1;
+    },
+  ],
+  [
+    "invalid object",
+    (response) => {
+      response.usage = "invalid";
+    },
+  ],
+  [
+    "total mismatch",
+    (response) => {
+      response.usage.total_tokens = 8;
+    },
+  ],
+  [
+    "cache exceeds input",
+    (response) => {
+      response.usage.input_tokens_details.cached_tokens = 5;
+    },
+  ],
+])
+  test(`OpenAI earlier usage contradiction survives an incomplete fallback: ${label}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const first = { ...exported.body, status: "in_progress" };
+      const last = { ...first };
+      delete last.usage;
+      change(first);
+      exported.body = [
+        { type: "response.created", response: first },
+        { type: "response.in_progress", response: last },
+      ];
+    });
+    assert.throws(f.verify, (error) => error.status === "FAILED" && /native/.test(error.message));
+  });
+for (const key of ["id", "model"])
+  test(`OpenAI earlier binding conflict survives an absent fallback anchor: ${key}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const response = { ...exported.body, status: "in_progress" };
+      const last = { ...response };
+      delete last[key];
+      delete last.usage;
+      exported.body = [
+        { type: "response.created", response },
+        { type: "response.in_progress", response: { ...response, [key]: "other_native_value" } },
+        { type: "response.in_progress", response: last },
+      ];
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /mixed OpenAI native/.test(error.message),
+    );
+  });
+for (const key of ["id", "model"])
+  test(`OpenAI earlier invalid binding survives an absent fallback anchor: ${key}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]);
+    f.editResponse(f.provider(), (exported) => {
+      const last = { ...exported.body, status: "in_progress" };
+      delete last[key];
+      delete last.usage;
+      exported.body = [
+        { type: "response.created", response: { ...last, [key]: null } },
+        { type: "response.in_progress", response: last },
+      ];
+    });
+    assert.throws(
+      f.verify,
+      (error) => error.status === "FAILED" && /invalid native/.test(error.message),
+    );
+  });
+test("OpenAI earlier response type contradiction survives missing fallback material", (t) => {
+  const f = fixture(t, ["openai"], ["NATIVE"]);
+  f.editResponse(f.provider(), (exported) => {
+    const last = { ...exported.body, status: "in_progress" };
+    delete last.usage;
+    exported.body = [
+      { type: "response.created", response: { ...last, object: "chat.completion" } },
+      { type: "response.in_progress", response: last },
+    ];
+  });
+  assert.throws(
+    f.verify,
+    (error) => error.status === "FAILED" && /response object/.test(error.message),
+  );
+});
+test("OpenAI pending null usage does not block a valid completed terminal", (t) => {
+  const f = fixture(t, ["openai"], ["NATIVE"]);
+  f.editResponse(f.provider(), (exported) => {
+    const response = exported.body;
+    exported.body = [
+      { type: "response.created", response: { ...response, status: "in_progress", usage: null } },
+      { type: "response.completed", response },
+    ];
+  });
+  assert.equal(f.verify().matrix.openai.NATIVE.status, VERIFIED);
+});
+test("OpenAI completed stream cannot borrow earlier usage when terminal usage is absent", (t) => {
+  const f = fixture(t, ["openai"], ["NATIVE"]);
+  f.editResponse(f.provider(), (exported) => {
+    const response = exported.body;
+    const terminal = { ...response };
+    delete terminal.usage;
+    exported.body = [
+      { type: "response.created", response: { ...response, status: "in_progress" } },
+      { type: "response.completed", response: terminal },
+    ];
+  });
+  blocked(f);
+});
+test("OpenAI pending snapshots remain BLOCKED without terminal data", (t) => {
+  const f = fixture(t, ["openai"], ["NATIVE"]);
+  f.editResponse(f.provider(), (exported) => {
+    const response = { ...exported.body, status: "in_progress" };
+    exported.body = [
+      { type: "response.created", response },
+      { type: "response.in_progress", response: { object: "response", status: "in_progress" } },
+    ];
+  });
+  blocked(f);
+});
+
+for (const key of ["id", "model"])
+  test(`OpenAI earlier binding must match persisted evidence without a fallback anchor: ${key}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]),
+      p = f.provider();
+    f.rewrite(p.operatorApproval, (approval) => {
+      delete approval.sourceSha;
+    });
+    f.editResponse(p, (exported) => {
+      const last = { ...exported.body, status: "in_progress" };
+      const first = { ...last, [key]: "other_native_value" };
+      delete last[key];
+      delete last.usage;
+      exported.body = [
+        { type: "response.created", response: first },
+        { type: "response.in_progress", response: last },
+      ];
+    });
+    assert.throws(
+      f.verify,
+      (error) =>
+        error.status === "FAILED" && /requestId differs|native ID|exact model/.test(error.message),
+    );
+  });
+for (const key of ["id", "model"])
+  test(`OpenAI completed stream cannot borrow a required terminal binding: ${key}`, (t) => {
+    const f = fixture(t, ["openai"], ["NATIVE"]);
+    f.editResponse(f.provider(), (exported) => {
+      const response = exported.body;
+      const terminal = { ...response };
+      delete terminal[key];
+      exported.body = [
+        { type: "response.created", response: { ...response, status: "in_progress" } },
+        { type: "response.completed", response: terminal },
+      ];
+    });
+    blocked(f);
+  });
+
 test("a contradictory native failure is not hidden by other missing material", (t) => {
-  const f = fixture(t, ["openai"], ["NATIVE"]), p = f.provider();
-  f.rewrite(p.operatorApproval, (approval) => { delete approval.sourceSha; });
-  f.editResponse(p, (exported) => { exported.body.status = "incomplete"; delete exported.body.usage; });
+  const f = fixture(t, ["openai"], ["NATIVE"]),
+    p = f.provider();
+  f.rewrite(p.operatorApproval, (approval) => {
+    delete approval.sourceSha;
+  });
+  f.editResponse(p, (exported) => {
+    exported.body.status = "incomplete";
+    delete exported.body.usage;
+  });
   assert.throws(f.verify, (error) => error.status === "FAILED");
 });
 
