@@ -28,8 +28,11 @@ export function sumUsage(values: readonly ProviderUsage[]): ProviderUsage {
       if (count !== undefined) totals[key] = (totals[key] ?? 0) + count;
     }
   }
-  const result = inspectUsage(totals, values.every(value => value.state === "KNOWN"));
-  if (values.some(value => value.state === "INVALID")) result.state = "INVALID";
+  const result = inspectUsage(
+    totals,
+    values.every((value) => value.state === "KNOWN"),
+  );
+  if (values.some((value) => value.state === "INVALID")) result.state = "INVALID";
   return result;
 }
 
@@ -55,11 +58,16 @@ export function inspectUsage(value: unknown, complete = true): ProviderUsage {
     result.state = "INVALID";
     return result;
   }
+  const stateAllowsComplete = value.state === undefined || value.state === "KNOWN";
   result.state =
-    complete && isTokenCount(input) && isTokenCount(output)
-      ? "KNOWN"
-      : result.inputTokens !== undefined || result.outputTokens !== undefined
-        ? "PARTIAL"
-        : "UNKNOWN";
+    value.state === "INVALID"
+      ? "INVALID"
+      : value.state === "UNKNOWN"
+        ? "UNKNOWN"
+        : complete && stateAllowsComplete && isTokenCount(input) && isTokenCount(output)
+          ? "KNOWN"
+          : result.inputTokens !== undefined || result.outputTokens !== undefined
+            ? "PARTIAL"
+            : "UNKNOWN";
   return result;
 }

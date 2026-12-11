@@ -4,6 +4,7 @@ import type {
   NativeProviderAdapter,
   NativeProviderOptions,
   NativeResponseIdObserver,
+  NativeUsageObserver,
 } from "./types.js";
 
 export class AnthropicNativeAdapter implements NativeProviderAdapter {
@@ -14,11 +15,17 @@ export class AnthropicNativeAdapter implements NativeProviderAdapter {
     this.options = nativeOptions(options, "https://api.anthropic.com/v1");
   }
 
-  createLanguageModel(modelId: string, apiKey: string, onResponseId?: NativeResponseIdObserver) {
+  createLanguageModel(
+    modelId: string,
+    apiKey: string,
+    onResponseId?: NativeResponseIdObserver,
+    onUsage?: NativeUsageObserver,
+  ) {
     return nativeStreamModel(
       this.providerId,
       createAnthropic({ ...this.options, apiKey })(modelId),
       onResponseId,
+      onUsage,
     );
   }
 

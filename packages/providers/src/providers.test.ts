@@ -58,6 +58,18 @@ describe("providers registry and retry policy", () => {
     { error: { code: "organization_spend_limit_exceeded" } },
     { error: { code: "project_spend_limit_exceeded" } },
     { error: { details: { error_code: "contract_spend_limit_reached" } } },
+    { type: "response.failed", response: { error: { code: "project_spend_limit_exceeded" } } },
+    {
+      error: {
+        status: "RESOURCE_EXHAUSTED",
+        details: [
+          { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "QUOTA_EXCEEDED" },
+        ],
+      },
+    },
+    { error: { status: "PERMISSION_DENIED" } },
+    { error: { code: "account_deactivated" } },
+    { error: { code: "invalid_api_key" } },
   ])("never retries quota/credit/spend errors: %j", async (data) => {
     const failure = Object.assign(new Error("private upstream message"), { statusCode: 429, data });
     const attempt = vi.fn().mockRejectedValue(failure);
@@ -66,6 +78,29 @@ describe("providers registry and retry policy", () => {
     expect(isRetryableProviderError({ statusCode: 429, responseBody: JSON.stringify(data) })).toBe(
       false,
     );
+  });
+
+  it("honors SDK retry refusal and never replays an ambiguous network failure", () => {
+    expect(isRetryableProviderError({ statusCode: 429, isRetryable: false })).toBe(false);
+    for (const code of ["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN"])
+      expect(isRetryableProviderError({ code })).toBe(false);
+    expect(isRetryableProviderError({ name: "TimeoutError" })).toBe(false);
+    expect(
+      isRetryableProviderError({
+        statusCode: 429,
+        data: {
+          error: {
+            status: "RESOURCE_EXHAUSTED",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                reason: "RATE_LIMIT_EXCEEDED",
+              },
+            ],
+          },
+        },
+      }),
+    ).toBe(true);
   });
 
   it.each([500, 529])(

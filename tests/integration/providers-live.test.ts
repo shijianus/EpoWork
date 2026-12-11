@@ -7,6 +7,11 @@ import {
   OpenAINativeAdapter,
   ProviderRegistry,
   type NativeResponseId,
+  type ProviderDispatch,
+  type UsageState,
+  type ProviderUsage,
+  ProviderError,
+  isTokenCount,
 } from "@ai-workspace/providers";
 import {
   assertLiveTestUsage,
@@ -53,6 +58,8 @@ for (const { providerId, keyName, Adapter } of cases) {
             providerId
           ],
           nativeResponseIds: [] as NativeResponseId[],
+          dispatches: [] as ProviderDispatch[],
+          usageState: "NOT_DISPATCHED" as UsageState,
           authorizationId: budget.authorization.id,
           scope: {
             projectId: budget.authorization.projectId,
@@ -73,8 +80,8 @@ for (const { providerId, keyName, Adapter } of cases) {
           startedAt: new Date(startedAt).toISOString(),
           status: "UNKNOWN" as "UNKNOWN" | "PASS" | "FAIL",
           requests: 0,
-          usageKnown: false,
-          usage: null as { inputTokens: number; outputTokens: number; totalTokens: number } | null,
+          usageKnown: true,
+          usage: null as (ProviderUsage & { totalTokens?: number }) | null,
           elapsedMs: 0,
         };
         await mkdir(directory, { recursive: true });
@@ -101,7 +108,9 @@ for (const { providerId, keyName, Adapter } of cases) {
               if (
                 identity.providerId !== providerId ||
                 !["request", "response"].includes(identity.kind) ||
-                !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(identity.id)
+                !/^[A-Za-z0-9._:-]{1,200}$/.test(identity.id) ||
+                !identity.dispatchId ||
+                !receipt.dispatches.some((dispatch) => dispatch.dispatchId === identity.dispatchId)
               )
                 throw new Error("Invalid native response identity");
               if (
@@ -113,7 +122,16 @@ for (const { providerId, keyName, Adapter } of cases) {
                   providerId,
                   kind: identity.kind,
                   id: identity.id,
+                  dispatchId: identity.dispatchId,
                 });
+            },
+            onDispatch: async (dispatch) => {
+              if (receipt.dispatches.length)
+                throw new Error("Live acceptance dispatch budget exceeded");
+              receipt.dispatches.push(dispatch);
+              receipt.usageState = "UNKNOWN";
+              receipt.usageKnown = false;
+              await writeFile(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
             },
             maxTokens: budget.maxOutputTokens,
             maxRetries: 0,
@@ -121,17 +139,25 @@ for (const { providerId, keyName, Adapter } of cases) {
             timeoutMs,
           })) {
             if (ev.type === "text-delta") text += ev.delta;
+            if (ev.type === "usage") {
+              const dispatch = receipt.dispatches.find(
+                (item) => item.dispatchId === ev.dispatch.dispatchId,
+              );
+              if (!dispatch) throw new Error("Usage has no live dispatch receipt");
+              dispatch.usage = ev.dispatch.usage;
+            }
             if (ev.type === "finish") {
               finishes++;
+              receipt.usageState = ev.usage.state;
               const { inputTokens, outputTokens } = ev.usage;
               if (
-                Number.isSafeInteger(inputTokens) &&
-                inputTokens >= 0 &&
-                Number.isSafeInteger(outputTokens) &&
-                outputTokens >= 0
+                ev.usage.state === "KNOWN" &&
+                isTokenCount(inputTokens) &&
+                isTokenCount(outputTokens)
               ) {
                 receipt.usageKnown = true;
                 receipt.usage = {
+                  state: "KNOWN",
                   inputTokens,
                   outputTokens,
                   totalTokens: inputTokens + outputTokens,
@@ -149,8 +175,16 @@ for (const { providerId, keyName, Adapter } of cases) {
           expect(text.trim().toLowerCase()).toBe("ok");
           assertLiveTestUsage(budget, receipt.usage ?? {}, Date.now() - startedAt);
           receipt.status = "PASS";
-        } catch {
+        } catch (error) {
           receipt.status = "FAIL";
+          if (error instanceof ProviderError) {
+            if (error.dispatches) receipt.dispatches = error.dispatches;
+            if (error.usage) {
+              receipt.usageState = error.usage.state;
+              receipt.usage = { ...error.usage };
+              receipt.usageKnown = error.usage.state === "KNOWN";
+            }
+          }
           // Never propagate upstream bodies, request headers, actual text or key-bearing errors.
           throw new Error(
             `Native ${providerId} acceptance failed; review the secret-free receipt.`,

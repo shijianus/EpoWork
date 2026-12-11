@@ -138,21 +138,34 @@ export class ProviderRegistry {
     const dispatches: ProviderDispatch[] = [];
     let currentDispatch: ProviderDispatch | undefined;
     let publishedUsage = 0;
-    const totalUsage = () => sumUsage(dispatches.map(dispatch => dispatch.usage));
+    const totalUsage = () => sumUsage(dispatches.map((dispatch) => dispatch.usage));
     try {
-      const native = adapter.createLanguageModel(req.modelId, req.apiKey, (identity) =>
-        req.onResponseId?.({ ...identity, ...(currentDispatch ? { dispatchId: currentDispatch.dispatchId } : {}) }),
+      const native = adapter.createLanguageModel(
+        req.modelId,
+        req.apiKey,
+        (identity) =>
+          req.onResponseId?.({
+            ...identity,
+            ...(currentDispatch ? { dispatchId: currentDispatch.dispatchId } : {}),
+          }),
+        (evidence) => {
+          if (currentDispatch) currentDispatch.usage = { ...evidence };
+        },
       );
       const model = wrapLanguageModel({
         model: native,
         middleware: {
           wrapStream: async ({ doStream }) => {
             signal.throwIfAborted();
-            const dispatch: ProviderDispatch = { dispatchId: createId("dsp"), providerId, usage: { state: "UNKNOWN" } };
-            await req.onDispatch?.(dispatch);
-            signal.throwIfAborted();
+            const dispatch: ProviderDispatch = {
+              dispatchId: createId("dsp"),
+              providerId,
+              usage: { state: "UNKNOWN" },
+            };
             currentDispatch = dispatch;
             dispatches.push(dispatch);
+            await req.onDispatch?.(dispatch);
+            signal.throwIfAborted();
             return doStream();
           },
         },
@@ -176,10 +189,9 @@ export class ProviderRegistry {
             providerOptions,
             maxRetries: 0,
             streamRetries: 0,
-            onLanguageModelCallEnd: (step) => {
+            onLanguageModelCallEnd: () => {
               if (!currentDispatch) throw incompleteStream();
-              currentDispatch.usage = inspectUsage({ inputTokens: step.usage.inputTokens, outputTokens: step.usage.outputTokens, reasoningTokens: step.usage.outputTokenDetails?.reasoningTokens });
-              if (currentDispatch.usage.state !== "KNOWN") throw usageUnavailable();
+              // Native middleware owns usage evidence; SDK fallback zeros are not evidence.
             },
             abortSignal: AbortSignal.any([signal, attempt.signal]),
             // The SDK default logs the raw API error, including request data. Never use it.
@@ -234,34 +246,29 @@ export class ProviderRegistry {
             if (["error", "interrupted", "unknown", "other"].includes(part.finishReason)) {
               throw incompleteStream();
             }
-            if (!hasTokenCounts(part.usage)) throw usageUnavailable();
-            // The Google SDK fills omitted native counters with zero. Validate the raw
-            // per-request metadata so an absent counter never becomes known zero usage.
-            if (providerId === "google") {
-              const raw = part.providerMetadata?.google?.usageMetadata;
-              if (!isUsageRecord(raw) || !hasTokenCounts({ inputTokens: raw.promptTokenCount, outputTokens: raw.candidatesTokenCount }))
-                throw usageUnavailable();
-            }
+            if (!hasTokenCounts(part.usage) || currentDispatch?.usage.state !== "KNOWN")
+              throw usageUnavailable();
             while (publishedUsage < dispatches.length) {
               const dispatch = dispatches[publishedUsage];
-              if (!dispatch || dispatch.usage.state !== "KNOWN") break;
+              if (!dispatch) throw incompleteStream();
               publishedUsage += 1;
-              yield { type: "usage", dispatch, totalUsage: sumUsage(dispatches.slice(0, publishedUsage).map(item => item.usage)) };
+              yield {
+                type: "usage",
+                dispatch: { ...dispatch, usage: { ...dispatch.usage } },
+                totalUsage: sumUsage(dispatches.slice(0, publishedUsage).map((item) => item.usage)),
+              };
             }
           } else if (part.type === "finish") {
             if (["error", "interrupted", "unknown", "other"].includes(part.finishReason)) {
               throw incompleteStream();
             }
-            if (!hasTokenCounts(part.totalUsage) || totalUsage().state !== "KNOWN") throw usageUnavailable();
+            if (!hasTokenCounts(part.totalUsage) || currentDispatch?.usage.state !== "KNOWN")
+              throw usageUnavailable();
             finished = true;
             yield {
               type: "finish",
               finishReason: part.finishReason,
-              usage: {
-                inputTokens: part.totalUsage.inputTokens,
-                outputTokens: part.totalUsage.outputTokens,
-                reasoningTokens: part.totalUsage.outputTokenDetails?.reasoningTokens ?? 0,
-              },
+              usage: totalUsage(),
             };
           }
           next = await iterator.next();
@@ -281,12 +288,17 @@ export class ProviderRegistry {
           : undefined;
       const failure = new ProviderError(providerId, error, failureSignal);
       if (currentDispatch?.usage.state !== "KNOWN" && currentDispatch) {
-        const partial = isUsageRecord(error) && isUsageRecord(error.details) ? error.details.partialUsage : undefined;
-        const measured = inspectUsage(partial, false);
-        if (isUsageRecord(partial) && partial.state === "INVALID") measured.state = "INVALID";
-        currentDispatch.usage = measured;
+        const partial =
+          isUsageRecord(error) && isUsageRecord(error.details)
+            ? error.details.partialUsage
+            : undefined;
+        if (isUsageRecord(partial)) currentDispatch.usage = inspectUsage(partial, false);
       }
       failure.usage = totalUsage();
+      failure.dispatches = dispatches.map((dispatch) => ({
+        ...dispatch,
+        usage: { ...dispatch.usage },
+      }));
       throw failure;
     } finally {
       clearTimeout(timer);

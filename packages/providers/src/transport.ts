@@ -2,7 +2,12 @@ import { AppError, type ProviderId } from "@ai-workspace/contracts";
 import { getModelById } from "@ai-workspace/model-registry";
 import { wrapLanguageModel } from "ai";
 import { providerFailureReason, withTransientRetry } from "./retry.js";
-import type { NativeProviderOptions, NativeResponseIdObserver } from "./types.js";
+import type {
+  NativeProviderOptions,
+  NativeResponseIdObserver,
+  NativeUsageObserver,
+  ProviderDispatch,
+} from "./types.js";
 import { inspectUsage, isTokenCount, isUsageRecord, type ProviderUsage } from "./usage.js";
 
 const count = isTokenCount;
@@ -23,6 +28,7 @@ function nativePartialUsage(
     outputTokens: { total?: number; reasoning?: number };
     raw?: Record<string, unknown>;
   },
+  complete = true,
 ): ProviderUsage {
   const raw = usage.raw;
   if (!raw) return { state: "UNKNOWN" };
@@ -71,20 +77,25 @@ function nativePartialUsage(
     )
       invalid = true;
     const cache = raw.input_tokens_details;
-    if (
-      providerId === "openai" &&
-      isUsageRecord(cache) &&
-      cache.cached_tokens != null &&
-      (!count(cache.cached_tokens) || (count(input) && cache.cached_tokens > input))
-    )
-      invalid = true;
+    if (providerId === "openai" && isUsageRecord(cache)) {
+      const read = cache.cached_tokens;
+      const write = cache.cache_write_tokens;
+      if (
+        [read, write].some((value) => value != null && !count(value)) ||
+        (count(input) && (count(read) ? read : 0) + (count(write) ? write : 0) > input)
+      )
+        invalid = true;
+    }
   }
-  const measured = inspectUsage({
-    inputTokens: input,
-    outputTokens: output,
-    reasoningTokens: reasoning,
-    totalTokens: total,
-  });
+  const measured = inspectUsage(
+    {
+      inputTokens: input,
+      outputTokens: output,
+      reasoningTokens: reasoning ?? undefined,
+      totalTokens: total,
+    },
+    complete,
+  );
   if (invalid) measured.state = "INVALID";
   return measured;
 }
@@ -103,9 +114,10 @@ function validateNativeUsage(
     outputTokens: { total?: number; reasoning?: number };
     raw?: Record<string, unknown>;
   },
-): void {
-  const measured = nativePartialUsage(providerId, usage);
-  if (measured.state !== "KNOWN") throw usageUnavailable(measured);
+  complete: boolean,
+): ProviderUsage {
+  const measured = nativePartialUsage(providerId, usage, complete);
+  if (measured.state !== "KNOWN") return measured;
   const normalized = inspectUsage({
     inputTokens: usage.inputTokens.total,
     outputTokens: usage.outputTokens.total,
@@ -115,9 +127,9 @@ function validateNativeUsage(
     normalized.state !== "KNOWN" ||
     normalized.inputTokens !== measured.inputTokens ||
     normalized.outputTokens !== measured.outputTokens
-  ) {
-    throw usageUnavailable({ ...measured, state: "INVALID" });
-  }
+  )
+    measured.state = "INVALID";
+  return measured;
 }
 
 /** Validate the native SDK stream before the AI SDK generates fallback metadata or starts a tool follow-up. */
@@ -125,6 +137,7 @@ export function nativeStreamModel(
   providerId: ProviderId,
   model: Parameters<typeof wrapLanguageModel>[0]["model"],
   onResponseId?: NativeResponseIdObserver,
+  onUsage?: NativeUsageObserver,
 ) {
   if (getModelById(model.modelId)?.providerId !== providerId)
     throw new AppError(
@@ -159,11 +172,13 @@ export function nativeStreamModel(
                 responseObserved = true;
                 onResponseId({ providerId, kind: "response", id: part.id });
               }
-              if (
-                part.type === "finish" &&
-                !["error", "interrupted", "other"].includes(part.finishReason.unified)
-              ) {
-                validateNativeUsage(providerId, part.usage);
+              if (part.type === "finish") {
+                const complete = !["error", "interrupted", "other", "unknown"].includes(
+                  part.finishReason.unified,
+                );
+                const measured = validateNativeUsage(providerId, part.usage, complete);
+                onUsage?.(measured);
+                if (complete && measured.state !== "KNOWN") throw usageUnavailable(measured);
               }
               controller.enqueue(part);
             },
@@ -179,6 +194,7 @@ export function nativeStreamModel(
 export class ProviderError extends Error {
   readonly statusCode?: number;
   usage?: ProviderUsage;
+  dispatches?: ProviderDispatch[];
   readonly details?: { partialUsage?: PartialProviderUsage };
   readonly code:
     | "PROVIDER_HTTP_ERROR"
@@ -189,7 +205,10 @@ export class ProviderError extends Error {
     | "PROVIDER_STREAM_INCOMPLETE"
     | "PROVIDER_CONTEXT_LIMIT"
     | "PROVIDER_QUOTA_EXHAUSTED"
-    | "PROVIDER_MODEL_UNAVAILABLE";
+    | "PROVIDER_MODEL_UNAVAILABLE"
+    | "PROVIDER_PERMISSION_DENIED"
+    | "PROVIDER_INVALID_CREDENTIAL"
+    | "PROVIDER_ACCOUNT_DISABLED";
   constructor(providerId: ProviderId, error: unknown, signal?: AbortSignal) {
     const status =
       error && typeof error === "object"
@@ -210,6 +229,9 @@ export class ProviderError extends Error {
       context: ["PROVIDER_CONTEXT_LIMIT", "model context limit exceeded"],
       quota: ["PROVIDER_QUOTA_EXHAUSTED", "provider quota or credit exhausted"],
       model: ["PROVIDER_MODEL_UNAVAILABLE", "requested model unavailable"],
+      permission: ["PROVIDER_PERMISSION_DENIED", "provider permission denied"],
+      credential: ["PROVIDER_INVALID_CREDENTIAL", "provider credential rejected"],
+      account: ["PROVIDER_ACCOUNT_DISABLED", "provider account disabled"],
     } as const;
     let failure: readonly [ProviderError["code"], string];
     if (timeout) failure = ["PROVIDER_TIMEOUT", "request timed out"];

@@ -1,5 +1,10 @@
 import type { AgentEvent, ProviderId, RunStatus } from "@ai-workspace/contracts";
-import type { AcceptanceLimits, NativeResponseId, ProviderDispatch, UsageState } from "@ai-workspace/providers";
+import type {
+  AcceptanceLimits,
+  NativeResponseId,
+  ProviderDispatch,
+  UsageState,
+} from "@ai-workspace/providers";
 
 export type { AcceptanceLimits } from "@ai-workspace/providers";
 

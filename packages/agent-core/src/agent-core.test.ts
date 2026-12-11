@@ -497,7 +497,9 @@ async function fixtureRun(
   replies: AcceptanceFixtureReply[],
   options: {
     input?: Partial<StartAgentRunInput>;
-    onEvent?: (event: AgentEvent) => void;
+    onEvent?: (event: AgentEvent) => void | Promise<void>;
+    onDispatch?: StartAgentRunInput["onDispatch"];
+    cleanup?: () => Promise<void>;
     listFiles?: (dir?: string, signal?: AbortSignal) => Promise<string[]>;
     approvals?: ApprovalManager;
     policy?: ExecutionPolicy;
@@ -507,7 +509,7 @@ async function fixtureRun(
   const events: AgentEvent[] = [];
   const errors: unknown[] = [];
   const listFiles = vi.fn(options.listFiles ?? (async () => ["a.txt"]));
-  const cleanup = vi.fn(async () => {});
+  const cleanup = vi.fn(options.cleanup ?? (async () => {}));
   const server = createServer((request, response) => {
     void (async () => {
       const google = options.input?.providerId === "google";
@@ -565,9 +567,10 @@ async function fixtureRun(
       prompt: "Inspect the project and report the result.",
       acceptanceLimits: acceptanceLimits(),
       ...options.input,
+      onDispatch: options.onDispatch,
       onEvent(event) {
         events.push(event);
-        options.onEvent?.(event);
+        return options.onEvent?.(event);
       },
     });
     expect(errors).toEqual([]);
@@ -581,6 +584,52 @@ async function fixtureRun(
 const listReply: AcceptanceFixtureReply = { tools: [{ name: "list_files", input: {} }] };
 
 describe("NativeAgentLoop acceptance accounting over an offline native protocol", () => {
+  it("refuses model transport when durable dispatch acknowledgement fails and still cleans up", async () => {
+    const onDispatch = vi.fn(async () => {
+      throw new Error("dispatch persistence unavailable");
+    });
+    const { result, requests, events } = await fixtureRun([], { onDispatch });
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(0);
+    expect(result).toMatchObject({
+      status: "failed",
+      requests: 1,
+      usageKnown: false,
+      usageState: "UNKNOWN",
+    });
+    expect(result.dispatches).toHaveLength(1);
+    expect(events.filter((event) => event.type === "run.progress")).toHaveLength(1);
+  });
+  it("keeps settled usage and reports interrupted when executor cleanup fails", async () => {
+    const { result, requests, events } = await fixtureRun([{ text: "Done" }], {
+      cleanup: async () => {
+        throw new Error("executor cleanup uncertain");
+      },
+    });
+    expect(requests).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "interrupted",
+      requests: 1,
+      inputTokens: 12,
+      outputTokens: 8,
+      usageState: "KNOWN",
+      errorMessage: "executor cleanup uncertain",
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      payload: { interrupted: true, usageState: "KNOWN" },
+    });
+    expect(events.filter((event) => event.type === "run.progress")).toHaveLength(1);
+  });
+  it("never sends the next model request after usage progress persistence rejects", async () => {
+    await expect(
+      fixtureRun([listReply], {
+        onEvent: async (event) => {
+          if (event.type === "run.progress") throw new Error("usage progress write failed");
+        },
+      }),
+    ).rejects.toThrow("usage progress write failed");
+  });
   it("limits every request and emits actual step totals without double-counting reasoning", async () => {
     const { result, requests, events } = await fixtureRun([
       { ...listReply, usage: { input: 12, output: 8, reasoning: 5 } },
@@ -594,11 +643,31 @@ describe("NativeAgentLoop acceptance accounting over an offline native protocol"
       usageKnown: true,
     });
     expect(requests.map((request) => request.max_output_tokens)).toEqual([64, 64]);
+    const [firstDispatch, secondDispatch] = result.dispatches ?? [];
+    if (!firstDispatch || !secondDispatch) throw new Error("Missing provider dispatch evidence");
+    expect(firstDispatch.dispatchId).toMatch(/^dsp_/);
+    expect(secondDispatch.dispatchId).not.toBe(firstDispatch.dispatchId);
+    const firstId = {
+      providerId: "openai",
+      kind: "response",
+      id: "response_1",
+      dispatchId: firstDispatch.dispatchId,
+    };
+    const secondId = {
+      providerId: "openai",
+      kind: "response",
+      id: "response_2",
+      dispatchId: secondDispatch.dispatchId,
+    };
     expect(
       events.filter((event) => event.type === "run.progress").map((event) => event.payload),
     ).toEqual([
       {
         providerRequest: true,
+        dispatchId: firstDispatch.dispatchId,
+        dispatches: [firstDispatch],
+        nativeResponseIds: [firstId],
+        usageState: "KNOWN",
         requests: 1,
         toolRounds: 1,
         inputTokens: 12,
@@ -607,6 +676,10 @@ describe("NativeAgentLoop acceptance accounting over an offline native protocol"
       },
       {
         providerRequest: true,
+        dispatchId: secondDispatch.dispatchId,
+        dispatches: [firstDispatch, secondDispatch],
+        nativeResponseIds: [firstId, secondId],
+        usageState: "KNOWN",
         requests: 2,
         toolRounds: 1,
         inputTokens: 32,

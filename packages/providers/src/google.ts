@@ -4,6 +4,7 @@ import type {
   NativeProviderAdapter,
   NativeProviderOptions,
   NativeResponseIdObserver,
+  NativeUsageObserver,
 } from "./types.js";
 
 export class GoogleNativeAdapter implements NativeProviderAdapter {
@@ -14,7 +15,12 @@ export class GoogleNativeAdapter implements NativeProviderAdapter {
     this.options = nativeOptions(options, "https://generativelanguage.googleapis.com/v1beta");
   }
 
-  createLanguageModel(modelId: string, apiKey: string, onResponseId?: NativeResponseIdObserver) {
+  createLanguageModel(
+    modelId: string,
+    apiKey: string,
+    onResponseId?: NativeResponseIdObserver,
+    onUsage?: NativeUsageObserver,
+  ) {
     const fetch = this.options.fetch ?? globalThis.fetch;
     const sdk = createGoogleGenerativeAI({
       ...this.options,
@@ -31,7 +37,7 @@ export class GoogleNativeAdapter implements NativeProviderAdapter {
         return fetch(input, init);
       },
     });
-    return nativeStreamModel(this.providerId, sdk(modelId), onResponseId);
+    return nativeStreamModel(this.providerId, sdk(modelId), onResponseId, onUsage);
   }
 
   listRemoteModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {

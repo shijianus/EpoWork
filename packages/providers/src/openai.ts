@@ -4,6 +4,7 @@ import type {
   NativeProviderAdapter,
   NativeProviderOptions,
   NativeResponseIdObserver,
+  NativeUsageObserver,
 } from "./types.js";
 
 export class OpenAINativeAdapter implements NativeProviderAdapter {
@@ -14,11 +15,17 @@ export class OpenAINativeAdapter implements NativeProviderAdapter {
     this.options = nativeOptions(options, "https://api.openai.com/v1");
   }
 
-  createLanguageModel(modelId: string, apiKey: string, onResponseId?: NativeResponseIdObserver) {
+  createLanguageModel(
+    modelId: string,
+    apiKey: string,
+    onResponseId?: NativeResponseIdObserver,
+    onUsage?: NativeUsageObserver,
+  ) {
     return nativeStreamModel(
       this.providerId,
       createOpenAI({ ...this.options, apiKey }).responses(modelId),
       onResponseId,
+      onUsage,
     );
   }
 

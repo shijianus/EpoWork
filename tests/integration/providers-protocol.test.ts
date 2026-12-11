@@ -383,7 +383,7 @@ for (const provider of providers) {
         expect(result.at(-1)).toEqual({
           type: "finish",
           finishReason: "stop",
-          usage: { inputTokens: 12, outputTokens: 5, reasoningTokens: 2 },
+          usage: { state: "KNOWN", inputTokens: 12, outputTokens: 5, reasoningTokens: 2 },
         });
         expect(fixture.requests).toHaveLength(1);
         const wire = fixture.requests[0]!;
@@ -461,12 +461,19 @@ for (const provider of providers) {
           if (provider === "google") data[0]!.responseId = responseId;
           send(response, data);
         };
-        await collect(fixture.registry, provider, { onResponseId: (id) => identities.push(id) });
+        let dispatchId: string | undefined;
+        await collect(fixture.registry, provider, {
+          onResponseId: (id) => identities.push(id),
+          onDispatch: (dispatch) => {
+            dispatchId = dispatch.dispatchId;
+          },
+        });
+        expect(dispatchId).toMatch(/^dsp_/);
         expect(identities).toEqual([
           ...(provider === "google"
             ? []
-            : [{ providerId: provider, kind: "request", id: "req_local" }]),
-          { providerId: provider, kind: "response", id: responseId },
+            : [{ providerId: provider, kind: "request", id: "req_local", dispatchId }]),
+          { providerId: provider, kind: "response", id: responseId, dispatchId },
         ]);
         if (provider === "google") {
           identities.length = 0;
@@ -507,6 +514,45 @@ for (const provider of providers) {
         });
       });
     });
+
+    if (provider === "google") {
+      it("preserves raw partial counters on interrupted completion without SDK zero filling", async () => {
+        await local(provider, async (fixture) => {
+          fixture.respond = (_wire, response) => {
+            const data = frames(provider, "partial");
+            const last = data.at(-1);
+            if (!last) throw new Error("Missing offline frame");
+            last.usageMetadata = { promptTokenCount: 12, totalTokenCount: 12 };
+            send(response, data);
+          };
+          await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+            code: "PROVIDER_STREAM_INCOMPLETE",
+            usage: { state: "PARTIAL", inputTokens: 12 },
+            dispatches: [{ providerId: "google", usage: { state: "PARTIAL", inputTokens: 12 } }],
+          });
+          expect(fixture.requests).toHaveLength(1);
+        });
+      });
+    }
+    if (provider === "openai") {
+      it("rejects invalid cache-write details without losing the validated main counters", async () => {
+        await local(provider, async (fixture) => {
+          fixture.respond = (_wire, response) => {
+            const data = frames(provider);
+            nativeUsage(provider, data).input_tokens_details = {
+              cached_tokens: 4,
+              cache_write_tokens: 9,
+            };
+            send(response, data);
+          };
+          await expect(collect(fixture.registry, provider)).rejects.toMatchObject({
+            code: "PROVIDER_USAGE_UNAVAILABLE",
+            usage: { state: "INVALID", inputTokens: 12, outputTokens: 5 },
+          });
+          expect(fixture.requests).toHaveLength(1);
+        });
+      });
+    }
 
     it("keeps native maximum-output completion distinct from transport interruption", async () => {
       await local(provider, async (fixture) => {

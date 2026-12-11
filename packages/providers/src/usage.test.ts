@@ -16,6 +16,13 @@ describe("provider usage evidence", () => {
       outputTokens: 5,
     });
   });
+  it.each(["PARTIAL", "UNKNOWN", "INVALID"])("never upgrades explicit %s evidence", (state) => {
+    expect(inspectUsage({ state, inputTokens: 12, outputTokens: 5 })).toEqual({
+      state,
+      inputTokens: 12,
+      outputTokens: 5,
+    });
+  });
   it.each([-1, NaN, Infinity, 0.5, Number.MAX_SAFE_INTEGER + 1])(
     "rejects invalid counts without erasing the other verified side: %s",
     (inputTokens) => {

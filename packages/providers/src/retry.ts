@@ -1,3 +1,5 @@
+import { isUsageRecord } from "./usage.js";
+
 /** Controlled retries before upstream output; callers own the request/total-time budget. */
 export interface RetryOptions {
   maxRetries?: number;
@@ -5,17 +7,7 @@ export interface RetryOptions {
   signal?: AbortSignal;
 }
 
-type ErrorMetadata = {
-  statusCode?: number;
-  status?: number;
-  name?: string;
-  code?: string;
-  data?: unknown;
-  responseBody?: string;
-  responseHeaders?: Record<string, string> | Headers;
-};
-
-function nativeError(err: ErrorMetadata): Record<string, unknown> | undefined {
+function nativeError(err: Record<string, unknown>): Record<string, unknown> | undefined {
   let data = err.data;
   if (data == null && typeof err.responseBody === "string" && err.responseBody.length <= 16_384) {
     try {
@@ -24,75 +16,114 @@ function nativeError(err: ErrorMetadata): Record<string, unknown> | undefined {
       return undefined;
     }
   }
-  if (!data || typeof data !== "object") return undefined;
-  const error = (data as { error?: unknown }).error;
-  return error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
+  if (!isUsageRecord(data)) return undefined;
+  if (isUsageRecord(data.error)) return data.error;
+  if (isUsageRecord(data.response) && isUsageRecord(data.response.error))
+    return data.response.error;
+  return data;
 }
 
-export function providerFailureReason(err: unknown): "context" | "quota" | "model" | undefined {
-  if (!err || typeof err !== "object") return;
-  const meta = err as ErrorMetadata;
-  const parsed = nativeError(meta) ?? meta.data;
-  const native =
-    parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-  const details = native?.details as { error_code?: unknown } | undefined;
-  const codes = [native?.type, native?.code, details?.error_code, meta.code];
+export function providerFailureReason(
+  err: unknown,
+): "context" | "quota" | "model" | "permission" | "credential" | "account" | undefined {
+  if (!isUsageRecord(err)) return;
+  const native = nativeError(err);
+  const details = native?.details;
+  const codes: unknown[] = [native?.type, native?.code, native?.status, err.code];
+  if (isUsageRecord(details)) codes.push(details.error_code);
+  if (Array.isArray(details)) {
+    for (const detail of details) {
+      if (isUsageRecord(detail) && detail["@type"] === "type.googleapis.com/google.rpc.ErrorInfo")
+        codes.push(detail.reason);
+    }
+  }
   if (
-    codes.some(
-      (code) => code === "context_length_exceeded" || code === "model_context_window_exceeded",
+    codes.some((code) =>
+      ["context_length_exceeded", "model_context_window_exceeded"].includes(String(code)),
     )
   )
     return "context";
   if (
-    codes.some(
-      (code) =>
-        code === "insufficient_quota" ||
-        code === "credit_balance_exhausted" ||
-        code === "enforced_spend_limit_reached" ||
-        code === "billing_hard_limit_reached" ||
-        code === "organization_spend_limit_exceeded" ||
-        code === "project_spend_limit_exceeded" ||
-        code === "contract_spend_limit_reached",
+    codes.some((code) =>
+      [
+        "insufficient_quota",
+        "credit_balance_exhausted",
+        "enforced_spend_limit_reached",
+        "billing_hard_limit_reached",
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "contract_spend_limit_reached",
+        "QUOTA_EXCEEDED",
+        "BILLING_DISABLED",
+      ].includes(String(code)),
     )
   )
     return "quota";
   if (
-    codes.some(
-      (code) =>
-        code === "model_not_found" || code === "model_deprecated" || code === "model_retired",
+    codes.some((code) =>
+      ["model_not_found", "model_deprecated", "model_retired", "NOT_FOUND"].includes(String(code)),
     )
   )
     return "model";
+  if (
+    codes.some((code) =>
+      ["invalid_api_key", "authentication_error", "API_KEY_INVALID", "UNAUTHENTICATED"].includes(
+        String(code),
+      ),
+    )
+  )
+    return "credential";
+  if (
+    codes.some((code) =>
+      [
+        "permission_denied",
+        "permission_error",
+        "model_access_denied",
+        "PERMISSION_DENIED",
+        "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        "API_KEY_SERVICE_BLOCKED",
+        "SERVICE_DISABLED",
+      ].includes(String(code)),
+    )
+  )
+    return "permission";
+  if (
+    codes.some((code) =>
+      [
+        "account_deactivated",
+        "organization_deactivated",
+        "account_disabled",
+        "CONSUMER_INVALID",
+      ].includes(String(code)),
+    )
+  )
+    return "account";
 }
 
-function responseHeader(err: ErrorMetadata, name: string): string | undefined {
-  return err.responseHeaders instanceof Headers
-    ? (err.responseHeaders.get(name) ?? undefined)
-    : Object.entries(err.responseHeaders ?? {}).find(([key]) => key.toLowerCase() === name)?.[1];
+function responseHeader(err: Record<string, unknown>, name: string): string | undefined {
+  const headers = err.responseHeaders;
+  if (headers instanceof Headers) return headers.get(name) ?? undefined;
+  if (!isUsageRecord(headers)) return undefined;
+  const value = Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1];
+  return typeof value === "string" ? value : undefined;
 }
 
 export function isRetryableProviderError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const meta = err as ErrorMetadata;
+  if (!isUsageRecord(err)) return false;
   if (
-    meta.name === "AbortError" ||
+    err.name === "AbortError" ||
+    err.isRetryable === false ||
     providerFailureReason(err) ||
-    responseHeader(meta, "x-should-retry")?.trim().toLowerCase() === "false"
+    responseHeader(err, "x-should-retry")?.trim().toLowerCase() === "false"
   )
     return false;
-  const status = meta.statusCode ?? meta.status;
-  if (typeof status === "number") {
-    return [429, 500, 502, 503, 504, 529].includes(status);
-  }
-  return (
-    meta.name === "TimeoutError" ||
-    ["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN"].includes(meta.code ?? "")
-  );
+  const status = err.statusCode ?? err.status;
+  return typeof status === "number" && [429, 500, 502, 503, 504, 529].includes(status);
 }
 
 function retryAfterMs(err: unknown): number | undefined {
-  if (!err || typeof err !== "object") return undefined;
-  const raw = responseHeader(err as ErrorMetadata, "retry-after");
+  if (!isUsageRecord(err)) return undefined;
+  const raw = responseHeader(err, "retry-after");
   if (typeof raw !== "string" || !raw.trim()) return undefined;
   const value = raw.trim();
   const delay = /^\d+(?:\.\d+)?$/.test(value)

@@ -182,28 +182,52 @@ export class NativeAgentLoop implements AgentAdapter {
     let finalMessage = "";
     let failure: unknown;
     let cleanupFailed = false;
-    const settleFailure = async (error: unknown): Promise<unknown> => {
-      if (budget?.hasPendingUsage()) {
-        try {
-          const partial = safePartialUsage(error);
-          const dispatch = dispatches.at(-1);
-          if (dispatch) dispatch.usage = { ...inspectUsage(partial, false), ...(partial.state === "INVALID" ? { state: "INVALID" } : {}) };
-          budget.recordIncompleteUsage(partial);
-        } catch (settlementError) {
-          error = settlementError;
-        } finally {
-          await emit("run.progress", {
-            providerRequest: true,
-            dispatchId,
-            ...usage(),
-            nativeResponseIds,
+    const progress = () => ({
+      providerRequest: true,
+      dispatchId,
+      ...usage(),
+      dispatches: dispatches.map((dispatch) => ({ ...dispatch, usage: { ...dispatch.usage } })),
+      nativeResponseIds: nativeResponseIds.map((identity) => ({ ...identity })),
+    });
+    const settlePending = async (error?: unknown): Promise<void> => {
+      if (!budget?.hasPendingUsage()) return;
+      const dispatch = dispatches.at(-1);
+      const partial = safePartialUsage(error);
+      const evidence =
+        dispatch && dispatch.dispatchId === dispatchId && dispatch.usage.state !== "UNKNOWN"
+          ? dispatch.usage
+          : inspectUsage(partial, false);
+      if (dispatch && dispatch.dispatchId === dispatchId) dispatch.usage = { ...evidence };
+      try {
+        if (evidence.state === "KNOWN") {
+          budget.recordUsage({
+            ...evidence,
+            inputTokens: evidence.inputTokens,
+            outputTokens: evidence.outputTokens,
+          });
+        } else {
+          budget.recordIncompleteUsage({
+            ...evidence,
+            inputTokens: evidence.inputTokens,
+            outputTokens: evidence.outputTokens,
           });
         }
+      } finally {
+        await emit("run.progress", progress());
+      }
+    };
+    const settleFailure = async (error: unknown): Promise<unknown> => {
+      try {
+        await settlePending(error);
+      } catch (settlementError) {
+        return new Error(
+          `${error instanceof Error ? error.message : String(error)}; usage settlement failed: ${settlementError instanceof Error ? settlementError.message : String(settlementError)}`,
+        );
       }
       if (usageRecord(error) && error.code === "PROVIDER_USAGE_UNAVAILABLE")
         return Object.assign(
           new Error("PROVIDER_USAGE_UNKNOWN: Provider token counts are missing or invalid"),
-          { code: "PROVIDER_USAGE_UNKNOWN" },
+          { code: "PROVIDER_USAGE_UNKNOWN", cause: error },
         );
       return error;
     };
@@ -467,7 +491,12 @@ export class NativeAgentLoop implements AgentAdapter {
       const nativeModel = adapter.createLanguageModel(
         input.modelId,
         input.apiKey,
-        (identity) => nativeResponseIds.push({ ...identity, ...(dispatchId ? { dispatchId } : {}) }),
+        (identity) =>
+          nativeResponseIds.push({ ...identity, ...(dispatchId ? { dispatchId } : {}) }),
+        (evidence) => {
+          const dispatch = dispatches.at(-1);
+          if (dispatch && dispatch.dispatchId === dispatchId) dispatch.usage = { ...evidence };
+        },
       );
       if (typeof nativeModel === "string")
         throw new Error("Native provider must supply a local model adapter");
@@ -477,10 +506,15 @@ export class NativeAgentLoop implements AgentAdapter {
         middleware: {
           wrapStream: async ({ doStream }) => {
             if (!dispatchId) throw new Error("Provider dispatch has no reservation");
-            const dispatch: ProviderDispatch = { dispatchId, providerId: input.providerId, usage: { state: "UNKNOWN" } };
-            await input.onDispatch?.(dispatch);
             signal.throwIfAborted();
+            const dispatch: ProviderDispatch = {
+              dispatchId,
+              providerId: input.providerId,
+              usage: { state: "UNKNOWN" },
+            };
             dispatches.push(dispatch);
+            await input.onDispatch?.({ ...dispatch, usage: { ...dispatch.usage } });
+            signal.throwIfAborted();
             const response = await doStream();
             return {
               ...response,
@@ -557,47 +591,21 @@ export class NativeAgentLoop implements AgentAdapter {
           // This is the provider's finished response, even if a local approval is still pending.
           // A cancellation during the provider stream never reaches this callback.
           try {
-            let inputTokens = step.usage.inputTokens;
-            let outputTokens = step.usage.outputTokens;
-            if (input.providerId === "google") {
-              // Google fills absent fields with zero. Only the original provider counts prove usage.
-              const raw = step.providerMetadata?.google?.usageMetadata;
-              const metadata = usageRecord(raw) ? raw : undefined;
-              if (!reportedTokenCount(metadata?.promptTokenCount)) inputTokens = undefined;
-              if (!reportedTokenCount(metadata?.candidatesTokenCount)) outputTokens = undefined;
-            }
             const dispatch = dispatches.at(-1);
-            if (dispatch) dispatch.usage = inspectUsage({ inputTokens, outputTokens, reasoningTokens: step.usage.outputTokenDetails?.reasoningTokens });
-            runBudget.recordUsage({
-              inputTokens,
-              outputTokens,
-              reasoningTokens: step.usage.outputTokenDetails?.reasoningTokens,
-            });
+            if (dispatch?.usage.state !== "KNOWN") {
+              await settlePending();
+              throw Object.assign(
+                new Error("PROVIDER_USAGE_UNKNOWN: Provider token counts are missing or invalid"),
+                { code: "PROVIDER_USAGE_UNKNOWN" },
+              );
+            }
             if (step.finishReason === "tool-calls" && !stepToolRoundCounted) {
               runBudget.assertToolRound();
               stepToolRoundCounted = true;
             }
+            await settlePending();
           } catch (error) {
-            controller.abort(
-              runBudget.snapshot().usageKnown
-                ? error
-                : Object.assign(
-                    new Error(
-                      "PROVIDER_USAGE_UNKNOWN: Provider token counts are missing or invalid",
-                    ),
-                    {
-                      code: "PROVIDER_USAGE_UNKNOWN",
-                      cause: error,
-                    },
-                  ),
-            );
-          } finally {
-            await emit("run.progress", {
-              providerRequest: true,
-              dispatchId,
-              ...usage(),
-              nativeResponseIds,
-            });
+            controller.abort(error);
           }
         },
         onStepFinish: (step) => {
@@ -688,7 +696,11 @@ export class NativeAgentLoop implements AgentAdapter {
           : "completed";
     const errorMessage =
       failure instanceof Error ? failure.message : failure ? String(failure) : undefined;
-    const finalUsage = usage();
+    const finalUsage = {
+      ...usage(),
+      dispatches: dispatches.map((dispatch) => ({ ...dispatch, usage: { ...dispatch.usage } })),
+      nativeResponseIds: nativeResponseIds.map((identity) => ({ ...identity })),
+    };
     if (status === "completed") await emit("run.completed", finalUsage);
     else if (status === "cancelled")
       await emit("run.cancelled", { reason: "Cancelled after executor cleanup", ...finalUsage });

@@ -221,6 +221,26 @@ describe("AcceptanceBudget", () => {
     if (usage.inputTokens === 10) expect(account.snapshot().inputTokens).toBe(10);
     expect(() => account.reserve(10)).toThrow("blocked");
   });
+  it("does not release a reservation when both partial lower bounds are present", () => {
+    const account = budget();
+    account.reserve(50);
+    expect(() =>
+      account.recordUsage({ state: "PARTIAL", inputTokens: 12, outputTokens: 5 }),
+    ).toThrow("unknown or invalid");
+    expect(account.snapshot()).toMatchObject({
+      requests: 1,
+      inputTokens: 12,
+      outputTokens: 5,
+      usageState: "PARTIAL",
+      usageKnown: false,
+      blocked: true,
+    });
+    const restored = new AcceptanceBudget(authorization(), {
+      snapshot: account.snapshot(),
+      now: () => now,
+    });
+    expect(() => restored.reserve(1)).toThrow("blocked");
+  });
   it("retains verified partial usage while marking the request unknown and blocking the budget", () => {
     const account = budget();
     account.reserve(50);

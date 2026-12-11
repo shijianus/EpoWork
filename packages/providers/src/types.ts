@@ -8,7 +8,6 @@ export interface ProviderDispatch {
   usage: ProviderUsage;
 }
 
-
 export interface NativeProviderOptions {
   /** Native API root, including its version (e.g. OpenAI /v1). */
   baseURL?: string;
@@ -23,6 +22,7 @@ export interface NativeResponseId {
 }
 
 export type NativeResponseIdObserver = (identity: NativeResponseId) => void;
+export type NativeUsageObserver = (usage: ProviderUsage) => void;
 
 export interface ProviderStreamRequest {
   /** Observes each supplied native request/response ID once per stream; never uses SDK fallback IDs. */
@@ -55,8 +55,8 @@ export type NormalizedStreamEvent =
   | {
       type: "finish";
       finishReason: string;
-      /** Main counts are required. reasoningTokens=0 can mean no reasoning breakdown was reported. */
-      usage: { inputTokens: number; outputTokens: number; reasoningTokens: number };
+      /** Validated totals across dispatches; incomplete attempts remain uncertain. */
+      usage: ProviderUsage;
     };
 
 export interface NativeProviderAdapter {
@@ -65,6 +65,7 @@ export interface NativeProviderAdapter {
     modelId: string,
     apiKey: string,
     onResponseId?: NativeResponseIdObserver,
+    onUsage?: NativeUsageObserver,
   ): Exclude<LanguageModel, string>;
   listRemoteModels?(apiKey: string, signal?: AbortSignal): Promise<string[]>;
 }
