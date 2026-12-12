@@ -2454,3 +2454,14 @@ R01核验：A=`1dc26ea88cc96287be3d5d2f7063e8dc1dd205b8`、B=`9c89d8799f023d32c1
 入口：8fc33dbbf3b8f6667d2de635156312d1ac9584d1，无tracked/staged修改；只有本地生成的.zcode/plans文件未跟踪。
 实测：fetch成功，rev-list左右计数0/6；git merge --ff-only origin/desktop/stage1-readiness退出0，快进至2e66cd9c6840c3eebe6b64c950407216be9ce871。普通push退出0，Everything up-to-date；独立ls-remote完整SHA与本地一致。
 范围：保留远端既有6个提交及本地.zcode；本次仅补三份必需执行记录。产品任务状态不变，不重跑或宣称产品测试/远端CI通过；记录提交及最终SHA核对在会话结果报告。
+
+[ ] R03-C / INTEGRATE-CI-UNBLOCK — BLOCKED 2026-12-12
+阶段：REPO / SOURCE / TARGETED
+优先级：P0
+状态：R03_INTEGRATION=BLOCKED；15分钟等待截止时仅R03-B已提交，整合未启动；最终第8个主会话Shell批次发现R03-A也已提交，两原始源码提交现已齐备，但本轮前置核对与等待用尽执行预算，未执行整合验收或推送。
+入口：远端desktop/stage1-readiness经fetch和ls-remote确认b12f27ca0fc06c483aca1ed25fc79ed760949cb4；原R03-A/B工作树与分支保留，未以旧R02-HANDOFF.json替代真实Git成果。
+最终引用：fix/r03-a-tool-rejection-event=0aa314ba9ceff847ad4bde1892129713779ec73b; fix/r03-b-approval-contract=15cfb64906904292bbe1ddaba83dcc6eb1a0085e；基线b12f27c本身不是独立R03修复提交。
+本轮结果：整合源码的typecheck/lint/format与定向Vitest均NOT_RUN；Git对象、原始源码diff和账本检查实际命令见外部final-observations.json。未生成integration-commands.json，不继承历史PASS，不提升VERIFIED。
+Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，run48969275184，准确head_sha=b12f27ca0fc06c483aca1ed25fc79ed760949cb4；verify的pnpm test含本轮两个原始失败，package-windows被跳过。
+下一最小任务：直接核对现已齐备的0aa314b和15cfb64及其原始测试结果，从最新远端独立整合，完成指定定向验收与普通推送；不再将缺失R03-A列为当前前置。未发现并修复新的产品缺陷。
+证据：D:/_work/EpoWork-R03-C-evidence-20261212/；原始失败、缺失前置与实际命令结果保留，不推送纯文档记录触发重复CI。
