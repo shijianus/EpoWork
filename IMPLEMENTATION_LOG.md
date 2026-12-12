@@ -374,3 +374,10 @@
 Read actual EpoWork AGENTS.md and authority records, fetched origin and inspected Git objects/diffs/worktrees. Initial shared-file MCP pointed to another project and was abandoned without mutation. R03-A initially pointed to the entry baseline, R03-B initially did not resolve, and their worktrees were then created at that baseline. At the 15-minute prerequisite deadline only R03-B `15cfb64906904292bbe1ddaba83dcc6eb1a0085e` was available; the integration/check process exited2 before creating a worktree or running checks. The final eighth main-session shell batch observed R03-A `0aa314ba9ceff847ad4bde1892129713779ec73b` as well. Both original source commits now exist; missing R03-A is no longer the current blocker. Preflight and waiting exhausted this invocation's execution budget before integration acceptance. There were eight main-session shell batches plus one read-only discovery-agent shell batch; no additional execution is performed. Git cat-file/show returned actual commit objects and source diffs for both final SHAs. The exact observations and command evidence remain external.
 
 Updated the three mandatory records with current measured or NOT_RUN states, preserving all historical results. No source integration/push success is claimed. Original task worktrees/branches and primary .zcode content remain intact. The latest actual CI observation is baseline run48969275184, full headb12f27ca0fc06c483aca1ed25fc79ed760949cb4, failed in verify/pnpm test on the two original Executor cases; no new candidate run was triggered. R03_INTEGRATION=BLOCKED, REMOTE_CI=FAILED_BASELINE.
+
+## REPO-PUSH-20261212-7E2E429 — 2026-12-12
+
+- 按用户授权，将本地三份权威记录提交为 `7e2e429de24b887aa789b84d451c13e4435e5570`，提交范围仅为 `CHECKLIST.log`、`IMPLEMENTATION_LOG.md`、`TEST_REPORT.md`。
+- `git fetch origin` 成功；`git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD` 通过。
+- `git push origin HEAD:refs/heads/desktop/stage1-readiness` 成功，远端从 `b12f27c` 更新至 `7e2e429`。
+- 独立 `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` 返回完整SHA `7e2e429de24b887aa789b84d451c13e4435e5570`，与本地 `git rev-parse HEAD` 一致。未跟踪 `.zcode/` 未纳入提交。

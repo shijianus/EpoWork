@@ -2465,3 +2465,10 @@ R01核验：A=`1dc26ea88cc96287be3d5d2f7063e8dc1dd205b8`、B=`9c89d8799f023d32c1
 Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，run48969275184，准确head_sha=b12f27ca0fc06c483aca1ed25fc79ed760949cb4；verify的pnpm test含本轮两个原始失败，package-windows被跳过。
 下一最小任务：直接核对现已齐备的0aa314b和15cfb64及其原始测试结果，从最新远端独立整合，完成指定定向验收与普通推送；不再将缺失R03-A列为当前前置。未发现并修复新的产品缺陷。
 证据：D:/_work/EpoWork-R03-C-evidence-20261212/；原始失败、缺失前置与实际命令结果保留，不推送纯文档记录触发重复CI。
+
+[x] REPO-PUSH-20261212-7E2E429 — 用户授权推送本地更新
+阶段：REPO
+优先级：P0
+状态：DONE；三份权威记录已提交并推送到origin/desktop/stage1-readiness，远端SHA独立核验一致。
+提交：7e2e429de24b887aa789b84d451c13e4435e5570；push输出：b12f27c..7e2e429 HEAD -> desktop/stage1-readiness。
+核验：merge-base --is-ancestor通过；git ls-remote返回7e2e429de24b887aa789b84d451c13e4435e5570；工作树仅保留未跟踪.zcode/。

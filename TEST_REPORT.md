@@ -831,3 +831,11 @@ Push NOT_RUN; no new candidate SHA or CI run exists. Latest observed remote CI i
 The actual Git/ref checks, bounded prerequisite outcome and original stdout/stderr remain under `D:/_work/EpoWork-R03-C-evidence-20261212/`. This invocation changed no product source, original task branches, real user database, credentials, installer state or provider account. Only the mandatory three authority records were appended; no commit or push of these blocked-only records. The next minimal work is to verify the already available original A/B test evidence, integrate `0aa314ba9ceff847ad4bde1892129713779ec73b` then `15cfb64906904292bbe1ddaba83dcc6eb1a0085e` from the refreshed remote, and complete the requested targeted checks and normal push.
 
 Record-only cleanup after the blocked result: `pnpm exec prettier --write IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0; `git diff --check` on the three local authority records exited 0. Targeted `pnpm exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` and the second record whitespace check also exited0; exact argv/results are retained in external final-observations.json. These checks do not verify an integrated R03 source. The final clarification that both source commits are now present was made after those checks; no command was rerun after this prose clarification because the execution budget was exhausted.
+
+## REPO-PUSH-20261212-7E2E429 — 2026-12-12
+
+- `git add -- CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md`：仅暂存三份权威记录；`git diff --cached --check` 通过，暂存统计为 3 files changed, 37 insertions(+)。
+- `git commit -m "docs: record blocked R03 integration state"`：成功，生成 `7e2e429de24b887aa789b84d451c13e4435e5570`。
+- `git fetch origin`：成功；`git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD`：通过。
+- `git push origin HEAD:refs/heads/desktop/stage1-readiness`：成功，输出 `b12f27c..7e2e429 HEAD -> desktop/stage1-readiness`。
+- `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` 与本地 `git rev-parse HEAD` 均返回 `7e2e429de24b887aa789b84d451c13e4435e5570`。本次未运行产品 typecheck、lint、测试、构建、E2E 或远端CI；未跟踪 `.zcode/` 保持原样。
