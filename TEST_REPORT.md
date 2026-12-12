@@ -726,3 +726,19 @@ The exact requested command `node --test scripts/desktop-acceptance.test.mjs scr
 Read-only `D:/_work/EpoWork-R02-static/.github/workflows/ci.yml` review found frozen install, typecheck, lint, format, full tests, ordered source/package/verify, Windows guards, success-only artifact allowlist, failure-only summary export and all four live flags explicitly0. This is a candidate-file observation only: canonical lockfile/source CI and test-child environment are not verified. No CI modification or Actions execution occurred.
 
 Real Provider requests **0**; no source edits, product launch, install/uninstall, NSIS build, commit or push. Only the mandatory three primary ledgers and separate blocked-evidence files were written, preserving concurrent R02-02 records. `evidence-summary.json`, `preflight-observations.log` and `R02-03-FINAL-EVIDENCE-REGRESSION.md` in the independent blocked directory contain the result. No current test, format, typecheck or build pass is asserted; no task marked VERIFIED.
+
+## User-authorized push of R02 records — 2026-12-12
+
+Entry HEAD `f73105e73f4e0a52f19de2b40d64f9dac66469a0`, local branch `desktop/stage1-readiness`, origin `https://github.com/shijianus/EpoWork.git`. All modifying commands ran in the local EpoWork root. Initial read-only MCP calls reported a different repository and were abandoned without mutations.
+
+- `pwd`, `git status --short --branch`, `git log -6 --oneline` and `git diff --stat` exited 0: expected local root and branch, three modified tracked records (94 initial insertions), only `.zcode/` untracked.
+- `git ls-files --others --exclude-standard`, `git remote -v` and `git branch -vv` exited 0: the sole untracked file was `.zcode/plans/plan-sess_72e23a1f-f438-4504-ba80-dd5c6c138edb.md`; the current branch tracked the same-named origin ref.
+- `git fetch origin desktop/stage1-readiness` exited 0; `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` exited 0 with `0 0`.
+- Initial `git diff --check` exited 2: `IMPLEMENTATION_LOG.md:338: new blank line at EOF.` and `TEST_REPORT.md:729: new blank line at EOF.` The inspection batch stopped at this failure; its later chained line-count/history commands did not run.
+- `pnpm exec prettier --write IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0. `pnpm exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0 with `All matched files use Prettier code style!`. `git diff --check` then exited 0. CHECKLIST.log had only Git's CRLF-to-LF normalization warning.
+- `git add -- CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md`, `git diff --cached --check`, `git diff --cached --stat` and `git status --short` exited 0: exactly the three records staged, 92 insertions; `.zcode/` remained untracked.
+- `git commit -m 'docs: record blocked R02 regression prerequisites'` exited 0 and created `3f4c5e265e6bfa45cd6dacd6c1ded9c4c3252014`, three files / 92 insertions.
+- `git push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0: `f73105e..3f4c5e2 HEAD -> desktop/stage1-readiness`.
+- `git rev-parse HEAD` and independent `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` each exited 0 and returned `3f4c5e265e6bfa45cd6dacd6c1ded9c4c3252014`. `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` returned `0 0`; `git status --short --branch` showed only untracked `.zcode/`.
+
+The following documentation commit records this observed synchronization and will be pushed and checked independently; its final SHA and push outcome are reported in the session result. Product typecheck/lint/full formatting/tests/build/E2E and current-head remote CI were not rerun. Previously observed failures remain unresolved, R02 regressions and Stage 1 RC remain BLOCKED, and no task is promoted to VERIFIED.

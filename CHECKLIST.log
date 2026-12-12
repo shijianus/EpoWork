@@ -2401,3 +2401,13 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 证据：D:/_work/EpoWork-R02-02-evidence-20261212T030902Z-35wred27/，含完整15领域未执行矩阵、逐命令原始输出、实际退出码/UTC时间、BLOCKERS.json及SHA256SUMS.txt。初始预检2026-12-12T03:09:02.488Z至03:09:04.495Z；preflight.log SHA256 b35aa989e9752f89fce6e213f3221f696de57aa3188d994f4e02b77a313b70cf。首次pnpm版本探测为cmd转义错误exit1，修正为已安装shim指向的node/pnpm.cjs后exit0，原错误保留；未启动测试。
 下一轮小任务：完成R02-01，在指定路径交付实际HANDOFF=PASS与canonical_source_sha，再执行新的准确源码全量离线回归。未确立任何产品/测试缺陷，无定向复现或until-pass。
 范围：不改源码，仅更新本控制工作树三份必需记录；四个已知Live Provider开关在全部子进程显式0，不读真实API Key、不用真实用户数据库。未执行Electron E2E、60分钟稳定性、打包、安装/卸载、真实Provider请求、commit或push。OFFLINE_REGRESSION=BLOCKED。
+
+[x] REPO-SYNC-20261212-R02-RECORDS — 用户授权同步本地R02记录
+阶段：REPO
+优先级：P0
+状态：DONE（Git同步完成；产品验证状态不变）
+授权：用户要求“请你将本地的更新push更新到远端”；目标origin/desktop/stage1-readiness。
+入口：f73105e73f4e0a52f19de2b40d64f9dac66469a0，三份tracked记录待提交；未跟踪.zcode会话计划继续保留本地。
+结果：既有R02-02/R02-03阻塞记录保存为3f4c5e265e6bfa45cd6dacd6c1ded9c4c3252014，普通push退出0，f73105e..3f4c5e2；独立ls-remote完整SHA一致，领先/落后0/0。
+检查：初始diff --check退出2（两份Markdown末尾空行）；定向Prettier整理后check、diff及staged whitespace均退出0。未复跑源码typecheck/lint/测试/build/E2E或观察远端CI，既有失败未解决，R02-02/R02-03与STAGE1_RC保持BLOCKED，不提升VERIFIED。
+记录：本次后续仅提交并同步三份必需执行记录；最终记录提交SHA与独立远端核对结果见会话结果。
