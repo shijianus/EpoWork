@@ -2445,3 +2445,12 @@ R01核验：A=`1dc26ea88cc96287be3d5d2f7063e8dc1dd205b8`、B=`9c89d8799f023d32c1
 边界：全部发现的RUN_LIVE/ENABLE_LIVE开关显式0，子进程移除真实凭证输入；真实Provider请求0。未跑完整离线测试、Electron E2E、打包或安装；未改全局忽略规则，主工作树.zcode保留本地。不提升其他产品任务为VERIFIED。
 推送门槛：仅允许origin/desktop/stage1-readiness普通push；提交后重新fetch并以merge-base --is-ancestor确认最新远端为候选祖先，随后ls-remote独立核验完整40位SHA。
 证据：D:/_work/EpoWork-R02-converge-evidence-20261212/，source.diff SHA256 96fe1c64e2af5db747b458dfe66009778faf10fbb9b345132e3a2ed6fc5e63da。
+
+[x] REPO-SYNC-20261212-FAST-FORWARD — 用户授权同步当前开发分支
+阶段：REPO
+优先级：P0
+状态：DONE（源码Git同步及远端核对完成；本次记录提交的推送结果见会话最终输出）
+授权：用户要求“请你将本地的更新push更新到远端”；目标origin/desktop/stage1-readiness。
+入口：8fc33dbbf3b8f6667d2de635156312d1ac9584d1，无tracked/staged修改；只有本地生成的.zcode/plans文件未跟踪。
+实测：fetch成功，rev-list左右计数0/6；git merge --ff-only origin/desktop/stage1-readiness退出0，快进至2e66cd9c6840c3eebe6b64c950407216be9ce871。普通push退出0，Everything up-to-date；独立ls-remote完整SHA与本地一致。
+范围：保留远端既有6个提交及本地.zcode；本次仅补三份必需执行记录。产品任务状态不变，不重跑或宣称产品测试/远端CI通过；记录提交及最终SHA核对在会话结果报告。

@@ -796,3 +796,18 @@ After saving these final records, rerun `pnpm typecheck`, `pnpm lint`, `pnpm for
 The actual source patch is `source.diff` in that evidence directory, SHA256 `96fe1c64e2af5db747b458dfe66009778faf10fbb9b345132e3a2ed6fc5e63da`: 16 files, 2562 additions, 665 deletions, plus the three merged/updated ledger files. The first `pwd` timed out without an observed process exit. Merge exit 1 represented the three resolved ledger conflicts. A strict history-preservation assertion stopped the first preparation attempt before dependency installation or static checks; the old summary was retained and the subsequent run executed the commands above.
 
 All discovered `RUN_LIVE_*` / `ENABLE_LIVE_*` switches were explicitly 0 and credential environment inputs were removed from package/check subprocesses. Full offline tests, Electron E2E, local packaging, installation, real providers and remote CI inspection were NOT_RUN in this task. Real provider requests remained 0. These static checks do not mark broader product acceptance tasks VERIFIED. The old missing `R02-HANDOFF.json` is not a blocker for this explicitly authorized source convergence.
+
+## User-authorized development branch synchronization — 2026-12-12
+
+Entry HEAD `8fc33dbbf3b8f6667d2de635156312d1ac9584d1`, branch `desktop/stage1-readiness`, origin `https://github.com/shijianus/EpoWork.git`. All modifying commands used the local EpoWork root. A read-only MCP server identity probe reported another workspace; that connection was not used for file or Git mutations.
+
+- `pwd`, `git status --short --branch`, `git log -5 --oneline` and `git remote -v` confirmed the expected root, branch and origin. There were no tracked/staged changes; only the generated `.zcode/plans/` file was untracked. `node --version` returned `v24.14.0` and `pnpm --version` returned `10.34.5`.
+- `git fetch origin` succeeded. `git log --oneline --decorate HEAD..origin/desktop/stage1-readiness` listed the six existing remote commits; `git diff --stat HEAD..origin/desktop/stage1-readiness` showed 19 files, 2670 insertions and 666 deletions. No new product edits were made in this task.
+- `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` exited 0 with `0 6`; `git diff --check` and `git diff --cached --check` each exited 0.
+- `git merge --ff-only origin/desktop/stage1-readiness` exited 0: `Updating 8fc33db..2e66cd9`, `Fast-forward`.
+- `git push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0: `Everything up-to-date`.
+- `git rev-parse HEAD` and `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` each exited 0 and returned `2e66cd9c6840c3eebe6b64c950407216be9ce871`. `git status --short --branch` showed no branch divergence or tracked/staged changes, with only `.zcode/` untracked.
+
+- `pnpm exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` exited 0: `All matched files use Prettier code style!`. `git diff --check` exited 0. `git diff --stat` and `git diff -- CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md` confirmed the three-record-only scope, initially 28 insertions.
+
+Only the three mandatory records are changed by this session. Final formatting/whitespace checks are repeated after this result entry; the documentation commit, ordinary push and remote SHA comparison are reported in the session result without another record commit. Product typecheck, lint, full formatting, tests, build, E2E and remote CI were NOT_RUN; no product verification state is promoted.
