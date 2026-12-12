@@ -51,15 +51,78 @@ const FEATURES = {
 // Each gate inherits the provider/model grant for its stage. PROJECTS_BUILD and
 // WORK_RUN_COMMAND remain additional scopes; these gate names never grant access.
 export const EXECUTION_GATE_REQUIREMENTS = Object.freeze({
-  NATIVE_LIVE_PROTOCOL: { stage: "NATIVE", features: ["native-protocol"], materials: ["operatorApproval", "nativeReceipt", "providerUsage", "observations.NATIVE"] },
-  DESKTOP_CHAT: { stage: "CHAT", features: FEATURES.CHAT, materials: ["operatorApproval", "artifact", "setup", "productLedger", "providerUsage", "database.messages", "observations.CHAT"] },
-  AGENT_TOOL_CALLING: { stage: "WORK", features: ["tool-request", "approve"], materials: ["operatorApproval", "artifact", "setup", "productLedger", "providerUsage", "database.run_events", "observations.WORK"] },
-  APPROVAL: { stage: "WORK", features: ["approve", "reject"], materials: ["database.approval.required", "database.approval.resolved", "observations.WORK"] },
-  PROJECT_FILE_CHANGE: { stage: "WORK", features: ["approve", "conflict"], materials: ["workChanges", "database.file.modified", "observations.WORK"] },
-  AUTHORIZED_BUILD: { stage: "WORK", features: ["build"], scopes: ["PROJECTS_BUILD"], materials: ["buildReceipt", "workChanges", "observations.WORK"] },
-  RESULT_HANDOFF: { stage: "WORK", features: ["handoff", "restart"], materials: ["database.handoffMessages", "observations.WORK.beforeDatabase", "observations.WORK.afterDatabase"] },
-  CANCELLATION: { stage: "WORK", features: ["cancel"], materials: ["productLedger", "database.run.cancelled", "observations.WORK"] },
-  BUDGET_ENFORCEMENT: { stages: STAGES, materials: ["operatorApproval", "dispatches", "usageState", "providerUsage", "database.progress-and-terminal"], limitation: "RECEIPTS_WITHIN_AUTHORIZED_LIMITS_ONLY" },
+  NATIVE_LIVE_PROTOCOL: {
+    stage: "NATIVE",
+    features: ["native-protocol"],
+    materials: ["operatorApproval", "nativeReceipt", "providerUsage", "observations.NATIVE"],
+  },
+  DESKTOP_CHAT: {
+    stage: "CHAT",
+    features: FEATURES.CHAT,
+    materials: [
+      "operatorApproval",
+      "artifact",
+      "setup",
+      "productLedger",
+      "providerUsage",
+      "database.messages",
+      "observations.CHAT",
+    ],
+  },
+  AGENT_TOOL_CALLING: {
+    stage: "WORK",
+    features: ["tool-request", "approve"],
+    materials: [
+      "operatorApproval",
+      "artifact",
+      "setup",
+      "productLedger",
+      "providerUsage",
+      "database.run_events",
+      "observations.WORK",
+    ],
+  },
+  APPROVAL: {
+    stage: "WORK",
+    features: ["approve", "reject"],
+    materials: ["database.approval.required", "database.approval.resolved", "observations.WORK"],
+  },
+  PROJECT_FILE_CHANGE: {
+    stage: "WORK",
+    features: ["approve", "conflict"],
+    materials: ["workChanges", "database.file.modified", "observations.WORK"],
+  },
+  AUTHORIZED_BUILD: {
+    stage: "WORK",
+    features: ["build"],
+    scopes: ["PROJECTS_BUILD"],
+    materials: ["buildReceipt", "workChanges", "observations.WORK"],
+  },
+  RESULT_HANDOFF: {
+    stage: "WORK",
+    features: ["handoff", "restart"],
+    materials: [
+      "database.handoffMessages",
+      "observations.WORK.beforeDatabase",
+      "observations.WORK.afterDatabase",
+    ],
+  },
+  CANCELLATION: {
+    stage: "WORK",
+    features: ["cancel"],
+    materials: ["productLedger", "database.run.cancelled", "observations.WORK"],
+  },
+  BUDGET_ENFORCEMENT: {
+    stages: STAGES,
+    materials: [
+      "operatorApproval",
+      "dispatches",
+      "usageState",
+      "providerUsage",
+      "database.progress-and-terminal",
+    ],
+    limitation: "RECEIPTS_WITHIN_AUTHORIZED_LIMITS_ONLY",
+  },
 });
 const fail = (message) => {
   throw Object.assign(new Error(`Live evidence: ${message}`), {
@@ -98,8 +161,14 @@ const time = (value, label) => {
 function exact(value, keys, label) {
   required(value !== undefined, `missing ${label} fields`);
   check(object(value), `invalid ${label}`);
-  check(Object.keys(value).every((key) => keys.includes(key)), `unsupported ${label} fields`);
-  required(keys.every((key) => Object.hasOwn(value, key)), `missing ${label} fields`);
+  check(
+    Object.keys(value).every((key) => keys.includes(key)),
+    `unsupported ${label} fields`,
+  );
+  required(
+    keys.every((key) => Object.hasOwn(value, key)),
+    `missing ${label} fields`,
+  );
 }
 function same(left, right, label) {
   check(isDeepStrictEqual(left, right), `${label} mismatch`);
@@ -194,7 +263,13 @@ function authorization(approval, context) {
   }
   exact(
     approval,
-    ["kind", "authorization", "scopes", "operatorRecord", ...["sourceSha", "manifestSha256"].filter((key) => Object.hasOwn(approval, key))],
+    [
+      "kind",
+      "authorization",
+      "scopes",
+      "operatorRecord",
+      ...["sourceSha", "manifestSha256"].filter((key) => Object.hasOwn(approval, key)),
+    ],
     "operator approval",
   );
   same(approval.kind, "operator-live-approval", "approval kind");
@@ -281,7 +356,10 @@ function usageCounts(value, label, context, dispatched = true) {
   }
   if (value.state === undefined) noteMissing(context, `${label} usage state required`);
   else check(USAGE_STATES.includes(value.state), `invalid ${label} usage state`);
-  check(!dispatched || value.state !== "NOT_DISPATCHED", `${label} dispatched usage is NOT_DISPATCHED`);
+  check(
+    !dispatched || value.state !== "NOT_DISPATCHED",
+    `${label} dispatched usage is NOT_DISPATCHED`,
+  );
   for (const key of ["inputTokens", "outputTokens", "reasoningTokens", "totalTokens"])
     if (value[key] !== undefined) count(value[key], `${label} ${key}`);
   if (value.inputTokens !== undefined && value.outputTokens !== undefined) {
@@ -291,7 +369,10 @@ function usageCounts(value, label, context, dispatched = true) {
   }
   if (value.reasoningTokens !== undefined && value.outputTokens !== undefined)
     check(value.reasoningTokens <= value.outputTokens, `${label} reasoning exceeds output`);
-  if (value.state === "KNOWN" && (value.inputTokens === undefined || value.outputTokens === undefined))
+  if (
+    value.state === "KNOWN" &&
+    (value.inputTokens === undefined || value.outputTokens === undefined)
+  )
     noteMissing(context, `${label} KNOWN usage requires complete main counts`);
   return value;
 }
@@ -308,12 +389,18 @@ function dispatchRecords(value, context, label, register = false) {
       noteMissing(context, `${label} dispatchId required`);
       continue;
     }
-    check(typeof dispatch.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(dispatch.dispatchId), `invalid ${label} dispatchId`);
+    check(
+      typeof dispatch.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(dispatch.dispatchId),
+      `invalid ${label} dispatchId`,
+    );
     check(!result.has(dispatch.dispatchId), `duplicate ${label} dispatchId`);
     same(dispatch.providerId, context.providerId, `${label} dispatch provider`);
     const measured = usageCounts(dispatch.usage, `${label} dispatch`, context);
     if (register) {
-      check(!context.seenDispatches.has(dispatch.dispatchId), "dispatchId reused across product operations/grants");
+      check(
+        !context.seenDispatches.has(dispatch.dispatchId),
+        "dispatchId reused across product operations/grants",
+      );
       context.seenDispatches.add(dispatch.dispatchId);
     }
     result.set(dispatch.dispatchId, { ...dispatch, usage: measured });
@@ -325,17 +412,33 @@ function receiptDispatches(receipt, context, register = true) {
   if (receipt.usageState === undefined) noteMissing(context, "product receipt usageState required");
   else {
     check(USAGE_STATES.includes(receipt.usageState), "invalid product receipt usageState");
-    same(receipt.usageKnown, ["KNOWN", "NOT_DISPATCHED"].includes(receipt.usageState), "product usageKnown/usageState");
-    check(receipt.requests === 0 ? receipt.usageState === "NOT_DISPATCHED" : receipt.usageState !== "NOT_DISPATCHED", "product request/usageState contradiction");
+    same(
+      receipt.usageKnown,
+      ["KNOWN", "NOT_DISPATCHED"].includes(receipt.usageState),
+      "product usageKnown/usageState",
+    );
+    check(
+      receipt.requests === 0
+        ? receipt.usageState === "NOT_DISPATCHED"
+        : receipt.usageState !== "NOT_DISPATCHED",
+      "product request/usageState contradiction",
+    );
   }
-  if (Array.isArray(receipt.dispatches)) same(receipt.requests, receipt.dispatches.length, "product requests/persisted dispatch count");
+  if (Array.isArray(receipt.dispatches))
+    same(receipt.requests, receipt.dispatches.length, "product requests/persisted dispatch count");
   if (!dispatches) return;
   if (dispatches.size !== receipt.dispatches.length) return;
   const values = [...dispatches.values()].map((dispatch) => dispatch.usage);
   if (values.every((usage) => usage.state !== undefined)) {
-    const known = values.every((usage) => usage.state === "KNOWN" && usage.inputTokens !== undefined && usage.outputTokens !== undefined);
+    const known = values.every(
+      (usage) =>
+        usage.state === "KNOWN" &&
+        usage.inputTokens !== undefined &&
+        usage.outputTokens !== undefined,
+    );
     if (receipt.usageState === "KNOWN" && !known) {
-      if (values.some((usage) => usage.state !== "KNOWN")) fail("product KNOWN usage contradicts incomplete dispatch usage");
+      if (values.some((usage) => usage.state !== "KNOWN"))
+        fail("product KNOWN usage contradicts incomplete dispatch usage");
     }
     if (known && values.length && receipt.usageState !== undefined)
       same(receipt.usageState, "KNOWN", "product/dispatch complete usage state");
@@ -344,7 +447,11 @@ function receiptDispatches(receipt, context, register = true) {
   }
   for (const key of ["inputTokens", "outputTokens"])
     if (values.every((usage) => usage[key] !== undefined))
-      same(receipt[key], values.reduce((sum, usage) => count(sum + usage[key], `dispatch cumulative ${key}`), 0), `provider/product ${key === "inputTokens" ? "input" : "output"} dispatch usage`);
+      same(
+        receipt[key],
+        values.reduce((sum, usage) => count(sum + usage[key], `dispatch cumulative ${key}`), 0),
+        `provider/product ${key === "inputTokens" ? "input" : "output"} dispatch usage`,
+      );
 }
 function receiptsFromLedger(value, grant, context) {
   check(
@@ -429,10 +536,7 @@ function receiptsFromLedger(value, grant, context) {
       input + output <= grant.maxTotalTokens,
     "product ledger exceeds cumulative authorization limits",
   );
-  check(
-    elapsedMs <= grant.maxDurationMs,
-    "product ledger exceeds cumulative authorized duration",
-  );
+  check(elapsedMs <= grant.maxDurationMs, "product ledger exceeds cumulative authorized duration");
   return {
     receipts,
     totals: {
@@ -540,8 +644,12 @@ function nativeIds(ids, providerId, seen, context, dispatches) {
     );
     if (item.dispatchId === undefined) noteMissing(context, "native ID dispatchId required");
     else {
-      check(typeof item.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(item.dispatchId), "invalid native ID dispatchId");
-      if (dispatches) check(dispatches.has(item.dispatchId), "native ID references an unpersisted dispatchId");
+      check(
+        typeof item.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(item.dispatchId),
+        "invalid native ID dispatchId",
+      );
+      if (dispatches)
+        check(dispatches.has(item.dispatchId), "native ID references an unpersisted dispatchId");
     }
     const key = `${providerId}:${item.kind}:${item.id}`;
     check(!seen.has(key), "native ID reused across product operations/dispatches");
@@ -553,12 +661,18 @@ function requestUsage(exported, providerId, context) {
   check(object(exported) || Array.isArray(exported), "invalid native response export");
   if (exported.status !== undefined) {
     count(exported.status, "native HTTP status", 599, 100);
-    check(exported.status >= 200 && exported.status < 300, "native HTTP failure contradicts success");
+    check(
+      exported.status >= 200 && exported.status < 300,
+      "native HTTP failure contradicts success",
+    );
   }
   const raw = exported.body ?? exported;
   const chunks = Array.isArray(raw) ? raw : [raw];
   check(chunks.length > 0 && chunks.every(object), "invalid native response body");
-  check(chunks.every((chunk) => !chunk.error && chunk.type !== "error"), "native failure contradicts success");
+  check(
+    chunks.every((chunk) => !chunk.error && chunk.type !== "error"),
+    "native failure contradicts success",
+  );
   let id, returnedModel, input, output, reasoning;
   const token = (value, label, requiredCount = false) => {
     if (value === undefined) {
@@ -570,7 +684,10 @@ function requestUsage(exported, providerId, context) {
   const add = (main, extras, label) => {
     const measured = extras.map(([value, name]) => token(value, name));
     if (main === undefined) return undefined;
-    return count(measured.reduce((sum, value) => sum + (value ?? 0), main), `native ${label}`);
+    return count(
+      measured.reduce((sum, value) => sum + (value ?? 0), main),
+      `native ${label}`,
+    );
   };
   const subset = (value, total, label) => {
     const measured = token(value, label);
@@ -587,44 +704,109 @@ function requestUsage(exported, providerId, context) {
     return value;
   };
   if (providerId === "openai") {
-    check(!chunks.some((chunk) => ["response.failed", "response.incomplete", "response.cancelled", "error"].includes(chunk.type)), "OpenAI native failure contradicts success");
+    check(
+      !chunks.some((chunk) =>
+        ["response.failed", "response.incomplete", "response.cancelled", "error"].includes(
+          chunk.type,
+        ),
+      ),
+      "OpenAI native failure contradicts success",
+    );
     const terminals = chunks.filter((chunk) => chunk.type === "response.completed");
     let response;
     if (Array.isArray(raw)) {
       check(terminals.length <= 1, "duplicate OpenAI native terminal");
-      if (!terminals.length) noteMissing(context, "OpenAI native response.completed terminal required");
-      else check(chunks.at(-1) === terminals[0], "OpenAI native terminal is not final");
-      response = terminals[0]?.response ?? chunks.findLast((chunk) => object(chunk.response))?.response;
+      if (!terminals.length)
+        noteMissing(context, "OpenAI native response.completed terminal required");
+      else {
+        check(chunks.at(-1) === terminals[0], "OpenAI native terminal is not final");
+        if (terminals[0].response === undefined)
+          noteMissing(context, "OpenAI native response.completed response required");
+      }
+      response =
+        terminals[0]?.response ?? chunks.findLast((chunk) => object(chunk.response))?.response;
     } else response = raw.response ?? raw;
     if (!response) {
       noteMissing(context, "OpenAI native response body required");
       response = {};
     }
-    check(response.object === undefined || response.object === "response", "OpenAI evidence must be a native Responses response");
-    if (response.object === undefined) noteMissing(context, "OpenAI native response object required");
+    check(
+      response.object === undefined || response.object === "response",
+      "OpenAI evidence must be a native Responses response",
+    );
+    if (response.object === undefined)
+      noteMissing(context, "OpenAI native response object required");
     ({ id, model: returnedModel } = response);
+    const readUsage = (value, requiredUsage = false) => {
+      const usage = requiredUsage ? usageObject(value, "OpenAI") : value;
+      check(object(usage), "invalid native OpenAI usage");
+      const input = token(usage.input_tokens, "provider input tokens", requiredUsage);
+      const output = token(usage.output_tokens, "provider output tokens", requiredUsage);
+      const total = token(usage.total_tokens, "total tokens");
+      if (total !== undefined && input !== undefined && output !== undefined)
+        same(total, input + output, "OpenAI native total usage");
+      for (const key of ["input_tokens_details", "output_tokens_details"])
+        if (usage[key] !== undefined) check(object(usage[key]), `invalid native OpenAI ${key}`);
+      const read = subset(usage.input_tokens_details?.cached_tokens, input, "cached input tokens");
+      const write = subset(
+        usage.input_tokens_details?.cache_write_tokens,
+        input,
+        "cache write tokens",
+      );
+      if (input !== undefined)
+        check((read ?? 0) + (write ?? 0) <= input, "native cache details exceed input");
+      const reasoning = subset(
+        usage.output_tokens_details?.reasoning_tokens,
+        output,
+        "reasoning tokens",
+      );
+      return { input, output, reasoning };
+    };
+    const observedIds = new Set(),
+      observedModels = new Set();
     for (const chunk of chunks) {
+      if (chunk.response !== undefined)
+        check(object(chunk.response), "invalid OpenAI native response body");
       const current = chunk.response ?? chunk;
-      if (current.id !== undefined && id !== undefined) same(current.id, id, "mixed OpenAI native response IDs");
-      if (current.model !== undefined && returnedModel !== undefined) same(current.model, returnedModel, "mixed OpenAI native models");
-      check(!current.error && !current.incomplete_details, "OpenAI native failure/incomplete details contradict success");
+      if (current.object !== undefined)
+        same(current.object, "response", "OpenAI native response object");
+      if (current.id !== undefined) {
+        check(nonempty(current.id), "invalid native response ID");
+        observedIds.add(current.id);
+        check(observedIds.size <= 1, "mixed OpenAI native response IDs mismatch");
+      }
+      if (current.model !== undefined) {
+        check(nonempty(current.model), "invalid native exact model");
+        observedModels.add(current.model);
+        check(observedModels.size <= 1, "mixed OpenAI native models mismatch");
+      }
+      check(
+        !current.error && !current.incomplete_details,
+        "OpenAI native failure/incomplete details contradict success",
+      );
       if (current.status !== undefined)
-        check(["queued", "in_progress", "completed"].includes(current.status), "OpenAI native failure status contradicts success");
+        check(
+          ["queued", "in_progress", "completed"].includes(current.status),
+          "OpenAI native failure status contradicts success",
+        );
+      // Pending snapshots can have no usage; later snapshots cannot erase supplied contradictions.
+      if (current.usage !== undefined && current.usage !== null) readUsage(current.usage);
     }
-    if (response.status === undefined) noteMissing(context, "OpenAI native completed status required");
-    else same(response.status, "completed", "OpenAI native success terminal status");
-    const usage = usageObject(response.usage, "OpenAI");
-    input = token(usage.input_tokens, "provider input tokens", true);
-    output = token(usage.output_tokens, "provider output tokens", true);
-    const total = token(usage.total_tokens, "total tokens");
-    if (total !== undefined && input !== undefined && output !== undefined)
-      same(total, input + output, "OpenAI native total usage");
-    for (const key of ["input_tokens_details", "output_tokens_details"])
-      if (usage[key] !== undefined) check(object(usage[key]), `invalid native OpenAI ${key}`);
-    const read = subset(usage.input_tokens_details?.cached_tokens, input, "cached input tokens");
-    const write = subset(usage.input_tokens_details?.cache_write_tokens, input, "cache write tokens");
-    if (input !== undefined) check((read ?? 0) + (write ?? 0) <= input, "native cache details exceed input");
-    reasoning = subset(usage.output_tokens_details?.reasoning_tokens, output, "reasoning tokens");
+    // Earlier bindings expose contradictions without completing the selected response's missing fields.
+    if (id === undefined && observedIds.size) {
+      noteMissing(context, "OpenAI native terminal response ID required");
+      [id] = observedIds;
+    }
+    if (returnedModel === undefined && observedModels.size) {
+      noteMissing(context, "OpenAI native terminal exact model required");
+      [returnedModel] = observedModels;
+    }
+    if (response.status === undefined)
+      noteMissing(context, "OpenAI native completed status required");
+    // A fallback still supplies binding/usage checks; only an actual terminal must be completed.
+    else if (!Array.isArray(raw) || terminals[0]?.response !== undefined)
+      same(response.status, "completed", "OpenAI native success terminal status");
+    ({ input, output, reasoning } = readUsage(response.usage, true));
   } else if (providerId === "anthropic") {
     const starts = chunks.filter((event) => event.type === "message_start");
     check(!Array.isArray(raw) || starts.length <= 1, "mixed Anthropic native messages");
@@ -643,75 +825,146 @@ function requestUsage(exported, providerId, context) {
       if (!deltas.length) noteMissing(context, "Anthropic native message_delta terminal required");
       const finalDelta = deltas.at(-1);
       if (finalDelta?.delta?.stop_reason == null || finalDelta?.usage?.output_tokens === undefined)
-        noteMissing(context, "Anthropic native terminal delta requires stop_reason and output_tokens");
-      if (finalDelta && stops.length) check(chunks.indexOf(finalDelta) < chunks.indexOf(stops[0]), "Anthropic native delta after message_stop");
+        noteMissing(
+          context,
+          "Anthropic native terminal delta requires stop_reason and output_tokens",
+        );
+      if (finalDelta && stops.length)
+        check(
+          chunks.indexOf(finalDelta) < chunks.indexOf(stops[0]),
+          "Anthropic native delta after message_stop",
+        );
       for (const delta of deltas) {
         if (delta.delta?.stop_reason != null) {
-          check(["end_turn", "tool_use", "stop_sequence"].includes(delta.delta.stop_reason), "Anthropic native failure stop reason contradicts success");
+          check(
+            ["end_turn", "tool_use", "stop_sequence"].includes(delta.delta.stop_reason),
+            "Anthropic native failure stop reason contradicts success",
+          );
           stopReason = delta.delta.stop_reason;
         }
         if (delta.usage !== undefined) {
           check(object(delta.usage), "invalid native Anthropic delta usage");
-          for (const key of ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"])
+          for (const key of [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+          ])
             if (delta.usage[key] !== undefined && usage[key] !== undefined)
               same(delta.usage[key], usage[key], `Anthropic native ${key} changed within request`);
           if (delta.usage.output_tokens !== undefined && usage.output_tokens !== undefined)
-            check(token(delta.usage.output_tokens, "output tokens") >= token(usage.output_tokens, "output tokens"), "Anthropic native output count decreased");
+            check(
+              token(delta.usage.output_tokens, "output tokens") >=
+                token(usage.output_tokens, "output tokens"),
+              "Anthropic native output count decreased",
+            );
           usage = { ...usage, ...delta.usage };
         }
       }
     }
     for (const event of chunks) {
       const current = event.message;
-      if (current?.id !== undefined && id !== undefined) same(current.id, id, "mixed Anthropic native response IDs");
-      if (current?.model !== undefined && returnedModel !== undefined) same(current.model, returnedModel, "mixed Anthropic native models");
+      if (current?.id !== undefined && id !== undefined)
+        same(current.id, id, "mixed Anthropic native response IDs");
+      if (current?.model !== undefined && returnedModel !== undefined)
+        same(current.model, returnedModel, "mixed Anthropic native models");
     }
     if (stopReason == null) noteMissing(context, "Anthropic native success stop_reason required");
-    else check(["end_turn", "tool_use", "stop_sequence"].includes(stopReason), "Anthropic native failure stop reason contradicts success");
-    input = add(token(usage.input_tokens, "provider input tokens", true), [[usage.cache_creation_input_tokens, "cache creation tokens"], [usage.cache_read_input_tokens, "cache read tokens"]], "input tokens");
+    else
+      check(
+        ["end_turn", "tool_use", "stop_sequence"].includes(stopReason),
+        "Anthropic native failure stop reason contradicts success",
+      );
+    input = add(
+      token(usage.input_tokens, "provider input tokens", true),
+      [
+        [usage.cache_creation_input_tokens, "cache creation tokens"],
+        [usage.cache_read_input_tokens, "cache read tokens"],
+      ],
+      "input tokens",
+    );
     output = token(usage.output_tokens, "provider output tokens", true);
-    if (usage.iterations !== undefined) check(Array.isArray(usage.iterations) && usage.iterations.length === 0, "unsupported native Anthropic iteration usage");
+    if (usage.iterations !== undefined)
+      check(
+        Array.isArray(usage.iterations) && usage.iterations.length === 0,
+        "unsupported native Anthropic iteration usage",
+      );
     if (usage.cache_creation !== undefined) {
       check(object(usage.cache_creation), "invalid native cache creation details");
-      const details = Object.values(usage.cache_creation).map((value) => token(value, "cache creation details"));
+      const details = Object.values(usage.cache_creation).map((value) =>
+        token(value, "cache creation details"),
+      );
       if (usage.cache_creation_input_tokens !== undefined)
-        same(details.reduce((sum, value) => sum + value, 0), usage.cache_creation_input_tokens, "Anthropic native cache creation breakdown");
+        same(
+          details.reduce((sum, value) => sum + value, 0),
+          usage.cache_creation_input_tokens,
+          "Anthropic native cache creation breakdown",
+        );
     }
-    if (usage.output_tokens_details !== undefined) check(object(usage.output_tokens_details), "invalid native thinking details");
+    if (usage.output_tokens_details !== undefined)
+      check(object(usage.output_tokens_details), "invalid native thinking details");
     reasoning = subset(usage.output_tokens_details?.thinking_tokens, output, "reasoning tokens");
   } else {
-    const ids = new Set(chunks.map((chunk) => chunk.responseId).filter((value) => value !== undefined));
-    const versions = new Set(chunks.map((chunk) => chunk.modelVersion).filter((value) => value !== undefined));
+    const ids = new Set(
+      chunks.map((chunk) => chunk.responseId).filter((value) => value !== undefined),
+    );
+    const versions = new Set(
+      chunks.map((chunk) => chunk.modelVersion).filter((value) => value !== undefined),
+    );
     check(ids.size <= 1 && versions.size <= 1, "mixed Gemini response IDs or model versions");
     [id] = ids;
     [returnedModel] = versions;
     const candidates = new Map();
     for (const chunk of chunks) {
-      check(!chunk.promptFeedback?.blockReason || chunk.promptFeedback.blockReason === "BLOCK_REASON_UNSPECIFIED", "Gemini native prompt failure contradicts success");
+      check(
+        !chunk.promptFeedback?.blockReason ||
+          chunk.promptFeedback.blockReason === "BLOCK_REASON_UNSPECIFIED",
+        "Gemini native prompt failure contradicts success",
+      );
       if (chunk.candidates !== undefined) {
         check(Array.isArray(chunk.candidates), "invalid native Gemini candidates");
         for (const candidate of chunk.candidates) {
           check(object(candidate), "invalid native Gemini candidate");
           const index = candidate.index ?? 0;
           count(index, "native Gemini candidate index");
-          if (candidate.finishReason !== undefined) same(candidate.finishReason, "STOP", "Gemini native success finishReason");
-          check(!candidates.get(index)?.finishReason, "Gemini candidate data after native terminal");
+          if (candidate.finishReason !== undefined)
+            same(candidate.finishReason, "STOP", "Gemini native success finishReason");
+          check(
+            !candidates.get(index)?.finishReason,
+            "Gemini candidate data after native terminal",
+          );
           candidates.set(index, candidate);
         }
       }
     }
-    if (!candidates.size || [...candidates.values()].some((candidate) => candidate.finishReason === undefined))
+    if (
+      !candidates.size ||
+      [...candidates.values()].some((candidate) => candidate.finishReason === undefined)
+    )
       noteMissing(context, "Gemini native successful candidate finishReason required");
-    const usage = usageObject(chunks.findLast((chunk) => chunk.usageMetadata)?.usageMetadata, "Gemini metadata");
-    input = add(token(usage.promptTokenCount, "prompt tokens", true), [[usage.toolUsePromptTokenCount, "tool-use prompt tokens"]], "input tokens");
-    output = add(token(usage.candidatesTokenCount, "candidate tokens", true), [[usage.thoughtsTokenCount, "thought tokens"]], "output tokens");
+    const usage = usageObject(
+      chunks.findLast((chunk) => chunk.usageMetadata)?.usageMetadata,
+      "Gemini metadata",
+    );
+    input = add(
+      token(usage.promptTokenCount, "prompt tokens", true),
+      [[usage.toolUsePromptTokenCount, "tool-use prompt tokens"]],
+      "input tokens",
+    );
+    output = add(
+      token(usage.candidatesTokenCount, "candidate tokens", true),
+      [[usage.thoughtsTokenCount, "thought tokens"]],
+      "output tokens",
+    );
     reasoning = token(usage.thoughtsTokenCount, "reasoning tokens");
     subset(usage.cachedContentTokenCount, input, "cached content tokens");
     const total = token(usage.totalTokenCount, "total tokens");
     if (total !== undefined && input !== undefined && output !== undefined)
       same(total, input + output, "Gemini native total usage");
   }
-  for (const [value, label] of [[id, "response ID"], [returnedModel, "exact model"]]) {
+  for (const [value, label] of [
+    [id, "response ID"],
+    [returnedModel, "exact model"],
+  ]) {
     if (value === undefined) noteMissing(context, `provider native ${label} required`);
     else check(nonempty(value), `invalid native ${label}`);
   }
@@ -719,7 +972,10 @@ function requestUsage(exported, providerId, context) {
   const requestId = header && exported.headers?.[header];
   if (requestId !== undefined) check(nonempty(requestId), "invalid native request header ID");
   return {
-    ids: [{ kind: "response", id }, { kind: "request", id: requestId }].filter((item) => nonempty(item.id)),
+    ids: [
+      { kind: "response", id },
+      { kind: "request", id: requestId },
+    ].filter((item) => nonempty(item.id)),
     returnedModel,
     input,
     output,
@@ -730,43 +986,78 @@ function correlateRequests(ref, ledger, grant, context, seen) {
   const ids = [];
   for (const receipt of ledger.receipts.values()) {
     const dispatches = dispatchRecords(receipt.dispatches, context, "product receipt");
-    const local = nativeIds(receipt.nativeResponseIds, context.providerId, seen, context, dispatches);
+    const local = nativeIds(
+      receipt.nativeResponseIds,
+      context.providerId,
+      seen,
+      context,
+      dispatches,
+    );
     if (receipt.requests === 0) check(local.length === 0, "zero requests carry native IDs");
     for (const dispatch of dispatches?.values() ?? [])
       if (!local.some((id) => id.dispatchId === dispatch.dispatchId && id.kind === "response"))
         noteMissing(context, "matching product response ID and kind required per dispatch");
     ids.push(...local);
   }
-  const result = { nativeResponseIds: ids, externalRequestsMatched: 0, returnedModels: [], externalUsage: "NOT_SUPPLIED" };
+  const result = {
+    nativeResponseIds: ids,
+    externalRequestsMatched: 0,
+    returnedModels: [],
+    externalUsage: "NOT_SUPPLIED",
+  };
   if (!ref) return result;
   const value = evidence(context.root, ref, true).value;
   binding(value, context, "provider usage correlation");
   required(Array.isArray(value.operations) && value.operations.length > 0, "empty provider export");
-  const operations = new Set(), matchedIds = new Set(), matchedDispatches = new Set(), models = new Set();
+  const operations = new Set(),
+    matchedIds = new Set(),
+    matchedDispatches = new Set(),
+    models = new Set();
   for (const operation of value.operations) {
     const receipt = ledger.receipts.get(operation.operationId);
-    check(receipt && !operations.has(operation.operationId), "cross-provider/duplicate/unrecognized operation correlation");
+    check(
+      receipt && !operations.has(operation.operationId),
+      "cross-provider/duplicate/unrecognized operation correlation",
+    );
     operations.add(operation.operationId);
     if (operation.requests === undefined) {
       noteMissing(context, "provider requests export required");
       continue;
     }
     check(Array.isArray(operation.requests), "invalid provider requests export");
-    check(operation.requests.length <= receipt.requests, "provider request count differs from product ledger");
-    if (operation.requests.length < receipt.requests) noteMissing(context, "provider request exports missing for persisted dispatches");
+    check(
+      operation.requests.length <= receipt.requests,
+      "provider request count differs from product ledger",
+    );
+    if (operation.requests.length < receipt.requests)
+      noteMissing(context, "provider request exports missing for persisted dispatches");
     const dispatches = dispatchRecords(receipt.dispatches, context, "product receipt");
-    let input = 0, output = 0, complete = operation.requests.length === receipt.requests;
+    let input = 0,
+      output = 0,
+      complete = operation.requests.length === receipt.requests;
     for (const request of operation.requests) {
       check(object(request), "invalid provider request export");
-      check(["PROVIDER_CONSOLE_EXPORT", "PROVIDER_SUPPORT_EXPORT", "NATIVE_RESPONSE_EXPORT"].includes(request.provenance), "provider export provenance is required");
+      check(
+        ["PROVIDER_CONSOLE_EXPORT", "PROVIDER_SUPPORT_EXPORT", "NATIVE_RESPONSE_EXPORT"].includes(
+          request.provenance,
+        ),
+        "provider export provenance is required",
+      );
       const recordedAt = time(request.recordedAt, "provider recording time");
-      check(recordedAt >= Date.parse(receipt.startedAt) && recordedAt <= Date.parse(receipt.endedAt), "provider export outside product operation interval");
+      check(
+        recordedAt >= Date.parse(receipt.startedAt) && recordedAt <= Date.parse(receipt.endedAt),
+        "provider export outside product operation interval",
+      );
       let dispatch;
       if (request.dispatchId === undefined) {
         noteMissing(context, "provider export dispatchId required");
         complete = false;
       } else {
-        check(typeof request.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(request.dispatchId), "invalid provider export dispatchId");
+        check(
+          typeof request.dispatchId === "string" &&
+            /^[A-Za-z0-9_-]{1,200}$/.test(request.dispatchId),
+          "invalid provider export dispatchId",
+        );
         check(!matchedDispatches.has(request.dispatchId), "duplicate provider export dispatchId");
         matchedDispatches.add(request.dispatchId);
         if (dispatches) {
@@ -780,18 +1071,39 @@ function correlateRequests(ref, ledger, grant, context, seen) {
         continue;
       }
       const beforeMissing = context.missing.length;
-      const usage = requestUsage(evidence(context.root, request.response, true).value, context.providerId, context);
+      const usage = requestUsage(
+        evidence(context.root, request.response, true).value,
+        context.providerId,
+        context,
+      );
       if (context.missing.length > beforeMissing) complete = false;
       if (request.requestId === undefined) noteMissing(context, "export native requestId required");
       else if (usage.ids.some((id) => id.kind === "response"))
-        check(usage.ids.some((id) => id.id === request.requestId), "export requestId differs from its native wire IDs");
-      const local = (receipt.nativeResponseIds ?? []).filter((id) => id.dispatchId === request.dispatchId);
+        check(
+          usage.ids.some((id) => id.id === request.requestId),
+          "export requestId differs from its native wire IDs",
+        );
+      const local = (receipt.nativeResponseIds ?? []).filter(
+        (id) => id.dispatchId === request.dispatchId,
+      );
       for (const id of local)
         if (usage.ids.some((wire) => wire.kind === id.kind))
-          check(usage.ids.some((wire) => wire.kind === id.kind && wire.id === id.id), "dispatch native ID differs from its single native export");
+          check(
+            usage.ids.some((wire) => wire.kind === id.kind && wire.id === id.id),
+            "dispatch native ID differs from its single native export",
+          );
         else noteMissing(context, "native export missing a product-observed wire ID");
-      if (!local.some((id) => id.kind === "response" && usage.ids.some((wire) => wire.kind === "response" && wire.id === id.id))) {
-        noteMissing(context, "provider export lacks matching product response ID and kind for dispatch");
+      if (
+        !local.some(
+          (id) =>
+            id.kind === "response" &&
+            usage.ids.some((wire) => wire.kind === "response" && wire.id === id.id),
+        )
+      ) {
+        noteMissing(
+          context,
+          "provider export lacks matching product response ID and kind for dispatch",
+        );
         complete = false;
       }
       for (const id of usage.ids) {
@@ -803,17 +1115,34 @@ function correlateRequests(ref, ledger, grant, context, seen) {
         same(usage.returnedModel, context.modelId, "provider returned exact model");
         models.add(usage.returnedModel);
       }
-      if (usage.output !== undefined) check(usage.output <= grant.maxOutputTokens, "provider request exceeds per-request output limit");
+      if (usage.output !== undefined)
+        check(
+          usage.output <= grant.maxOutputTokens,
+          "provider request exceeds per-request output limit",
+        );
       if (dispatch) {
         if (dispatch.usage.reasoningTokens > 0 && usage.reasoning === undefined)
-          noteMissing(context, "native reasoning detail required for positive product reasoning usage");
-        for (const [wireKey, key] of [["input", "inputTokens"], ["output", "outputTokens"], ["reasoning", "reasoningTokens"]])
+          noteMissing(
+            context,
+            "native reasoning detail required for positive product reasoning usage",
+          );
+        for (const [wireKey, key] of [
+          ["input", "inputTokens"],
+          ["output", "outputTokens"],
+          ["reasoning", "reasoningTokens"],
+        ])
           if (usage[wireKey] !== undefined && dispatch.usage[key] !== undefined) {
-            if (dispatch.usage.state === "KNOWN") same(usage[wireKey], dispatch.usage[key], `provider/product dispatch ${key}`);
-            else check(dispatch.usage[key] <= usage[wireKey], `product dispatch ${key} exceeds provider usage`);
+            if (dispatch.usage.state === "KNOWN")
+              same(usage[wireKey], dispatch.usage[key], `provider/product dispatch ${key}`);
+            else
+              check(
+                dispatch.usage[key] <= usage[wireKey],
+                `product dispatch ${key} exceeds provider usage`,
+              );
           }
         // Two header/body IDs on the same dispatch still represent one request.
-        if (local.length && usage.input !== undefined && usage.output !== undefined) result.externalRequestsMatched++;
+        if (local.length && usage.input !== undefined && usage.output !== undefined)
+          result.externalRequestsMatched++;
       }
       if (usage.input === undefined || usage.output === undefined) complete = false;
       input += usage.input ?? 0;
@@ -825,7 +1154,14 @@ function correlateRequests(ref, ledger, grant, context, seen) {
     }
   }
   result.returnedModels = [...models];
-  result.externalUsage = [...ledger.receipts.values()].every((receipt) => receipt.requests === 0 || operations.has(receipt.operationId)) && result.externalRequestsMatched === ledger.totals.requests && context.missing.length === 0 ? "MATCHED" : "PARTIAL";
+  result.externalUsage =
+    [...ledger.receipts.values()].every(
+      (receipt) => receipt.requests === 0 || operations.has(receipt.operationId),
+    ) &&
+    result.externalRequestsMatched === ledger.totals.requests &&
+    context.missing.length === 0
+      ? "MATCHED"
+      : "PARTIAL";
   return result;
 }
 function databaseEvidence(ref, context) {
@@ -912,46 +1248,108 @@ function databaseEvidence(ref, context) {
 }
 function checkUsageSnapshot(value, receipt, context, label, terminal = false) {
   check(object(value), `invalid ${label}`);
-  for (const key of ["requests", "inputTokens", "outputTokens", "usageKnown", "usageState", "dispatches", "nativeResponseIds"])
+  for (const key of [
+    "requests",
+    "inputTokens",
+    "outputTokens",
+    "usageKnown",
+    "usageState",
+    "dispatches",
+    "nativeResponseIds",
+  ])
     if (value[key] === undefined) noteMissing(context, `${label} ${key} required`);
   if (value.requests !== undefined) count(value.requests, `${label} requests`);
   for (const key of ["inputTokens", "outputTokens"])
     if (value[key] !== undefined) count(value[key], `${label} ${key}`);
-  if (value.usageKnown !== undefined) check(typeof value.usageKnown === "boolean", `invalid ${label} usageKnown`);
+  if (value.usageKnown !== undefined)
+    check(typeof value.usageKnown === "boolean", `invalid ${label} usageKnown`);
   const dispatches = dispatchRecords(value.dispatches, context, label);
-  if (dispatches && value.requests !== undefined) same(value.requests, value.dispatches.length, `${label} persisted dispatch count`);
+  if (dispatches && value.requests !== undefined)
+    same(value.requests, value.dispatches.length, `${label} persisted dispatch count`);
   if (value.usageState !== undefined) {
     check(USAGE_STATES.includes(value.usageState), `invalid ${label} usageState`);
-    if (value.usageKnown !== undefined) same(value.usageKnown, ["KNOWN", "NOT_DISPATCHED"].includes(value.usageState), `${label} usage state`);
-    if (value.requests !== undefined) check(value.requests === 0 ? value.usageState === "NOT_DISPATCHED" : value.usageState !== "NOT_DISPATCHED", `${label} request/usageState contradiction`);
+    if (value.usageKnown !== undefined)
+      same(
+        value.usageKnown,
+        ["KNOWN", "NOT_DISPATCHED"].includes(value.usageState),
+        `${label} usage state`,
+      );
+    if (value.requests !== undefined)
+      check(
+        value.requests === 0
+          ? value.usageState === "NOT_DISPATCHED"
+          : value.usageState !== "NOT_DISPATCHED",
+        `${label} request/usageState contradiction`,
+      );
   }
   if (dispatches) {
     if (receipt.dispatches !== undefined)
-      sameMaterial([...dispatches.keys()], receipt.dispatches.slice(0, dispatches.size).map((dispatch) => dispatch.dispatchId), `${label} persisted dispatch order`, context);
+      sameMaterial(
+        [...dispatches.keys()],
+        receipt.dispatches.slice(0, dispatches.size).map((dispatch) => dispatch.dispatchId),
+        `${label} persisted dispatch order`,
+        context,
+      );
     for (const key of ["inputTokens", "outputTokens"])
-      if (value[key] !== undefined && [...dispatches.values()].every((dispatch) => dispatch.usage[key] !== undefined))
-        same(value[key], [...dispatches.values()].reduce((sum, dispatch) => count(sum + dispatch.usage[key], `${label} cumulative ${key}`), 0), `${label} dispatch ${key}`);
+      if (
+        value[key] !== undefined &&
+        [...dispatches.values()].every((dispatch) => dispatch.usage[key] !== undefined)
+      )
+        same(
+          value[key],
+          [...dispatches.values()].reduce(
+            (sum, dispatch) => count(sum + dispatch.usage[key], `${label} cumulative ${key}`),
+            0,
+          ),
+          `${label} dispatch ${key}`,
+        );
     if (value.usageState === "KNOWN")
       for (const dispatch of dispatches.values())
-        if (dispatch.usage.state !== undefined) same(dispatch.usage.state, "KNOWN", `${label} KNOWN dispatch usage state`);
+        if (dispatch.usage.state !== undefined)
+          same(dispatch.usage.state, "KNOWN", `${label} KNOWN dispatch usage state`);
   }
-  const ids = nativeIds(value.nativeResponseIds, context.providerId, new Set(), context, dispatches);
+  const ids = nativeIds(
+    value.nativeResponseIds,
+    context.providerId,
+    new Set(),
+    context,
+    dispatches,
+  );
   if (receipt.nativeResponseIds !== undefined)
     for (const id of ids) {
-      const local = receipt.nativeResponseIds.find((item) => item.providerId === id.providerId && item.kind === id.kind && item.id === id.id);
+      const local = receipt.nativeResponseIds.find(
+        (item) => item.providerId === id.providerId && item.kind === id.kind && item.id === id.id,
+      );
       check(local, `${label} native ID differs from product ledger`);
       sameMaterial(local, id, `${label} native ID`, context);
     }
   if (terminal)
-    for (const key of ["requests", "inputTokens", "outputTokens", "usageKnown", "usageState", "dispatches", "nativeResponseIds"])
-      if (value[key] !== undefined && receipt[key] !== undefined) sameMaterial(value[key], receipt[key], `${label} ${key}`, context);
+    for (const key of [
+      "requests",
+      "inputTokens",
+      "outputTokens",
+      "usageKnown",
+      "usageState",
+      "dispatches",
+      "nativeResponseIds",
+    ])
+      if (value[key] !== undefined && receipt[key] !== undefined)
+        sameMaterial(value[key], receipt[key], `${label} ${key}`, context);
   return dispatches;
 }
 function checkAgentDispatches(receipt, stored, context) {
   const events = stored.events.get(receipt.operationId);
-  required(Array.isArray(events) && events.length > 0, "missing run events for dispatch accounting");
-  const terminals = events.filter((event) => ["run.completed", "run.failed", "run.cancelled"].includes(event.type));
-  check(terminals.length === 1 && terminals[0] === events.at(-1), "run requires one final SQLite terminal event");
+  required(
+    Array.isArray(events) && events.length > 0,
+    "missing run events for dispatch accounting",
+  );
+  const terminals = events.filter((event) =>
+    ["run.completed", "run.failed", "run.cancelled"].includes(event.type),
+  );
+  check(
+    terminals.length === 1 && terminals[0] === events.at(-1),
+    "run requires one final SQLite terminal event",
+  );
   const terminal = json(Buffer.from(terminals[0].payload_json));
   checkUsageSnapshot(terminal, receipt, context, "SQLite terminal", true);
   const settled = new Map();
@@ -961,16 +1359,25 @@ function checkAgentDispatches(receipt, stored, context) {
     const payload = json(Buffer.from(event.payload_json));
     if (payload.providerRequest !== true) continue;
     const dispatches = checkUsageSnapshot(payload, receipt, context, "SQLite progress");
-    if (payload.dispatchId === undefined) noteMissing(context, "SQLite settlement progress dispatchId required");
+    if (payload.dispatchId === undefined)
+      noteMissing(context, "SQLite settlement progress dispatchId required");
     else {
-      check(typeof payload.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(payload.dispatchId), "invalid SQLite progress dispatchId");
+      check(
+        typeof payload.dispatchId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(payload.dispatchId),
+        "invalid SQLite progress dispatchId",
+      );
       if (dispatches) {
-        check(dispatches.has(payload.dispatchId) && [...dispatches.keys()].at(-1) === payload.dispatchId, "SQLite settlement progress dispatchId does not match snapshot");
+        check(
+          dispatches.has(payload.dispatchId) &&
+            [...dispatches.keys()].at(-1) === payload.dispatchId,
+          "SQLite settlement progress dispatchId does not match snapshot",
+        );
         check(dispatches.size >= previous.length, "SQLite progress dispatch count decreased");
         for (const prior of previous) {
           const current = dispatches.get(prior.dispatchId);
           check(current, "SQLite progress lost persisted dispatch");
-          if (prior.usage.state === "KNOWN") same(current, prior, "SQLite settled dispatch changed");
+          if (prior.usage.state === "KNOWN")
+            same(current, prior, "SQLite settled dispatch changed");
           for (const key of ["inputTokens", "outputTokens", "reasoningTokens"])
             if (prior.usage[key] !== undefined && current.usage[key] !== undefined)
               check(current.usage[key] >= prior.usage[key], "SQLite progress usage decreased");
@@ -982,17 +1389,37 @@ function checkAgentDispatches(receipt, stored, context) {
   }
   for (const dispatch of receipt.dispatches ?? []) {
     const progress = settled.get(dispatch.dispatchId);
-    if (!progress) noteMissing(context, "SQLite settlement progress required for every persisted dispatch");
+    if (!progress)
+      noteMissing(context, "SQLite settlement progress required for every persisted dispatch");
     else {
-      sameMaterial(progress.dispatches.find((item) => item.dispatchId === dispatch.dispatchId), dispatch, "SQLite final settlement/product dispatch", context);
+      sameMaterial(
+        progress.dispatches.find((item) => item.dispatchId === dispatch.dispatchId),
+        dispatch,
+        "SQLite final settlement/product dispatch",
+        context,
+      );
       for (const prior of progress.dispatches)
-        sameMaterial(prior, receipt.dispatches.find((item) => item.dispatchId === prior.dispatchId), "SQLite settlement contains conflicting earlier dispatch", context);
+        sameMaterial(
+          prior,
+          receipt.dispatches.find((item) => item.dispatchId === prior.dispatchId),
+          "SQLite settlement contains conflicting earlier dispatch",
+          context,
+        );
     }
   }
   const finalProgress = [...settled.values()].at(-1);
   if (finalProgress)
-    for (const key of ["requests", "inputTokens", "outputTokens", "usageKnown", "usageState", "dispatches", "nativeResponseIds"])
-      if (finalProgress[key] !== undefined && terminal[key] !== undefined) sameMaterial(finalProgress[key], terminal[key], `SQLite progress/terminal ${key}`, context);
+    for (const key of [
+      "requests",
+      "inputTokens",
+      "outputTokens",
+      "usageKnown",
+      "usageState",
+      "dispatches",
+      "nativeResponseIds",
+    ])
+      if (finalProgress[key] !== undefined && terminal[key] !== undefined)
+        sameMaterial(finalProgress[key], terminal[key], `SQLite progress/terminal ${key}`, context);
 }
 function assertReadOnlyGit(root) {
   const gitDirectory = path.join(root, ".git");
@@ -1204,7 +1631,8 @@ function checkChatMessage(action, receipt, stored, context) {
   same(content.usageKnown, receipt.usageKnown, "SQLite Chat usage state");
   for (const key of ["usageState", "dispatches", "nativeResponseIds"]) {
     if (content[key] === undefined) noteMissing(context, `SQLite Chat ${key} required`);
-    else if (receipt[key] !== undefined) sameMaterial(content[key], receipt[key], `SQLite Chat ${key}`, context);
+    else if (receipt[key] !== undefined)
+      sameMaterial(content[key], receipt[key], `SQLite Chat ${key}`, context);
   }
   if (receipt.usageKnown) {
     same(content.usage?.inputTokens, receipt.inputTokens, "SQLite Chat input usage");
@@ -1913,7 +2341,8 @@ export function verifyLiveEvidence(options = {}) {
     seenDispatches = new Set(),
     allScopes = new Set(),
     models = new Map();
-  let artifactIntegrity = "NOT_CHECKED", artifactVerification;
+  let artifactIntegrity = "NOT_CHECKED",
+    artifactVerification;
   for (const provider of receipt.providers) {
     check(object(provider) && PROVIDERS.includes(provider.providerId), "unknown provider");
     if (options.providerId && provider.providerId !== options.providerId) continue;
@@ -1954,102 +2383,115 @@ export function verifyLiveEvidence(options = {}) {
       missing: [],
     };
     try {
-    const approval = evidence(root, provider.operatorApproval, true).value,
-      grant = authorization(approval, context);
-    context.scopes = approval.scopes;
-    check(approval.scopes.includes(stage), `${stage} was not explicitly authorized`);
-    const observation = evidence(root, provider.observations?.[stage], true).value;
-    let summary, actions;
-    if (stage === "NATIVE") {
-      same(approval.scopes, ["NATIVE"], "independent native grant scope");
-      summary = nativeEvidence(provider, grant, context, allIds);
-      actions = observedActions(observation, stage, undefined, grant, undefined, context);
-      if (!summary.evidenceComplete) actions.clear();
-    } else {
-      check(
-        approval.scopes.filter((scope) => STAGES.includes(scope)).length === 1 &&
-          (stage === "WORK" ||
-            !approval.scopes.some((scope) =>
-              ["PROJECTS_BUILD", "WORK_RUN_COMMAND"].includes(scope),
-            )),
-        "desktop grant requires one independent stage scope",
-      );
-      if (artifactIntegrity === "NOT_CHECKED") {
-        artifactVerification = verifyDesktopArtifact(receipt.artifact, root, options);
-        artifactIntegrity = artifactVerification.status;
-      }
-      context.expectedExecutable = path.resolve(
-        root,
-        receipt.artifact.installedRoot,
-        "EpoCanvas AI Workspace.exe",
-      );
-      const desktop = desktopEvidence(provider, grant, context, allIds);
-      summary = desktop.summary;
-      actions = observedActions(observation, stage, desktop.ledger, grant, desktop.stored, context);
-      if (
-        stage === "WORK" &&
-        (actions.has("approve") || actions.has("build") || actions.has("handoff"))
-      ) {
-        const changes = evidence(root, provider.workChanges, true).value;
-        context.workDiffSha256 = workChanges(changes, desktop.stored, context);
-        const approve = actions.get("approve"),
-          handoff = actions.get("handoff");
+      const approval = evidence(root, provider.operatorApproval, true).value,
+        grant = authorization(approval, context);
+      context.scopes = approval.scopes;
+      check(approval.scopes.includes(stage), `${stage} was not explicitly authorized`);
+      const observation = evidence(root, provider.observations?.[stage], true).value;
+      let summary, actions;
+      if (stage === "NATIVE") {
+        same(approval.scopes, ["NATIVE"], "independent native grant scope");
+        summary = nativeEvidence(provider, grant, context, allIds);
+        actions = observedActions(observation, stage, undefined, grant, undefined, context);
+        if (!summary.evidenceComplete) actions.clear();
+      } else {
         check(
-          approve &&
-            changes.files.some(
-              (file) =>
-                file.path === approve.observedPath &&
-                file.before.sha256 === approve.before.sha256 &&
-                file.after.sha256 === approve.after.sha256,
-            ),
-          "Work diff must include the exact approved write bytes",
+          approval.scopes.filter((scope) => STAGES.includes(scope)).length === 1 &&
+            (stage === "WORK" ||
+              !approval.scopes.some((scope) =>
+                ["PROJECTS_BUILD", "WORK_RUN_COMMAND"].includes(scope),
+              )),
+          "desktop grant requires one independent stage scope",
         );
-        context.approvedWriteEndedAt = Date.parse(
-          desktop.ledger.receipts.get(approve.operationId).endedAt,
+        if (artifactIntegrity === "NOT_CHECKED") {
+          artifactVerification = verifyDesktopArtifact(receipt.artifact, root, options);
+          artifactIntegrity = artifactVerification.status;
+        }
+        context.expectedExecutable = path.resolve(
+          root,
+          receipt.artifact.installedRoot,
+          "EpoCanvas AI Workspace.exe",
         );
-        context.observedAt = Date.parse(observation.observedAt);
-        if (handoff)
-          same(handoff.operationId, approve.operationId, "handoff of the actual approved run");
-        if (actions.has("build")) {
-          context.buildReceiptSha256 = provider.buildReceipt?.sha256;
-          buildEvidence(
-            evidence(root, provider.buildReceipt, true).value,
-            actions,
-            grant,
-            desktop.stored,
-            context,
+        const desktop = desktopEvidence(provider, grant, context, allIds);
+        summary = desktop.summary;
+        actions = observedActions(
+          observation,
+          stage,
+          desktop.ledger,
+          grant,
+          desktop.stored,
+          context,
+        );
+        if (
+          stage === "WORK" &&
+          (actions.has("approve") || actions.has("build") || actions.has("handoff"))
+        ) {
+          const changes = evidence(root, provider.workChanges, true).value;
+          context.workDiffSha256 = workChanges(changes, desktop.stored, context);
+          const approve = actions.get("approve"),
+            handoff = actions.get("handoff");
+          check(
+            approve &&
+              changes.files.some(
+                (file) =>
+                  file.path === approve.observedPath &&
+                  file.before.sha256 === approve.before.sha256 &&
+                  file.after.sha256 === approve.after.sha256,
+              ),
+            "Work diff must include the exact approved write bytes",
           );
+          context.approvedWriteEndedAt = Date.parse(
+            desktop.ledger.receipts.get(approve.operationId).endedAt,
+          );
+          context.observedAt = Date.parse(observation.observedAt);
+          if (handoff)
+            same(handoff.operationId, approve.operationId, "handoff of the actual approved run");
+          if (actions.has("build")) {
+            context.buildReceiptSha256 = provider.buildReceipt?.sha256;
+            buildEvidence(
+              evidence(root, provider.buildReceipt, true).value,
+              actions,
+              grant,
+              desktop.stored,
+              context,
+            );
+          }
         }
       }
-    }
-    const cell = matrix[provider.providerId][stage];
-    summary.evidenceComplete = summary.evidenceComplete && context.missing.length === 0;
-    cell.modelId = grant.modelId;
-    cell.grants ??= [];
-    cell.grants.push({
-      authorizationId: grant.id,
-      projectId: grant.projectId,
-      conversationId: grant.conversationId,
-      authorizationExpiredNow: Date.now() >= Date.parse(grant.expiresAt),
-      ...summary,
-    });
-    cell.features = [...actions.keys()];
-    cell.missing = [...context.missing, ...FEATURES[stage].filter((feature) => !cell.features.includes(feature))];
-    if (!summary.totals.usageKnown)
-      cell.missing.push("BLOCKED: product usage is UNKNOWN; no action or budget PASS");
-    if (summary.externalUsage !== "MATCHED")
-      cell.missing.push(
-        "BLOCKED: correlate every product request with native response ID, exact model and usage",
-      );
-    cell.status = cell.missing.length ? "BLOCKED" : VERIFIED;
-    if (cell.features.includes("invalid-tool-failed"))
-      cell.illegalTool = "OFFLINE_FIXTURE_NOT_LIVE";
+      const cell = matrix[provider.providerId][stage];
+      summary.evidenceComplete = summary.evidenceComplete && context.missing.length === 0;
+      cell.modelId = grant.modelId;
+      cell.grants ??= [];
+      cell.grants.push({
+        authorizationId: grant.id,
+        projectId: grant.projectId,
+        conversationId: grant.conversationId,
+        authorizationExpiredNow: Date.now() >= Date.parse(grant.expiresAt),
+        ...summary,
+      });
+      cell.features = [...actions.keys()];
+      cell.missing = [
+        ...context.missing,
+        ...FEATURES[stage].filter((feature) => !cell.features.includes(feature)),
+      ];
+      if (!summary.totals.usageKnown)
+        cell.missing.push("BLOCKED: product usage is UNKNOWN; no action or budget PASS");
+      if (summary.externalUsage !== "MATCHED")
+        cell.missing.push(
+          "BLOCKED: correlate every product request with native response ID, exact model and usage",
+        );
+      cell.status = cell.missing.length ? "BLOCKED" : VERIFIED;
+      if (cell.features.includes("invalid-tool-failed"))
+        cell.illegalTool = "OFFLINE_FIXTURE_NOT_LIVE";
     } catch (error) {
       if (error?.status !== "BLOCKED" && error?.code !== "ENOENT") throw error;
       matrix[provider.providerId][stage] = {
         status: "BLOCKED",
         modelId: provider.modelId,
-        missing: [...context.missing, error?.code === "ENOENT" ? "BLOCKED: evidence file not supplied" : error.message],
+        missing: [
+          ...context.missing,
+          error?.code === "ENOENT" ? "BLOCKED: evidence file not supplied" : error.message,
+        ],
       };
     }
   }
@@ -2120,7 +2562,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } catch (error) {
     // Do not print arbitrary JSON, product output, credential contents or stacks.
     const status = error?.status === "BLOCKED" || error?.code === "ENOENT" ? "BLOCKED" : "FAILED";
-    process.stderr.write(`${status}: ${error instanceof Error ? error.message : "Invalid live evidence"}\n`);
+    process.stderr.write(
+      `${status}: ${error instanceof Error ? error.message : "Invalid live evidence"}\n`,
+    );
     process.exitCode = status === "BLOCKED" ? 2 : 1;
   }
 }

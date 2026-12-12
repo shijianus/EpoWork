@@ -1,5 +1,10 @@
 import type { ProviderId } from "@ai-workspace/contracts";
-import type { NativeResponseId, ProviderDispatch, ProviderUsage, UsageState } from "@ai-workspace/providers";
+import type {
+  NativeResponseId,
+  ProviderDispatch,
+  ProviderUsage,
+  UsageState,
+} from "@ai-workspace/providers";
 
 export interface StoredAttachmentRef {
   artifactId: string;

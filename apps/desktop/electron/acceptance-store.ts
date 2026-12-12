@@ -62,16 +62,20 @@ interface Operation {
   messageId?: string;
 }
 const usageStateSchema = z.enum(["KNOWN", "PARTIAL", "UNKNOWN", "INVALID", "NOT_DISPATCHED"]);
-const dispatchSchema = z.object({
-  dispatchId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),
-  providerId: z.enum(["openai", "anthropic", "google"]),
-  usage: z.object({
-    state: usageStateSchema,
-    inputTokens: z.number().int().nonnegative().safe().optional(),
-    outputTokens: z.number().int().nonnegative().safe().optional(),
-    reasoningTokens: z.number().int().nonnegative().safe().optional(),
-  }).strict(),
-}).strict();
+const dispatchSchema = z
+  .object({
+    dispatchId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),
+    providerId: z.enum(["openai", "anthropic", "google"]),
+    usage: z
+      .object({
+        state: usageStateSchema,
+        inputTokens: z.number().int().nonnegative().safe().optional(),
+        outputTokens: z.number().int().nonnegative().safe().optional(),
+        reasoningTokens: z.number().int().nonnegative().safe().optional(),
+      })
+      .strict(),
+  })
+  .strict();
 const dispatchesSchema = z.array(dispatchSchema).max(200);
 const responseIdsSchema = z
   .array(
@@ -157,7 +161,11 @@ export class DesktopAcceptanceStore {
         receipt.nativeResponseIds?.some((id) => id.providerId !== entry.authorization.providerId)
       )
         throw new Error("Invalid live acceptance receipt. Preserve it for review.");
-      if (receipt.dispatches?.some(dispatch => dispatch.providerId !== entry.authorization.providerId))
+      if (
+        receipt.dispatches?.some(
+          (dispatch) => dispatch.providerId !== entry.authorization.providerId,
+        )
+      )
         throw new Error("Invalid live acceptance dispatch provider.");
       operations.add(receipt.operationId);
     }
@@ -194,24 +202,38 @@ export class DesktopAcceptanceStore {
     if (typeof usage.usageKnown !== "boolean") throw new Error("Missing acceptance usage state.");
     if (usage.usageState !== undefined) {
       usageStateSchema.parse(usage.usageState);
-      if (usage.usageKnown !== ["KNOWN", "NOT_DISPATCHED"].includes(usage.usageState) ||
-          (usage.usageState === "NOT_DISPATCHED" && usage.requests !== 0))
+      if (
+        usage.usageKnown !== ["KNOWN", "NOT_DISPATCHED"].includes(usage.usageState) ||
+        (usage.usageState === "NOT_DISPATCHED" && usage.requests !== 0)
+      )
         throw new Error("Invalid acceptance usage state; further requests are blocked.");
     }
     if (usage.dispatches !== undefined) {
       dispatchesSchema.parse(usage.dispatches);
       const ids = new Set<string>();
       for (const dispatch of usage.dispatches) {
-        if (ids.has(dispatch.dispatchId) || dispatch.usage.state === "NOT_DISPATCHED" ||
-            inspectUsage(dispatch.usage, dispatch.usage.state === "KNOWN").state !== dispatch.usage.state)
+        if (
+          ids.has(dispatch.dispatchId) ||
+          dispatch.usage.state === "NOT_DISPATCHED" ||
+          inspectUsage(dispatch.usage, dispatch.usage.state === "KNOWN").state !==
+            dispatch.usage.state
+        )
           throw new Error("Invalid acceptance dispatch usage; further requests are blocked.");
         ids.add(dispatch.dispatchId);
       }
-      const total = sumUsage(usage.dispatches.map(dispatch => dispatch.usage));
-      if (usage.requests !== usage.dispatches.length || usage.usageState !== total.state ||
-          usage.inputTokens !== (total.inputTokens ?? 0) || usage.outputTokens !== (total.outputTokens ?? 0))
+      const total = sumUsage(usage.dispatches.map((dispatch) => dispatch.usage));
+      if (
+        usage.requests !== usage.dispatches.length ||
+        usage.usageState !== total.state ||
+        usage.inputTokens !== (total.inputTokens ?? 0) ||
+        usage.outputTokens !== (total.outputTokens ?? 0)
+      )
         throw new Error("Invalid acceptance dispatch settlement; further requests are blocked.");
-      if (usage.nativeResponseIds?.some(identity => !identity.dispatchId || !ids.has(identity.dispatchId)))
+      if (
+        usage.nativeResponseIds?.some(
+          (identity) => !identity.dispatchId || !ids.has(identity.dispatchId),
+        )
+      )
         throw new Error("Native response evidence has no matching provider dispatch.");
     }
     if (usage.nativeResponseIds !== undefined) responseIdsSchema.parse(usage.nativeResponseIds);
@@ -396,54 +418,90 @@ export class DesktopAcceptanceStore {
   /** Persist before transport; a crash leaves this exact dispatch unresolved and blocks the grant. */
   dispatch(providerId: ProviderId, operationId: string, dispatch: ProviderDispatch): void {
     const entry = this.entries[providerId];
-    const receipt = entry?.receipts.find(item => item.operationId === operationId);
-    if (!entry || !receipt || receipt.endedAt || !this.active.has(providerId) ||
-        dispatch.providerId !== providerId || dispatch.usage.state !== "UNKNOWN" ||
-        dispatch.usage.inputTokens !== undefined || dispatch.usage.outputTokens !== undefined ||
-        dispatch.usage.reasoningTokens !== undefined ||
-        receipt.dispatches?.some(prior => prior.usage.state !== "KNOWN") ||
-        !/^[A-Za-z0-9_-]{1,200}$/.test(dispatch.dispatchId) ||
-        entry.receipts.some(item => item.dispatches?.some(prior => prior.dispatchId === dispatch.dispatchId)))
+    const receipt = entry?.receipts.find((item) => item.operationId === operationId);
+    if (
+      !entry ||
+      !receipt ||
+      receipt.endedAt ||
+      !this.active.has(providerId) ||
+      dispatch.providerId !== providerId ||
+      dispatch.usage.state !== "UNKNOWN" ||
+      dispatch.usage.inputTokens !== undefined ||
+      dispatch.usage.outputTokens !== undefined ||
+      dispatch.usage.reasoningTokens !== undefined ||
+      receipt.dispatches?.some((prior) => prior.usage.state !== "KNOWN") ||
+      !/^[A-Za-z0-9_-]{1,200}$/.test(dispatch.dispatchId) ||
+      entry.receipts.some((item) =>
+        item.dispatches?.some((prior) => prior.dispatchId === dispatch.dispatchId),
+      )
+    )
       throw new Error("Invalid or duplicate provider dispatch; request refused.");
     dispatchSchema.parse(dispatch);
     const dispatches = [...(receipt.dispatches ?? []), copy(dispatch)];
-    const total = sumUsage(dispatches.map(item => item.usage));
+    const total = sumUsage(dispatches.map((item) => item.usage));
     const next: Receipt = {
-      ...receipt, requests: dispatches.length, dispatches,
-      inputTokens: total.inputTokens ?? 0, outputTokens: total.outputTokens ?? 0,
-      usageKnown: total.state === "KNOWN", usageState: total.state,
+      ...receipt,
+      requests: dispatches.length,
+      dispatches,
+      inputTokens: total.inputTokens ?? 0,
+      outputTokens: total.outputTokens ?? 0,
+      usageKnown: total.state === "KNOWN",
+      usageState: total.state,
     };
-    if (this.totals({ ...entry, receipts: entry.receipts.map(item => item === receipt ? next : item) }, Date.now()).requests > entry.authorization.maxRequests)
+    if (
+      this.totals(
+        { ...entry, receipts: entry.receipts.map((item) => (item === receipt ? next : item)) },
+        Date.now(),
+      ).requests > entry.authorization.maxRequests
+    )
       throw new Error("Acceptance provider request limit exceeded before dispatch.");
-    this.save(providerId, { ...entry, receipts: entry.receipts.map(item => item === receipt ? next : item) });
+    this.save(providerId, {
+      ...entry,
+      receipts: entry.receipts.map((item) => (item === receipt ? next : item)),
+    });
   }
   /** Persist settled dispatch lower bounds before allowing another request in this operation. */
   progress(providerId: ProviderId, operationId: string, usage: AcceptanceUsage): void {
     const entry = this.entries[providerId];
-    const receipt = entry?.receipts.find(item => item.operationId === operationId);
+    const receipt = entry?.receipts.find((item) => item.operationId === operationId);
     if (!entry || !receipt || receipt.endedAt || !this.active.has(providerId))
       throw new Error("Acceptance receipt is missing or already closed.");
     this.validateSettlement(providerId, receipt, usage);
     const next: Receipt = { ...receipt, ...copy(usage) };
-    this.save(providerId, { ...entry, receipts: entry.receipts.map(item => item === receipt ? next : item) });
+    this.save(providerId, {
+      ...entry,
+      receipts: entry.receipts.map((item) => (item === receipt ? next : item)),
+    });
   }
-  private validateSettlement(providerId: ProviderId, receipt: Receipt, usage: AcceptanceUsage): void {
+  private validateSettlement(
+    providerId: ProviderId,
+    receipt: Receipt,
+    usage: AcceptanceUsage,
+  ): void {
     this.validateUsage(usage);
-    if (usage.dispatches?.some(dispatch => dispatch.providerId !== providerId) ||
-        usage.nativeResponseIds?.some(identity => identity.providerId !== providerId))
+    if (
+      usage.dispatches?.some((dispatch) => dispatch.providerId !== providerId) ||
+      usage.nativeResponseIds?.some((identity) => identity.providerId !== providerId)
+    )
       throw new Error("Invalid acceptance settlement provider.");
     if (receipt.dispatches !== undefined) {
       if (!usage.dispatches || usage.dispatches.length !== receipt.dispatches.length)
         throw new Error("Invalid acceptance settlement; persisted dispatches must be preserved.");
       for (const [index, prior] of receipt.dispatches.entries()) {
         const next = usage.dispatches[index];
-        if (!next || next.dispatchId !== prior.dispatchId || next.providerId !== prior.providerId ||
-            (prior.usage.state === "KNOWN" && next.usage.state !== "KNOWN") ||
-            (prior.usage.state === "INVALID" && next.usage.state !== "INVALID") ||
-            ["inputTokens", "outputTokens", "reasoningTokens"].some(key => {
-              const field = key as "inputTokens" | "outputTokens" | "reasoningTokens";
-              return prior.usage[field] !== undefined && (next.usage[field] ?? -1) < prior.usage[field]!;
-            }))
+        if (
+          !next ||
+          next.dispatchId !== prior.dispatchId ||
+          next.providerId !== prior.providerId ||
+          (prior.usage.state === "KNOWN" && next.usage.state !== "KNOWN") ||
+          (prior.usage.state === "INVALID" && next.usage.state !== "INVALID") ||
+          ["inputTokens", "outputTokens", "reasoningTokens"].some((key) => {
+            const field = key as "inputTokens" | "outputTokens" | "reasoningTokens";
+            return (
+              prior.usage[field] !== undefined && (next.usage[field] ?? -1) < prior.usage[field]!
+            );
+          })
+        )
           throw new Error("Invalid acceptance settlement; provider usage cannot be refunded.");
       }
     }
@@ -473,7 +531,9 @@ export class DesktopAcceptanceStore {
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       usageKnown: usage.usageKnown,
-      usageState: usage.usageState ?? (usage.usageKnown ? (usage.requests ? "KNOWN" : "NOT_DISPATCHED") : "UNKNOWN"),
+      usageState:
+        usage.usageState ??
+        (usage.usageKnown ? (usage.requests ? "KNOWN" : "NOT_DISPATCHED") : "UNKNOWN"),
       ...(usage.dispatches ? { dispatches: copy(usage.dispatches) } : {}),
       toolRounds: usage.toolRounds ?? 0,
       endedAt: new Date().toISOString(),

@@ -4,8 +4,14 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-12 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
+当前任务：R02-FINAL-A / SOURCE-CONVERGENCE — 源码整合与本轮静态检查已通过；普通推送及完整远端SHA核对在本提交生成后执行，以会话最终结果及外部执行证据为准。
+历史摘要（双方原始记录保留；本轮状态以R02-FINAL-A条目为准）：
+
 R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取未取得 D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json，无法确认 HANDOFF=PASS 或 canonical_source_sha；最新 R02-02 记录也为 OFFLINE_REGRESSION=BLOCKED、未选择/测试任何SHA。未使用替代SHA，未创建最终工作树/分支，frozen install与四套测试均NOT_RUN；真实Provider请求0，无源码/CI修改、安装/卸载、NSIS、Actions或push。证据 D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/；历史325/324PASS/1SKIP不继承。
 当前进行中的任务: CLOSE-R3B-RESUME P0修复仍IN_PROGRESS；2026-12-11按用户明确指令将14个tracked更新保存为WIP提交ad4bc9b39ed583afb26920753a2a127beea3504d并push。2026-12-12复核入口0a2dc30409a1f1adf2748b0f4983ec04bfed9278与远端同名分支一致，普通push返回Everything up-to-date；仅补同步记录。既有typecheck/lint/format及1项证据测试失败未复跑，不标VERIFIED；LIVE_PROVIDER/INSTALLED_PRODUCT及STAGE1_RC保持BLOCKED，当前准确head的REMOTE_CI未观察。
+
+当前进行中的任务: CLOSE-R3B-RESUME P0修复仍IN_PROGRESS；R02-A整合源码检查点5f46650e567e9f840aa07720c4a7b91fba058624完成，SOURCE_STATIC_VERIFICATION=PASS（锁定安装、typecheck/lint/format/diff均通过）。远端基线0a2dc30409a1f1adf2748b0f4983ec04bfed9278；本地整合分支保留，因主工作区存在未跟踪.zcode计划而未快进。LIVE_PROVIDER/INSTALLED_PRODUCT及STAGE1_RC保持BLOCKED。
+
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
 待开发任务: DESK-11 (Windows 安装向导与安装后启动), DESK-12 (真实 API Key 下 Agent 实测), 以及保留的 Cloudflare Web 扩展任务
@@ -21,7 +27,7 @@ R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取
 - 205 PASS / 源码Electron 18 PASS 是上一轮历史结果，不是本次修改通过记录。
 尚未验证的功能: 实际安装/升级/卸载与安装数据保留、Windows10覆盖、当前远端CI、真实外部LLM驱动Chat/Work完整闭环。实际打包核心已3 PASS/2授权BLOCKED skip，零残留。
 部署状态: 历史来源绑定NSIS及实际打包EXE记录保留；2026-12-11按用户明确指令push当前WIP代码ad4bc9b到desktop/stage1-readiness；未安装、未合并、未部署或公开发布。
-下一步行动: 修复当前typecheck/lint/format与证据测试失败，核对已推送准确head的CI结果；在授权隔离系统补实际安装、分别Win10/11、升级/卸载保留；三家真实Provider另行授权预算。
+下一步行动: CLOSE-R3B-RESUME 当前代码通过全仓静态检查；后续应按独立任务核对准确源码SHA的CI及证据测试失败，再在授权隔离系统补实际安装、分别Win10/11、升级/卸载保留；三家真实Provider另行授权预算。
 交付最终复核: h-01格式/h-02 lint/h-03 format:check/h-04 diff/h-05 integrity/h-06进程审计全部exit0；171命令日志摘要匹配、原始四产物与71交付文件及ZIP哈希一致；无未经验证产品改动或候选进程残留。
 
 ---
@@ -2380,6 +2386,7 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 验证：fetch退出0；rev-list左右计数0/0；diff --check退出0；普通push退出0并返回Everything up-to-date；独立ls-remote完整SHA与入口一致。
 范围：仅CHECKLIST.log、IMPLEMENTATION_LOG.md、TEST_REPORT.md；记录提交后普通push并在会话结果报告最终SHA核对。既有工程检查失败未复跑，不提升VERIFIED；CLOSE-R3B-RESUME仍IN_PROGRESS，STAGE1_RC仍BLOCKED。
 
+
 [x] REPO-SYNC-20261212 — 用户授权推送与远端核对
 阶段：REPO
 优先级：P0
@@ -2411,3 +2418,30 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 结果：既有R02-02/R02-03阻塞记录保存为3f4c5e265e6bfa45cd6dacd6c1ded9c4c3252014，普通push退出0，f73105e..3f4c5e2；独立ls-remote完整SHA一致，领先/落后0/0。
 检查：初始diff --check退出2（两份Markdown末尾空行）；定向Prettier整理后check、diff及staged whitespace均退出0。未复跑源码typecheck/lint/测试/build/E2E或观察远端CI，既有失败未解决，R02-02/R02-03与STAGE1_RC保持BLOCKED，不提升VERIFIED。
 记录：本次后续仅提交并同步三份必需执行记录；最终记录提交SHA与独立远端核对结果见会话结果。
+
+[x] R02-A / INTEGRATION-STATIC — 2026-12-11
+阶段：REPO / STATIC
+优先级：P0
+状态：SOURCE_STATIC_VERIFICATION=PASS；本地整合分支已建立，未覆盖主工作树
+基线：远端 `origin/desktop/stage1-readiness` 经 `git fetch origin` 后为 `0a2dc30409a1f1adf2748b0f4983ec04bfed9278`；该基线相对 `6f81618341b0b815530edeeaf627d68fa441ea13` 仅更新三份开发记录。
+R01核验：A=`1dc26ea88cc96287be3d5d2f7063e8dc1dd205b8`、B=`9c89d8799f023d32c11940219f84aecc38cfeb44`、C=`e31b71f022026a075b16d927f65df0836d6197f0` 均为commit，parent均精确为 `6f81618341b0b815530edeeaf627d68fa441ea13`；三原分支/worktree均保留。A实际改Chat结算路径；B实际保留BLOCKED/FAILED分层（原始末次日志以205/205为准，不沿用自报209）；C仅静态/类型导入与未使用导入修复，未见运行时控制流变化。C原始执行日志未在其worktree中找到，相关通过项不作为本轮证据。
+整合：从上述远端基线创建 `integration/r02-static`，按A→B→C使用 `cherry-pick -x`，无冲突；新SHA依次为 `619cbf5`、`947931b`、`6bbb0ee`。六个R01源码文件全部纳入；10个明确格式修复随后保存为唯一产品源码检查点 `5f46650e567e9f840aa07720c4a7b91fba058624`。
+静态结果：`pnpm install --frozen-lockfile`=0；初次 `pnpm typecheck`=0、`pnpm lint`=0、`git diff --check`=0；初次 `pnpm format:check`=1，仅报告10个tracked文件。使用Prettier仅格式化该10个报告文件，未改忽略规则；重跑 `pnpm typecheck`=0、`pnpm lint`=0、`pnpm format:check`=0、`git diff --check`=0。
+范围外：未运行完整离线套件、Electron E2E、打包、安装、远端CI或真实Provider；未push、merge、deploy或覆盖主工作树。主工作树仍保留未跟踪 `.zcode/` 计划，故不执行快进；整合分支作为R02-B/C唯一源码来源。详细命令、退出码与限制见 `TEST_REPORT.md`。
+
+历史摘要补录（保留自动合并更新前的摘要）：
+下一步行动: 修复当前typecheck/lint/format与证据测试失败，核对已推送准确head的CI结果；在授权隔离系统补实际安装、分别Win10/11、升级/卸载保留；三家真实Provider另行授权预算。
+最后更新时间: 2026-12-11 (Asia/Taipei)
+
+[x] R02-FINAL-A / SOURCE-CONVERGENCE — 2026-12-12
+阶段：REPO / SOURCE / STATIC
+优先级：P0
+状态：源码整合与静态验证完成；提交后的普通push及ls-remote结果由会话最终输出和外部执行证据记录，不为记录push再产生纯文档提交。
+远端入口：8fc33dbbf3b8f6667d2de635156312d1ac9584d1；独立工作树D:/_work/EpoWork-R02-converge，分支integration/r02-converge。
+历史保留：直接merge既有integration/r02-static（ac769e01ae973d962252d1adc68855b3331390ab）；保留619cbf5ba36b02e3b0521c32fd98665e832885ed、947931b1e51c20b1da897d0f2209e0010c7fe521、6bbb0eea930fc4b64190cefc245a7ff1215e7be8、5f46650e567e9f840aa07720c4a7b91fba058624，不重复cherry-pick。三份账本冲突保留双方原始记录；自动合并更新的旧摘要亦保留补录。
+源码：六个R01文件与三个原始提交逐组diff --exit-code均0；全部16个源码/测试/格式文件与既有整合树diff --exit-code为0。相对远端入口源码实际diff为16文件、2562新增、665删除。
+本轮实测：pnpm install --frozen-lockfile=0；pnpm typecheck=0；pnpm lint=0；pnpm format:check=0；git diff --check=0。账本最终落盘后再次执行四项静态检查；最终命令、退出码与完整源码SHA记录于外部证据和会话结果。
+交接规则：本轮用户明确取消R02-HANDOFF.json强制前置；真实Git对象、实际diff、干净工作树和本轮静态验证构成后续任务依据。旧R02-02/R02-03未运行证据保留，不冒称完整离线回归已通过。
+边界：全部发现的RUN_LIVE/ENABLE_LIVE开关显式0，子进程移除真实凭证输入；真实Provider请求0。未跑完整离线测试、Electron E2E、打包或安装；未改全局忽略规则，主工作树.zcode保留本地。不提升其他产品任务为VERIFIED。
+推送门槛：仅允许origin/desktop/stage1-readiness普通push；提交后重新fetch并以merge-base --is-ancestor确认最新远端为候选祖先，随后ls-remote独立核验完整40位SHA。
+证据：D:/_work/EpoWork-R02-converge-evidence-20261212/，source.diff SHA256 96fe1c64e2af5db747b458dfe66009778faf10fbb9b345132e3a2ed6fc5e63da。

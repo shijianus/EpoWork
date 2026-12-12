@@ -137,7 +137,9 @@ test("G4/G8: authorized source reads and editor saves stay exact while command o
   await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
   await desktop.page.getByRole("button", { name: "source.mjs", exact: true }).click();
   const editor = desktop.page.getByRole("textbox", { name: "Edit source.mjs", exact: true });
-  await expect.poll(() => editor.locator(".cm-line").allTextContents()).toEqual(original.split("\n"));
+  await expect
+    .poll(() => editor.locator(".cm-line").allTextContents())
+    .toEqual(original.split("\n"));
   const edited = `${original}// unrelated editor change\n`;
   await editor.fill(edited);
   await desktop.page.getByRole("button", { name: "Save", exact: true }).click();

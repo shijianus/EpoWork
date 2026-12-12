@@ -11,7 +11,10 @@ export interface WorkerRpcCrash {
 export interface WorkerRpcClientOptions {
   onEvent?: (event: AgentEvent) => void;
   /** Resolve only after the embedding host has persisted the dispatch boundary. */
-  onDispatch?: (runId: string, dispatch: NonNullable<AgentRunResult["dispatches"]>[number]) => Promise<void> | void;
+  onDispatch?: (
+    runId: string,
+    dispatch: NonNullable<AgentRunResult["dispatches"]>[number],
+  ) => Promise<void> | void;
   onDone?: (result: AgentRunResult) => void;
   onCrash?: (info: WorkerRpcCrash) => void;
 }
@@ -46,11 +49,21 @@ export class WorkerRpcClient {
           if (this.acceptanceRuns.has(message.runId) && !this.options.onDispatch)
             throw new Error("Acceptance dispatch persistence is unavailable");
           await this.options.onDispatch?.(message.runId, message.dispatch);
-        } catch (caught) { error = caught instanceof Error ? caught.message : "Provider dispatch persistence failed"; }
-        this.send({ type: "provider.dispatch.ack", runId: message.runId,
-          dispatchId: message.dispatch.dispatchId, ok: error === undefined,
-          ...(error ? { error: error.slice(0, 2000) } : {}) });
-      })().catch((error: unknown) => this.fail(error instanceof Error ? error.message : "Provider dispatch acknowledgement failed"));
+        } catch (caught) {
+          error = caught instanceof Error ? caught.message : "Provider dispatch persistence failed";
+        }
+        this.send({
+          type: "provider.dispatch.ack",
+          runId: message.runId,
+          dispatchId: message.dispatch.dispatchId,
+          ok: error === undefined,
+          ...(error ? { error: error.slice(0, 2000) } : {}),
+        });
+      })().catch((error: unknown) =>
+        this.fail(
+          error instanceof Error ? error.message : "Provider dispatch acknowledgement failed",
+        ),
+      );
     } else if (message.type === "project.result") {
       const pending = this.pending.get(message.requestId);
       if (!pending) return;
