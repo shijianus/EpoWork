@@ -666,8 +666,10 @@ export function WorkView({
                   {JSON.stringify(event.payload.payload ?? event.payload, null, 2)}
                 </pre>
                 <p className="text-xs text-[var(--fg-muted)]">
-                  Approving allows this operation once. Rejecting denies this operation; cancel the
-                  task separately to stop all remaining work.
+                  Approving allows this operation once. Rejecting denies it and stops the current
+                  task without running remaining tools or requesting another model response. After
+                  cleanup, the task is marked failed for rejected approval; uncertain cleanup is
+                  marked interrupted. Cancel task is a separate action that requests cancellation.
                 </p>
                 <div className="mt-3 flex gap-2">
                   <Button

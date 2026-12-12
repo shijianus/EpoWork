@@ -45,9 +45,8 @@ function alive(pid: number): boolean {
 
 // Only model responses are deterministic. The provider HTTP adapter, bundled worker,
 // IPC, approvals, filesystem mutations and Windows process termination are real.
-type Step =
-  | { tool: string; input: Record<string, unknown> }
-  | { text: string; hold?: boolean; usage?: number };
+type ToolStep = { tool: string; input: Record<string, unknown> };
+type Step = ToolStep | { tools: ToolStep[] } | { text: string; hold?: boolean; usage?: number };
 class OfflineProvider {
   readonly requests: Record<string, unknown>[] = [];
   readonly failures: string[] = [];
@@ -108,30 +107,35 @@ class OfflineProvider {
       model: body.model,
     };
     emit("response.created", { response: { ...base, status: "in_progress" } });
-    let output: Record<string, unknown>;
-    if ("tool" in step) {
-      const item = {
-        id: itemId,
-        type: "function_call",
-        call_id: `call_${randomUUID()}`,
-        name: step.tool,
-      };
-      const args = JSON.stringify(step.input);
-      emit("response.output_item.added", {
-        output_index: 0,
-        item: { ...item, arguments: "", status: "in_progress" },
-      });
-      emit("response.function_call_arguments.delta", {
-        output_index: 0,
-        item_id: itemId,
-        delta: args,
-      });
-      emit("response.function_call_arguments.done", {
-        output_index: 0,
-        item_id: itemId,
-        arguments: args,
-      });
-      output = { ...item, arguments: args, status: "completed" };
+    const output: Record<string, unknown>[] = [];
+    if ("tool" in step || "tools" in step) {
+      const calls = "tools" in step ? step.tools : [step];
+      for (const [outputIndex, call] of calls.entries()) {
+        const item = {
+          id: `item_${randomUUID()}`,
+          type: "function_call",
+          call_id: `call_${randomUUID()}`,
+          name: call.tool,
+        };
+        const args = JSON.stringify(call.input);
+        emit("response.output_item.added", {
+          output_index: outputIndex,
+          item: { ...item, arguments: "", status: "in_progress" },
+        });
+        emit("response.function_call_arguments.delta", {
+          output_index: outputIndex,
+          item_id: item.id,
+          delta: args,
+        });
+        emit("response.function_call_arguments.done", {
+          output_index: outputIndex,
+          item_id: item.id,
+          arguments: args,
+        });
+        const completed = { ...item, arguments: args, status: "completed" };
+        output.push(completed);
+        emit("response.output_item.done", { output_index: outputIndex, item: completed });
+      }
     } else {
       const item = { id: itemId, type: "message", role: "assistant" };
       emit("response.output_item.added", {
@@ -157,19 +161,20 @@ class OfflineProvider {
         content_index: 0,
         text: step.text,
       });
-      output = {
+      const completed = {
         ...item,
         status: "completed",
         content: [{ type: "output_text", text: step.text, annotations: [] }],
       };
+      output.push(completed);
+      emit("response.output_item.done", { output_index: 0, item: completed });
     }
-    emit("response.output_item.done", { output_index: 0, item: output });
     const used = "usage" in step ? (step.usage ?? 8) : 8;
     emit("response.completed", {
       response: {
         ...base,
         status: "completed",
-        output: [output],
+        output,
         usage: {
           input_tokens: 12,
           output_tokens: used,
@@ -676,19 +681,104 @@ describe("Desktop bundled LocalExecutor RPC and actual approval-gated tool execu
       }),
     );
   });
-  it("rejects ordinary Work write without any side effect", async () => {
-    const root = temp();
-    const host = new Host();
-    const provider = await new OfflineProvider([
-      { tool: "write_file", input: { path: "rejected.txt", content: "never" } },
-      { text: "Rejected" },
-    ]).start();
-    const runId = host.start(root, provider);
-    const approval = await host.approval(runId);
-    host.client.approve(String(approval.payload.approvalId), "reject");
-    expect((await host.done(runId)).status).toBe("completed");
-    expect(fs.existsSync(path.join(root, "rejected.txt"))).toBe(false);
-  });
+  it.each(["single tool", "remaining tools"] as const)(
+    "rejects ordinary Work write and stops the Run (%s)",
+    async (scenario) => {
+      const root = temp();
+      const host = new Host();
+      const write: ToolStep = {
+        tool: "write_file",
+        input: { path: "rejected.txt", content: "never" },
+      };
+      const provider = await new OfflineProvider([
+        scenario === "single tool"
+          ? write
+          : {
+              tools: [
+                write,
+                { tool: "list_files", input: {} },
+                { tool: "write_file", input: { path: "remaining.txt", content: "never" } },
+              ],
+            },
+        { text: "Must not request another model response" },
+      ]).start();
+      const runId = host.start(root, provider);
+      const approval = await host.approval(runId);
+      const { approvalId, toolCallId } = approval.payload;
+      expect(approval.payload).toMatchObject({ toolName: "write_file", payload: write.input });
+      expect(fs.existsSync(path.join(root, "rejected.txt"))).toBe(false);
+      host.client.approve(String(approvalId), "reject");
+      host.approve(approval);
+      const result = await host.done(runId);
+      expect(result).toMatchObject({ runId, status: "failed", requests: 1 });
+      expect(result.errorMessage).toContain("Approval rejected");
+
+      host.approve(approval);
+      host.approve(approval);
+      // A real child round trip and clean exit drain late/duplicate approvals before assertions.
+      await expect(host.project(root, "list_files")).resolves.toMatchObject({ files: [] });
+      await host.close();
+      expect(host.child.exitCode).toBe(0);
+      expect(fs.existsSync(path.join(root, "rejected.txt"))).toBe(false);
+      expect(fs.existsSync(path.join(root, "remaining.txt"))).toBe(false);
+      expect(fs.readdirSync(root)).toEqual([]);
+      expect(provider.requests).toHaveLength(1);
+      expect(provider.failures).toEqual([]);
+
+      const events = host.messages
+        .filter((message) => message.type === "event" && message.event.runId === runId)
+        .map((message) => (message.type === "event" ? message.event : neverEvent()));
+      expect(events.filter((event) => event.type === "approval.resolved")).toEqual([
+        expect.objectContaining({
+          payload: expect.objectContaining({ approvalId, toolCallId, decision: "reject" }),
+        }),
+      ]);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "tool.failed",
+          payload: expect.objectContaining({
+            toolCallId,
+            toolName: "write_file",
+            error: expect.stringContaining("Approval rejected"),
+          }),
+        }),
+      );
+      expect(
+        events.filter(
+          (event) => event.type === "tool.completed" && event.payload.toolCallId === toolCallId,
+        ),
+      ).toEqual([]);
+      expect(events.filter((event) => event.type === "tool.started")).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ toolCallId }) }),
+      ]);
+      expect(
+        events.filter((event) =>
+          ["run.completed", "run.failed", "run.cancelled", "run.interrupted"].includes(event.type),
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          type: "run.failed",
+          payload: expect.objectContaining({ interrupted: false, requests: 1 }),
+        }),
+      ]);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "run.cancelling" &&
+            String(event.payload.reason).includes("Cancelled by user"),
+        ),
+      ).toBe(false);
+      expect(events.at(-1)?.type).toBe("run.failed");
+      expect(events.map((event) => event.seq)).toEqual(events.map((_, index) => index));
+      expect(
+        host.messages.filter(
+          (message) =>
+            (message.type === "done" && message.result.runId === runId) ||
+            (message.type === "error" && message.runId === runId),
+        ),
+      ).toEqual([expect.objectContaining({ type: "done", result })]);
+    },
+  );
   it("cancels a waiting Work approval, revokes stale approval, then reports terminal", async () => {
     const root = temp();
     const host = new Host();
