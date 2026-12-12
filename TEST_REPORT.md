@@ -839,3 +839,47 @@ Record-only cleanup after the blocked result: `pnpm exec prettier --write IMPLEM
 - `git fetch origin`：成功；`git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD`：通过。
 - `git push origin HEAD:refs/heads/desktop/stage1-readiness`：成功，输出 `b12f27c..7e2e429 HEAD -> desktop/stage1-readiness`。
 - `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` 与本地 `git rev-parse HEAD` 均返回 `7e2e429de24b887aa789b84d451c13e4435e5570`。本次未运行产品 typecheck、lint、测试、构建、E2E 或远端CI；未跟踪 `.zcode/` 保持原样。
+
+## R03-C-FINAL — integrated-source targeted regression and static verification (2026-12-13 Asia/Taipei)
+
+### Frozen source and isolated environment
+
+- Worktree: `D:/_work/EpoWork-R03-final`, branch `integration/r03-final`. Fetched baseline `59a5c3cbdbd7e82f3ddc0fe4dcd18f6960228558`; source HEAD under test `27270286e9c13e166d281318e95703b8a7293acc`; tree `28986b9d37f7041fdee030baea959dbecfebf1b8`.
+- Exact requested source patches were cherry-picked in A→B order: `0aa314ba9ceff847ad4bde1892129713779ec73b`, then `15cfb64906904292bbe1ddaba83dcc6eb1a0085e`. The four-file source diff SHA256 is `780707f3d0b4f3577d9bdef30273be9a8e34eccbab2008e316a364b7a9f44941` (4 files, 557 insertions, 113 deletions).
+- Host was Windows x64. Four live Provider switches were set to `0`; child processes received no credential variables. `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, TEMP and npm cache point to the isolated evidence directory. No real Provider request or real user database was accessed.
+- `pnpm install --frozen-lockfile`: exit **0**, 695 packages, duration 143.294 s. Raw stdout SHA256 `d10799454b53c507937bac8b3a9a632ca754c714ad43aeeb7bab806331b6f439`; stderr empty.
+
+### Native helper prerequisite and preserved initial attempt
+
+- `node scripts/build-windows-job.mjs`: exit **1**, exact diagnostic: `No Visual Studio installation with MSVC x64 tools was found.` The first exact two-file Vitest run then failed in the Executor IPC `beforeAll` because `apps/desktop/dist/native/epowork-job.exe` was absent. Agent Core reported 94 passed; IPC reported 22 skipped because the suite hook failed. This run is preserved as `03-targeted-tests.*` and is not counted as a pass.
+- To enable the requested Windows IPC tests without changing tracked source, verified `windows-job.cpp` and `windows-job-probe.cpp` hashes against the integrated tree and confirmed those native sources are unchanged from the fetched baseline. Reused the existing x64 PE `epowork-job.exe` in original R03-A worktree; its SHA256 and candidate copy hash are both `67e38da7a61343609aaeca1f7044d8a33f7a20335455f615b064f9d35a9ecdb7`. Provenance and helper candidates from both original worktrees are recorded in `native-helper-reuse.json`. No binary was added to Git; the copy is ignored under `apps/desktop/dist/native/`.
+
+### Final targeted regression
+
+Exact command:
+
+```text
+pnpm exec vitest run packages/agent-core/src/agent-core.test.ts tests/integration/desktop-executor-ipc.test.ts --maxWorkers=1 --no-file-parallelism --retry=0
+```
+
+Exit **0**. Vitest: **2 files passed, 116 tests passed, 0 skipped**; Agent Core **94/94**, Executor IPC **22/22**. Raw stdout SHA256 `aa94b2fed3eccf141828870ed57108f2ead2ea752491a8021f1ac8b4400966d4`; stderr SHA256 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (empty).
+
+Both original CI failure cases passed in the complete Executor IPC file:
+
+- `rejects ordinary Work write and stops the Run (single tool)` and `(remaining tools)`: approval rejection has no filesystem side effect, no remaining tool execution, exactly one Provider request, and one terminal `run.failed`.
+- `does not advertise shell in controlled mode and refuses an invented shell call`: `run_command` is absent from advertised tools and the invented call fails without a file side effect.
+
+### Static checks and frozen-source binding
+
+| Exact command       | Exit | Raw stdout SHA256                                                  |
+| ------------------- | ---: | ------------------------------------------------------------------ |
+| `pnpm typecheck`    |    0 | `94d169ca13de0a7b1728ad98c0fc39a2e6f6f62d4ff39850853240a25d342712` |
+| `pnpm lint`         |    0 | `deb5285cc21fdb2c0add5e7d0ea3355f773de27b0eb21cfb6a0fe5b6e13829a6` |
+| `pnpm format:check` |    0 | `b5246afc67fbdc4394c70942b8f71efafda9e832fe71f40d2467a0adf029e133` |
+| `git diff --check`  |    0 | empty stdout/stderr                                                |
+
+Test-before, immediately post-test, and post-static snapshots all have the exact same source HEAD/tree above, clean Git status and identical SHA256 for all 250 tracked files. Targeted file SHA256 values at test time: `native-loop.ts` `1f639a75f7e932ffc029c0ef57ffd02fe8c7ba1cca77fa72fc3619b897dbffb7`; `agent-core.test.ts` `beeac3ea9dd0aec5aa273422493596b67ae8737cb09aa7b503ea2a6696f9b0b2`; `desktop-executor-ipc.test.ts` `9e8997ec5302a8143aafc04797d9f670d8b87d9a3fa972dedff214a58b5c5b70`; `WorkView.tsx` `1a43695d6bb827c12134d87fda434a3dd77a435cde6ad82b139925746abf1bb9`.
+
+Full raw stdout/stderr, actual command argv, UTC start/end timestamps, exit codes, logs SHA256, helper provenance and before/after source identities are retained in `D:/_work/EpoWork-R03-final-evidence-0abcbdcf7b0a/` with `SHA256SUMS`. Historical `R03-B_TEST_EVIDENCE=NOT_VERIFIED` remains unchanged; it is not retroactively replaced by these new results.
+
+After recording, only these three ledgers may differ from the tested source checkpoint. Verify the documentation-only commit's parent is `27270286e9c13e166d281318e95703b8a7293acc`, that the commit changes only `CHECKLIST.log`, `IMPLEMENTATION_LOG.md`, and `TEST_REPORT.md`, and that tracked product source/tests/dependencies/config hashes remain unchanged. Push only after a fresh fetch and ancestor check using `git push origin HEAD:refs/heads/desktop/stage1-readiness`, then independently verify full remote SHA and the new workflow run's exact `head_sha`/`run_id`. No post-push docs-only commit. Full repository `pnpm test`, Electron E2E, stability, packaging, installation, real Provider tests and final Stage 1 RC remain outside this targeted acceptance.
