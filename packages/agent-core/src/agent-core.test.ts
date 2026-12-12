@@ -2,7 +2,13 @@ import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AgentEvent } from "@ai-workspace/contracts";
 import { getModelById } from "@ai-workspace/model-registry";
-import { GoogleNativeAdapter, ProviderRegistry } from "@ai-workspace/providers";
+import {
+  AcceptanceBudget,
+  GoogleNativeAdapter,
+  ProviderRegistry,
+  type ProviderUsage,
+} from "@ai-workspace/providers";
+import { wrapLanguageModel } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import {
   ApprovalManager,
@@ -341,9 +347,10 @@ describe("agent-core policy and approval manager", () => {
 
 interface AcceptanceFixtureReply {
   text?: string;
-  tools?: Array<{ name: string; input: Record<string, unknown> }>;
+  tools?: Array<{ name: string; input: Record<string, unknown>; rawInput?: string }>;
   usage?: { input: number; output: number; reasoning?: number };
   omitUsage?: boolean;
+  incomplete?: boolean;
   googleUsage?: Record<string, unknown>;
   httpError?: number;
   hang?: boolean;
@@ -382,7 +389,7 @@ function fixtureResponse(response: ServerResponse, reply: AcceptanceFixtureReply
       call_id: `call_${request}_${index}`,
       name: call.name,
     };
-    const args = JSON.stringify(call.input);
+    const args = call.rawInput ?? JSON.stringify(call.input);
     emit("response.output_item.added", {
       output_index: index,
       item: { ...item, arguments: "", status: "in_progress" },
@@ -433,6 +440,10 @@ function fixtureResponse(response: ServerResponse, reply: AcceptanceFixtureReply
     };
     emit("response.output_item.done", { output_index: index, item: complete });
     output.push(complete);
+  }
+  if (reply.incomplete) {
+    response.end();
+    return;
   }
   const usage = reply.usage ?? { input: 12, output: 8, reasoning: 0 };
   emit("response.completed", {
@@ -501,8 +512,11 @@ async function fixtureRun(
     onDispatch?: StartAgentRunInput["onDispatch"];
     cleanup?: () => Promise<void>;
     listFiles?: (dir?: string, signal?: AbortSignal) => Promise<string[]>;
+    execCommand?: AgentToolExecutor["execCommand"];
     approvals?: ApprovalManager;
     policy?: ExecutionPolicy;
+    providerExecuted?: boolean;
+    partialUsage?: ProviderUsage;
   } = {},
 ) {
   const requests: Array<Record<string, unknown>> = [];
@@ -538,8 +552,46 @@ async function fixtureRun(
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing fixture port");
-  const execCommand = vi.fn(async () => ({ stdout: "ok", stderr: "", exitCode: 0 }));
+  const execCommand = vi.fn(
+    options.execCommand ?? (async () => ({ stdout: "ok", stderr: "", exitCode: 0 })),
+  );
   const writeFile = vi.fn(async () => ({ created: true, bytes: 1, revision: "a".repeat(64) }));
+  const providers =
+    options.input?.providerId === "google"
+      ? new ProviderRegistry([
+          new GoogleNativeAdapter({ baseURL: `http://127.0.0.1:${address.port}/v1beta` }),
+        ])
+      : createLoopbackTestProviders(`http://127.0.0.1:${address.port}/v1`);
+  if (options.providerExecuted || options.partialUsage) {
+    const adapter = providers.get("openai");
+    const createModel = adapter.createLanguageModel.bind(adapter);
+    vi.spyOn(adapter, "createLanguageModel").mockImplementation((...args) =>
+      wrapLanguageModel({
+        model: createModel(...args),
+        middleware: {
+          wrapStream: async ({ doStream }) => {
+            const response = await doStream();
+            return {
+              ...response,
+              stream: response.stream.pipeThrough(
+                new TransformStream({
+                  transform(part, controller) {
+                    if (part.type === "tool-call" && options.partialUsage)
+                      args[3]?.(options.partialUsage);
+                    controller.enqueue(
+                      part.type === "tool-call" && options.providerExecuted
+                        ? { ...part, providerExecuted: true }
+                        : part,
+                    );
+                  },
+                }),
+              ),
+            };
+          },
+        },
+      }),
+    );
+  }
   const loop = new NativeAgentLoop({
     executor: {
       rootPath: "/offline-project",
@@ -550,12 +602,7 @@ async function fixtureRun(
     } as unknown as AgentToolExecutor,
     approvals: options.approvals,
     policy: options.policy,
-    providers:
-      options.input?.providerId === "google"
-        ? new ProviderRegistry([
-            new GoogleNativeAdapter({ baseURL: `http://127.0.0.1:${address.port}/v1beta` }),
-          ])
-        : createLoopbackTestProviders(`http://127.0.0.1:${address.port}/v1`),
+    providers,
   });
   try {
     const result = await loop.run({
@@ -584,6 +631,298 @@ async function fixtureRun(
 const listReply: AcceptanceFixtureReply = { tools: [{ name: "list_files", input: {} }] };
 
 describe("NativeAgentLoop acceptance accounting over an offline native protocol", () => {
+  it.each([
+    { name: "invented_tool", input: {} },
+    { name: "run_command", input: { command: "node --test src/index.test.mjs" } },
+    { name: "read_file", input: { path: "../escape", "sk-offline-secret123456": "secret" } },
+    { name: "read_file", input: {}, rawInput: "{invalid-json" },
+  ])("records one ordered tool rejection before terminal failure: %j", async (call) => {
+    const recordUsage = vi.spyOn(AcceptanceBudget.prototype, "recordUsage");
+    const recordIncompleteUsage = vi.spyOn(AcceptanceBudget.prototype, "recordIncompleteUsage");
+    const persisted: AgentEvent[] = [];
+    const sent: AgentEvent[] = [];
+    try {
+      const { result, requests, events, execCommand, listFiles } = await fixtureRun(
+        [{ tools: [call, { name: "list_files", input: {} }], incomplete: true }],
+        {
+          onEvent: async (event) => {
+            if (event.type === "tool.failed")
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            persisted.push(event);
+            sent.push(event);
+          },
+        },
+      );
+      expect(result).toMatchObject({
+        status: "failed",
+        requests: 1,
+        usageState: "UNKNOWN",
+        usageKnown: false,
+        budgetBlocked: true,
+      });
+      expect(result.dispatches).toHaveLength(1);
+      expect(result.dispatches?.[0]?.usage).toEqual({ state: "UNKNOWN" });
+      expect(requests).toHaveLength(1);
+      expect(
+        (requests[0]!.tools as Array<{ name: string }>).some(
+          (entry) => entry.name === "run_command",
+        ),
+      ).toBe(false);
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(listFiles).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type === "tool.started")).toEqual([]);
+      const rejected = events.filter((event) => event.type === "tool.failed");
+      expect(rejected).toMatchObject([
+        { payload: { toolCallId: "call_1_0", toolName: call.name, blocked: true } },
+      ]);
+      expect(rejected[0]?.payload.error).toEqual(expect.any(String));
+      expect(JSON.stringify(events)).not.toContain("sk-offline-secret123456");
+      expect(events.at(-1)?.type).toBe("run.failed");
+      expect(persisted).toEqual(events);
+      expect(sent).toEqual(events);
+      expect(events.map((event) => event.seq)).toEqual(events.map((_event, index) => index));
+      expect(rejected[0]!.seq).toBeLessThan(events.at(-1)!.seq);
+      expect(events.find((event) => event.type === "run.cancelling")?.payload.reason).toBe(
+        `${result.errorMessage}; cleaning up`,
+      );
+      expect(events.filter((event) => event.type === "run.progress")).toHaveLength(1);
+      expect(recordUsage).not.toHaveBeenCalled();
+      expect(recordIncompleteUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      recordUsage.mockRestore();
+      recordIncompleteUsage.mockRestore();
+    }
+  });
+  it.each([false, true])(
+    "records policy and providerExecuted rejections once: %s",
+    async (providerExecuted) => {
+      const policy = new ExecutionPolicy();
+      if (!providerExecuted)
+        vi.spyOn(policy, "evaluate").mockReturnValue({
+          action: "deny",
+          reason: "Policy denied Bearer offline-secret123456\nwith a safe explanation",
+        });
+      const { result, requests, events, listFiles } = await fixtureRun(
+        [
+          {
+            tools: [
+              { name: "list_files", input: {} },
+              { name: "list_files", input: {} },
+            ],
+          },
+        ],
+        { policy, providerExecuted },
+      );
+      expect(result.status).toBe("failed");
+      expect(requests).toHaveLength(1);
+      expect(listFiles).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type === "tool.failed")).toMatchObject([
+        { payload: { toolCallId: "call_1_0", toolName: "list_files", blocked: true } },
+      ]);
+      expect(JSON.stringify(events)).not.toContain("offline-secret123456");
+      expect(result.errorMessage).not.toContain("offline-secret123456");
+      expect(events.at(-1)?.type).toBe("run.failed");
+      expect(events.filter((event) => event.type === "run.progress")).toHaveLength(1);
+    },
+  );
+  it("fails closed when tool rejection persistence fails", async () => {
+    const recordUsage = vi.spyOn(AcceptanceBudget.prototype, "recordUsage");
+    const recordIncompleteUsage = vi.spyOn(AcceptanceBudget.prototype, "recordIncompleteUsage");
+    const policy = new ExecutionPolicy();
+    const evaluate = vi.spyOn(policy, "evaluate");
+    const requests: unknown[] = [];
+    const observed: AgentEvent[] = [];
+    const cleanup = vi.fn(async () => {});
+    const execCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const listFiles = vi.fn(async () => []);
+    try {
+      await expect(
+        fixtureRun(
+          [
+            {
+              tools: [
+                { name: "run_command", input: { command: "forbidden" } },
+                { name: "list_files", input: {} },
+              ],
+            },
+          ],
+          {
+            policy,
+            cleanup,
+            execCommand,
+            listFiles,
+            onDispatch: (dispatch) => {
+              requests.push(dispatch);
+            },
+            onEvent: (event) => {
+              observed.push(event);
+              if (event.type === "tool.failed")
+                throw new Error("tool failure persistence unavailable");
+            },
+          },
+        ),
+      ).rejects.toThrow("tool failure persistence unavailable");
+      expect(requests).toHaveLength(1);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(listFiles).not.toHaveBeenCalled();
+      expect(observed.filter((event) => event.type === "tool.failed")).toHaveLength(1);
+      expect(
+        observed.some((event) =>
+          ["tool.started", "run.completed", "run.failed"].includes(event.type),
+        ),
+      ).toBe(false);
+      expect(recordUsage.mock.calls.length + recordIncompleteUsage.mock.calls.length).toBe(1);
+    } finally {
+      recordUsage.mockRestore();
+      recordIncompleteUsage.mockRestore();
+    }
+  });
+  it("deduplicates executor failure from the SDK tool-error path", async () => {
+    const { result, requests, events, listFiles } = await fixtureRun([listReply], {
+      listFiles: async () => {
+        throw new Error("read fixture failed");
+      },
+    });
+    expect(result.status).toBe("failed");
+    expect(requests).toHaveLength(1);
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    expect(events.filter((event) => event.type === "tool.failed")).toMatchObject([
+      { payload: { toolCallId: "call_1_0", toolName: "list_files", error: "read fixture failed" } },
+    ]);
+    expect(events.at(-1)?.type).toBe("run.failed");
+  });
+  it("preserves partial usage once when tool rejection interrupts the provider response", async () => {
+    const recordUsage = vi.spyOn(AcceptanceBudget.prototype, "recordUsage");
+    const recordIncompleteUsage = vi.spyOn(AcceptanceBudget.prototype, "recordIncompleteUsage");
+    try {
+      const { result, requests, events } = await fixtureRun(
+        [{ tools: [{ name: "invented_tool", input: {} }], incomplete: true }],
+        { partialUsage: { state: "PARTIAL", inputTokens: 7 } },
+      );
+      expect(result).toMatchObject({
+        status: "failed",
+        requests: 1,
+        usageState: "PARTIAL",
+        usageKnown: false,
+        inputTokens: 7,
+        budgetBlocked: true,
+      });
+      expect(result.dispatches).toHaveLength(1);
+      expect(result.dispatches?.[0]?.usage).toEqual({ state: "PARTIAL", inputTokens: 7 });
+      expect(result.dispatches?.[0]?.usage).not.toHaveProperty("outputTokens");
+      expect(requests).toHaveLength(1);
+      expect(recordUsage).not.toHaveBeenCalled();
+      expect(recordIncompleteUsage).toHaveBeenCalledExactlyOnceWith({
+        state: "PARTIAL",
+        inputTokens: 7,
+        outputTokens: undefined,
+      });
+      expect(events.filter((event) => event.type === "run.progress")).toHaveLength(1);
+      expect(events.at(-1)?.type).toBe("run.failed");
+    } finally {
+      recordUsage.mockRestore();
+      recordIncompleteUsage.mockRestore();
+    }
+  });
+  it("records acceptance scope rejection before any trusted shell execution", async () => {
+    const { result, requests, events, execCommand, listFiles } = await fixtureRun(
+      [
+        {
+          tools: [
+            { name: "run_command", input: { command: "node --version" } },
+            { name: "list_files", input: {} },
+          ],
+        },
+      ],
+      {
+        input: {
+          executionMode: "trusted_project",
+          trustedExecution: {
+            runId: "run_acceptance",
+            projectId: "project_acceptance",
+            confirmedByUser: true,
+          },
+        },
+      },
+    );
+    expect(result.status).toBe("failed");
+    expect(requests).toHaveLength(1);
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(listFiles).not.toHaveBeenCalled();
+    expect(events.filter((event) => event.type === "tool.failed")).toMatchObject([
+      {
+        payload: {
+          toolCallId: "call_1_0",
+          toolName: "run_command",
+          blocked: true,
+          error: "Command is outside the acceptance authorization.",
+        },
+      },
+    ]);
+    expect(events.at(-1)?.type).toBe("run.failed");
+  });
+  it("deduplicates a policy rejection rechecked immediately before dispatch", async () => {
+    const policy = new ExecutionPolicy();
+    vi.spyOn(policy, "evaluate")
+      .mockReturnValueOnce({ action: "allow" })
+      .mockReturnValue({ action: "deny", reason: "Policy changed before dispatch" });
+    const { result, requests, events, listFiles } = await fixtureRun([listReply], { policy });
+    expect(result.status).toBe("failed");
+    expect(requests).toHaveLength(1);
+    expect(listFiles).not.toHaveBeenCalled();
+    expect(events.filter((event) => event.type === "tool.failed")).toMatchObject([
+      {
+        payload: {
+          toolCallId: "call_1_0",
+          toolName: "list_files",
+          blocked: true,
+          error: "Policy changed before dispatch",
+        },
+      },
+    ]);
+    expect(events.at(-1)?.type).toBe("run.failed");
+  });
+  it("waits for tool events pending persistence before publishing cancellation", async () => {
+    const controller = new AbortController();
+    const approvals = new ApprovalManager();
+    const persisted: AgentEvent[] = [];
+    const { result, events } = await fixtureRun(
+      [{ tools: [{ name: "write_file", input: { path: "a.txt", content: "x" } }] }],
+      {
+        input: { signal: controller.signal },
+        approvals,
+        onEvent: async (event) => {
+          if (event.type === "approval.required") {
+            const request = approvals.listPending()[0]!;
+            const { runId, projectId, toolCallId, toolName, payload } = request;
+            expect(
+              approvals.resolve(request.id, "approve_once", {
+                runId,
+                projectId,
+                toolCallId,
+                toolName,
+                payload,
+              }),
+            ).not.toBeNull();
+          }
+          if (event.type === "file.created") {
+            controller.abort();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          persisted.push(event);
+        },
+      },
+    );
+    expect(result.status).toBe("cancelled");
+    expect(events.some((event) => event.type === "file.created")).toBe(true);
+    expect(events.at(-1)?.type).toBe("run.cancelled");
+    expect(persisted).toEqual(events);
+    expect(events.find((event) => event.type === "run.cancelling")?.payload.reason).toBe(
+      "Cancelled by user; cleaning up",
+    );
+  });
   it("refuses model transport when durable dispatch acknowledgement fails and still cleans up", async () => {
     const onDispatch = vi.fn(async () => {
       throw new Error("dispatch persistence unavailable");

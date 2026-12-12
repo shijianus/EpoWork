@@ -10,7 +10,7 @@ import {
   inspectUsage,
   parseAcceptanceLimits,
 } from "@ai-workspace/providers";
-import { createId } from "@ai-workspace/shared";
+import { createId, redactString } from "@ai-workspace/shared";
 import { stepCountIs, streamText, tool, wrapLanguageModel, zodSchema, type ToolSet } from "ai";
 import { ApprovalManager, canonicalToolArguments } from "./approval-manager.js";
 import { ACCEPTANCE_TEST_COMMAND, ExecutionPolicy } from "./policy.js";
@@ -144,6 +144,30 @@ export class NativeAgentLoop implements AgentAdapter {
       emissions = emissions.then(() => input.onEvent(event));
       return emissions;
     };
+    const safeFailureReason = (error: unknown): string => {
+      const message = error instanceof Error ? error.message : String(error);
+      return redactString(input.apiKey ? message.split(input.apiKey).join("[REDACTED]") : message)
+        .replace(/\p{Cc}/gu, " ")
+        .slice(0, 2000);
+    };
+    const toolFailures = new Map<string, Promise<void>>();
+    const emitToolFailure = (
+      toolCallId: string,
+      toolName: string,
+      error: unknown,
+      blocked = false,
+    ): Promise<void> => {
+      const previous = toolFailures.get(toolCallId);
+      if (previous) return previous;
+      const pending = emit("tool.failed", {
+        toolCallId,
+        toolName,
+        error: safeFailureReason(error),
+        ...(blocked ? { blocked: true } : {}),
+      });
+      toolFailures.set(toolCallId, pending);
+      return pending;
+    };
     const controller = new AbortController();
     const signal = controller.signal;
     let stopping = false;
@@ -155,7 +179,7 @@ export class NativeAgentLoop implements AgentAdapter {
       void emit("run.cancelling", {
         reason: input.signal?.aborted
           ? "Cancelled by user; cleaning up"
-          : "Execution limit reached; cleaning up",
+          : `${safeFailureReason(signal.reason)}; cleaning up`,
       }).catch(() => undefined);
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -251,8 +275,10 @@ export class NativeAgentLoop implements AgentAdapter {
         executionMode: input.executionMode,
         trustedExecution: input.trustedExecution,
       }).canExecuteShell(context);
-    const rejectTool = (message: string): never => {
-      const error = new Error(message);
+    const rejectTool = (message: string, toolCallId: string, toolName: string): never => {
+      const error = new Error(safeFailureReason(message));
+      // Queue the correlated failure before aborting. Never wait for persistence to block execution.
+      void emitToolFailure(toolCallId, toolName, error, true).catch(() => undefined);
       controller.abort(error);
       throw error;
     };
@@ -341,20 +367,10 @@ export class NativeAgentLoop implements AgentAdapter {
           signal.throwIfAborted();
         }
         await emit("tool.started", { toolCallId, toolName, args });
-        if (acceptance && toolName === "run_command" && args.command !== ACCEPTANCE_TEST_COMMAND) {
-          await emit("tool.failed", {
-            toolCallId,
-            toolName,
-            blocked: true,
-            error: "Command is outside the acceptance authorization.",
-          });
-          rejectTool("Command is outside the acceptance authorization.");
-        }
+        if (acceptance && toolName === "run_command" && args.command !== ACCEPTANCE_TEST_COMMAND)
+          rejectTool("Command is outside the acceptance authorization.", toolCallId, toolName);
         const decision = policy.evaluate(toolName, args, context);
-        if (decision.action === "deny") {
-          await emit("tool.failed", { toolCallId, toolName, error: decision.reason });
-          rejectTool(decision.reason);
-        }
+        if (decision.action === "deny") rejectTool(decision.reason, toolCallId, toolName);
         if (decision.action === "require_approval") {
           const binding: ApprovalBinding = { ...context, toolCallId, toolName, payload: args };
           const result = await this.approvals.requestApproval(
@@ -388,14 +404,8 @@ export class NativeAgentLoop implements AgentAdapter {
           if (
             result.decision !== "approve_once" ||
             !this.approvals.consume(result.request.id, binding)
-          ) {
-            await emit("tool.failed", {
-              toolCallId,
-              toolName,
-              error: "Approval rejected, expired or invalid",
-            });
-            rejectTool("Approval rejected, expired or invalid");
-          }
+          )
+            rejectTool("Approval rejected, expired or invalid", toolCallId, toolName);
         }
         signal.throwIfAborted();
         const toolController = new AbortController();
@@ -433,11 +443,7 @@ export class NativeAgentLoop implements AgentAdapter {
             cleanupFailed = true;
             failure = error;
           }
-          await emit("tool.failed", {
-            toolCallId,
-            toolName,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          await emitToolFailure(toolCallId, toolName, error);
           throw error;
         } finally {
           clearTimeout(timer);
@@ -466,13 +472,19 @@ export class NativeAgentLoop implements AgentAdapter {
         tools[name] = tool({
           description: descriptions[name],
           inputSchema: AgentToolSchemas[name],
-          execute: async (args, options) => {
-            try {
-              return await guardedTool(name, args, options.toolCallId);
-            } catch (error) {
-              controller.abort(error);
-              throw error;
-            }
+          execute: (args, options) => {
+            const execution = (async () => {
+              try {
+                return await guardedTool(name, args, options.toolCallId);
+              } catch (error) {
+                controller.abort(error);
+                await emitToolFailure(options.toolCallId, name, error, true);
+                throw error;
+              }
+            })();
+            activeTools.add(execution);
+            void execution.finally(() => activeTools.delete(execution)).catch(() => undefined);
+            return execution;
           },
         });
       }
@@ -521,28 +533,32 @@ export class NativeAgentLoop implements AgentAdapter {
               stream: response.stream.pipeThrough(
                 new TransformStream({
                   transform(part, streamController) {
+                    signal.throwIfAborted();
                     if (part.type === "tool-call") {
                       try {
                         const toolName = part.toolName;
-                        if (!isAgentToolName(toolName))
-                          throw new Error(`Unknown tool: ${toolName}`);
+                        if (!isAgentToolName(toolName)) throw new Error("Unknown tool requested");
                         if (!Object.hasOwn(tools, toolName) || part.providerExecuted)
-                          rejectTool(`Tool ${toolName} is unavailable in this run`);
-                        const args = parseAgentToolInput(
-                          toolName,
-                          JSON.parse(part.input),
-                        ) as Record<string, unknown>;
+                          throw new Error(`Tool ${toolName} is unavailable in this run`);
+                        let args: Record<string, unknown>;
+                        try {
+                          args = parseAgentToolInput(toolName, JSON.parse(part.input)) as Record<
+                            string,
+                            unknown
+                          >;
+                        } catch {
+                          throw new Error(`Invalid or protected arguments for ${toolName}`);
+                        }
                         const decision = policy.evaluate(toolName, args, context);
-                        if (decision.action === "deny") rejectTool(decision.reason);
+                        if (decision.action === "deny") throw new Error(decision.reason);
                         if (
                           acceptance &&
-                          part.toolName === "run_command" &&
+                          toolName === "run_command" &&
                           args.command !== ACCEPTANCE_TEST_COMMAND
                         )
-                          rejectTool("Command is outside the acceptance authorization.");
+                          throw new Error("Command is outside the acceptance authorization.");
                       } catch (error) {
-                        controller.abort(error);
-                        throw error;
+                        rejectTool(safeFailureReason(error), part.toolCallId, part.toolName);
                       }
                     }
                     streamController.enqueue(part);
@@ -628,13 +644,11 @@ export class NativeAgentLoop implements AgentAdapter {
               throw new Error("Run exceeded streamed output budget");
             await emit("message.delta", { delta: part.text });
           } else if (part.type === "tool-error") {
-            await emit("tool.failed", {
-              toolCallId: part.toolCallId,
-              toolName: part.toolName,
-              error: "Tool request was unavailable, rejected or failed",
-              blocked: !tools[part.toolName],
-            });
-            throw new Error(`Tool ${part.toolName} was denied or failed`);
+            rejectTool(
+              `Tool ${part.toolName} was denied or failed`,
+              part.toolCallId,
+              part.toolName,
+            );
           } else if (part.type === "error") {
             if (usageRecord(part.error) && part.error.code === "PROVIDER_USAGE_UNAVAILABLE")
               throw part.error;
@@ -694,8 +708,7 @@ export class NativeAgentLoop implements AgentAdapter {
         : failure
           ? "failed"
           : "completed";
-    const errorMessage =
-      failure instanceof Error ? failure.message : failure ? String(failure) : undefined;
+    const errorMessage = failure ? safeFailureReason(failure) : undefined;
     const finalUsage = {
       ...usage(),
       dispatches: dispatches.map((dispatch) => ({ ...dispatch, usage: { ...dispatch.usage } })),
