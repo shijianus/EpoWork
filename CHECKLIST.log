@@ -4,6 +4,7 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-12 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
+R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取未取得 D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json，无法确认 HANDOFF=PASS 或 canonical_source_sha；最新 R02-02 记录也为 OFFLINE_REGRESSION=BLOCKED、未选择/测试任何SHA。未使用替代SHA，未创建最终工作树/分支，frozen install与四套测试均NOT_RUN；真实Provider请求0，无源码/CI修改、安装/卸载、NSIS、Actions或push。证据 D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/；历史325/324PASS/1SKIP不继承。
 当前进行中的任务: CLOSE-R3B-RESUME P0修复仍IN_PROGRESS；2026-12-11按用户明确指令将14个tracked更新保存为WIP提交ad4bc9b39ed583afb26920753a2a127beea3504d并push。2026-12-12复核入口0a2dc30409a1f1adf2748b0f4983ec04bfed9278与远端同名分支一致，普通push返回Everything up-to-date；仅补同步记录。既有typecheck/lint/format及1项证据测试失败未复跑，不标VERIFIED；LIVE_PROVIDER/INSTALLED_PRODUCT及STAGE1_RC保持BLOCKED，当前准确head的REMOTE_CI未观察。
 项目总体进度: 当前二进制构建来源3489c72bdcc8fa22d1648163a88c3562c010b8f5，构建前后干净且源码树哈希一致。B十条串行回归319 PASS/3 live SKIP、30/30 E2E、25/25 Smoke全exit0；唯一一次来源绑定NSIS package与verify均exit0。后续仅两份打包验收测试驱动及文档变化，未重绑定或覆盖原始构建manifest。CLOSE_R1=PASS（功能证据及负责人对历史UNKNOWN的裁决）；Stage1 RC仍BLOCKED，原P3~P10与ADR-009保留。
 已完成任务: P0-01 ~ P0-14, AUDIT-01 ~ AUDIT-05, P1-01 ~ P1-14, DESK-01 ~ DESK-10 (VERIFIED)
@@ -2387,3 +2388,16 @@ R3B入口：用户批准后推送本轮准确本地SHA，核对新run head_sha�
 入口：0a2dc30409a1f1adf2748b0f4983ec04bfed9278，无tracked/staged修改；唯一未跟踪.zcode/plans文件保留本地。
 验证：git fetch origin退出0；rev-list左右计数0/0；git diff --check退出0；普通push退出0并返回Everything up-to-date；独立ls-remote完整SHA与入口一致。
 范围：仅更新CHECKLIST.log、IMPLEMENTATION_LOG.md、TEST_REPORT.md；记录提交b302bf19589ff6722384a60f2e5e46fbea7bc716首次push遇TLS EOF退出128，普通重试退出0；独立ls-remote完整SHA匹配，领先/落后0/0。随后仅补实际重试记录并同步，最终SHA见会话结果。未复跑产品检查，既有失败未解决；CLOSE-R3B-RESUME仍IN_PROGRESS，STAGE1_RC仍BLOCKED。
+
+## R02-02 — FULL-OFFLINE-REGRESSION（2026-12-12）
+
+[ ] R02-02 — 准确冻结R02-A源码的完整离线回归
+阶段：R02
+优先级：P0
+状态：BLOCKED（交接前置条件缺失；测试未启动，不是FAIL或PASS）
+唯一阻塞：R02-02-BLOCK-01，环境/交接阻塞。D:/_work/EpoWork-R02-handoff/目录与R02-HANDOFF.json不存在，无法读取canonical_source_sha或核实R02-01 HANDOFF=PASS；不得推断或替换为6bbb0ee、其他工作树或控制仓库HEAD。
+控制仓库：desktop/stage1-readiness，HEAD f73105e73f4e0a52f19de2b40d64f9dac66469a0，仅为本轮检查入口，不是测试源码。目标D:/_work/EpoWork-R02-B-FINAL及verify/r02-b-final未创建。
+环境：Windows win32/x64，10.0.26300；Node v24.14.0；pnpm 10.34.5。冻结源码锁文件、依赖、根test命令及Vitest单worker/零重试均因无canonical源码未核验。pnpm install --frozen-lockfile与pnpm test均NOT_RUN；发现数未知、执行0、PASS/FAIL/SKIP/CANCELLED各0个已执行结果；测试时间/退出码/测试日志SHA均N/A。
+证据：D:/_work/EpoWork-R02-02-evidence-20261212T030902Z-35wred27/，含完整15领域未执行矩阵、逐命令原始输出、实际退出码/UTC时间、BLOCKERS.json及SHA256SUMS.txt。初始预检2026-12-12T03:09:02.488Z至03:09:04.495Z；preflight.log SHA256 b35aa989e9752f89fce6e213f3221f696de57aa3188d994f4e02b77a313b70cf。首次pnpm版本探测为cmd转义错误exit1，修正为已安装shim指向的node/pnpm.cjs后exit0，原错误保留；未启动测试。
+下一轮小任务：完成R02-01，在指定路径交付实际HANDOFF=PASS与canonical_source_sha，再执行新的准确源码全量离线回归。未确立任何产品/测试缺陷，无定向复现或until-pass。
+范围：不改源码，仅更新本控制工作树三份必需记录；四个已知Live Provider开关在全部子进程显式0，不读真实API Key、不用真实用户数据库。未执行Electron E2E、60分钟稳定性、打包、安装/卸载、真实Provider请求、commit或push。OFFLINE_REGRESSION=BLOCKED。

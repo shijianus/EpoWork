@@ -664,3 +664,65 @@ Entry HEAD: `0a2dc30409a1f1adf2748b0f4983ec04bfed9278`, branch `desktop/stage1-r
 - Final `git -C 'D:/Users/Smart Kevin/OneDrive/Desktop/EpoWork' rev-parse HEAD` and `ls-remote --heads origin refs/heads/desktop/stage1-readiness` exited 0 and both returned `b302bf19589ff6722384a60f2e5e46fbea7bc716`. `status --short --branch` and `rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` exited 0: only untracked `.zcode/`, no tracked/staged changes, `0 0` divergence.
 
 A final documentation commit preserves the observed push interruption and successful retry. Product checks and remote CI were not rerun, and their existing failures or blocked states remain. No product task is promoted to VERIFIED. The ordinary push of this final record commit and the independent remote-SHA comparison are reported in the final session result.
+
+## R02-02 FULL-OFFLINE-REGRESSION — 2026-12-12
+
+OFFLINE_REGRESSION=BLOCKED. Required `D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json` and its parent directory are absent. HANDOFF=PASS and canonical_source_sha are unverified. Control HEAD `f73105e73f4e0a52f19de2b40d64f9dac66469a0` is not a tested source. No substitute SHA was used and no final worktree/branch was created.
+
+Evidence directory: `D:/_work/EpoWork-R02-02-evidence-20261212T030902Z-35wred27/`. Exact argv, actual exits, UTC start/end and original stdout/stderr hashes are in `commands.json`. Initial capture command: `python -I D:/_work/EpoWork-R02-02-tools-20261212-7c41b8/capture-blocked.py`, exit2 means the wrapper recorded a preflight BLOCKED outcome; it is not a test exit code. Capture interval:2026-12-12T03:09:02.488Z–03:09:04.495Z. Supplemental pnpm probe:03:10:09.534Z–03:10:10.242Z.
+
+| Command / check                                                                                                                                                     | Actual result                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Required handoff Read                                                                                                                                               | File does not exist                                                                                       |
+| `ls -ld D:/_work D:/_work/EpoWork-R02-handoff D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json D:/_work/EpoWork-R02-B-FINAL`                                           | exit2; base exists, handoff directory/file and final target absent                                        |
+| `git -C <control-root> rev-parse HEAD`, `status --porcelain=v1 --untracked-files=all`, `worktree list --porcelain`, `diff --name-only`, `diff --cached --name-only` | exit0 each; exact control HEAD above, only pre-existing untracked .zcode, no tracked/staged entry changes |
+| Node platform/version probe                                                                                                                                         | exit0; win32/x64, OS10.0.26300, v24.14.0                                                                  |
+| Initial pnpm version probe through cmd.exe                                                                                                                          | exit1; escaped quotes prevented pnpm launch, raw error preserved                                          |
+| `node C:/Users/Smart Kevin/AppData/Roaming/npm/node_modules/pnpm/bin/pnpm.cjs --version`                                                                            | exit0;10.34.5, following the actual installed shim target                                                 |
+| Frozen lockfile/dependency audit; root package.json/Vitest audit; single worker / zero retries                                                                      | BLOCKED; no canonical source available                                                                    |
+| `pnpm install --frozen-lockfile`                                                                                                                                    | NOT_RUN                                                                                                   |
+| `pnpm test`                                                                                                                                                         | NOT_STARTED; test exit code N/A                                                                           |
+
+The first interactive Git inspection timed out after16000ms; later independent Git inspections exited0. This is not a test failure. The directory listing and missing-file result were independently confirmed; no test retry, filtered run or until-pass was used.
+
+| Required test area        | Result            |
+| ------------------------- | ----------------- |
+| OpenAI adapter            | BLOCKED / NOT_RUN |
+| Anthropic adapter         | BLOCKED / NOT_RUN |
+| Google Gemini adapter     | BLOCKED / NOT_RUN |
+| Usage integrity           | BLOCKED / NOT_RUN |
+| Agent multi-turn          | BLOCKED / NOT_RUN |
+| Budgets and authorization | BLOCKED / NOT_RUN |
+| Chat exception settlement | BLOCKED / NOT_RUN |
+| Web Chat shared logic     | BLOCKED / NOT_RUN |
+| Executor                  | BLOCKED / NOT_RUN |
+| Projects                  | BLOCKED / NOT_RUN |
+| SQLite                    | BLOCKED / NOT_RUN |
+| IPC                       | BLOCKED / NOT_RUN |
+| Revision                  | BLOCKED / NOT_RUN |
+| Cancellation              | BLOCKED / NOT_RUN |
+| Native Job                | BLOCKED / NOT_RUN |
+
+Test discovery count is unavailable; executed0; PASS/FAIL/SKIP/CANCELLED each0 executed outcomes, not a measured suite result. Test start/end, actual test exit, tested source SHA and raw test-log SHA256 are N/A because no test process or discovery ran. No product or test defect was established. R02-02-BLOCK-01 is the single environment/handoff follow-up: complete R02-01 and deliver the actual PASS handoff with canonical_source_sha at the required path.
+
+Raw `preflight.log` SHA256: `b35aa989e9752f89fce6e213f3221f696de57aa3188d994f4e02b77a313b70cf`. Raw `environment-probe.log` SHA256: `a2a2159d9bbea82c309ba49ff3696847cd0c0f3e66258ec45b5deba5083a3b84`. `SHA256SUMS.txt` covers the reports, raw logs and copied capture script; initial pnpm-error reports are preserved separately. Four known live switches were0 for every spawned process; no real provider key or user database was read. Source edits, Electron E2E, 60-minute stability, Native smoke, packaging, installation/uninstallation, provider requests, commit and push were not performed. Only the three mandatory control-worktree records changed.
+
+## R02-03 FINAL-EVIDENCE-REGRESSION — 2026-12-12
+
+**EVIDENCE_REGRESSION=BLOCKED**. Required `D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json` returned `File does not exist` on direct Read. Bounded filename/content discovery over the primary EpoWork root and `D:/_work` did not locate the handoff. Filename discovery was depth8, excluded Git/dependency/cache directories and did not follow directory symlinks; this is not host-wide absence. Latest concurrent R02-02 records above also report BLOCKED, with no selected/tested SHA. Thus HANDOFF=PASS, canonical_source_sha and same-source R02-02 comparison are unavailable. No substitute SHA or final worktree/branch was created.
+
+The successful local identity batch executed explicit-root Git status, log and worktree-list commands, line counts for startup logs, `node --version` and `pnpm --version`. Observed primary HEAD `f73105e73f4e0a52f19de2b40d64f9dac66469a0`, integration HEAD `ac769e01ae973d962252d1adc68855b3331390ab`, historical R02-C HEAD `6bbb0eea930fc4b64190cefc245a7ff1215e7be8`, Node `v24.14.0`, pnpm `10.34.5`. Only `.zcode/` was untracked at entry. Initial parent batch timed out after16000ms with no captured output. Successful shell responses did not expose numeric exits; none are invented. Six shell batches total including four read-only discovery-agent calls. Exact commands and observed outputs are saved in `D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/preflight-observations.log`.
+
+| Requested operation                            | Actual result                 | Exit/counts |
+| ---------------------------------------------- | ----------------------------- | ----------- |
+| `pnpm install --frozen-lockfile`               | NOT_RUN: prerequisite missing | N/A         |
+| `scripts/desktop-acceptance.test.mjs`          | NOT_RUN                       | N/A         |
+| `scripts/desktop-independent-verify.test.mjs`  | NOT_RUN                       | N/A         |
+| `scripts/desktop-installation-guards.test.mjs` | NOT_RUN                       | N/A         |
+| `scripts/desktop-live-evidence.test.mjs`       | NOT_RUN                       | N/A         |
+
+The exact requested command `node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs` was not run. Current209/209 success, added/removed test counts, continued sole symlink SKIP and new failures remain unverified. Historical report at `D:/_work/EpoWork-R02-C/test-results/r02-c-20261211/R02-C-EVIDENCE-REGRESSION.md` records325/324PASS/1SKIP: acceptance5PASS, independent103PASS/1SKIP, installation7PASS, live209PASS. Historical SKIP was host file-symlink permission denial, with directory-junction coverage reported passing. Historical raw tests were not rerun/rehash-verified. Their source6bbb0eea differs from static logs'5f46650e567e9f840aa07720c4a7b91fba058624; no historical PASS is inherited and equal totals would not prove one.
+
+Read-only `D:/_work/EpoWork-R02-static/.github/workflows/ci.yml` review found frozen install, typecheck, lint, format, full tests, ordered source/package/verify, Windows guards, success-only artifact allowlist, failure-only summary export and all four live flags explicitly0. This is a candidate-file observation only: canonical lockfile/source CI and test-child environment are not verified. No CI modification or Actions execution occurred.
+
+Real Provider requests **0**; no source edits, product launch, install/uninstall, NSIS build, commit or push. Only the mandatory three primary ledgers and separate blocked-evidence files were written, preserving concurrent R02-02 records. `evidence-summary.json`, `preflight-observations.log` and `R02-03-FINAL-EVIDENCE-REGRESSION.md` in the independent blocked directory contain the result. No current test, format, typecheck or build pass is asserted; no task marked VERIFIED.
