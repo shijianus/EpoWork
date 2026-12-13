@@ -370,7 +370,9 @@ console.log('PACKAGED_REAL_BUILD_OK');
   ).toBeVisible();
   await page.getByRole("button", { name: "keep.txt", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Edit keep.txt", exact: true });
-  await expect(editor).toHaveValue("existing contents preserved\n");
+  await expect
+    .poll(() => editor.locator(".cm-line").allTextContents())
+    .toEqual("existing contents preserved\n".split("\n"));
   await editor.fill("stale GUI draft must not overwrite disk\n");
   fs.writeFileSync(path.join(existingRoot, "keep.txt"), "external concurrent fixture edit\n");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -379,7 +381,9 @@ console.log('PACKAGED_REAL_BUILD_OK');
   expect(fs.readFileSync(path.join(existingRoot, "keep.txt"), "utf8")).toBe(
     "external concurrent fixture edit\n",
   );
-  await expect(editor).toHaveValue("stale GUI draft must not overwrite disk\n");
+  await expect
+    .poll(() => editor.locator(".cm-line").allTextContents())
+    .toEqual("stale GUI draft must not overwrite disk\n".split("\n"));
   await desktop.capture("packaged-revision-conflict");
   await conflict.getByRole("button", { name: "Use disk as merge baseline", exact: true }).click();
   const merged = "explicitly merged GUI contents\n";
@@ -434,9 +438,14 @@ console.log('PACKAGED_REAL_BUILD_OK');
   await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
   await desktop.page.getByRole("button").filter({ hasText: "Packaged Existing Project" }).click();
   await desktop.page.getByRole("button", { name: "keep.txt", exact: true }).click();
-  await expect(
-    desktop.page.getByRole("textbox", { name: "Edit keep.txt", exact: true }),
-  ).toHaveValue(merged);
+  await expect
+    .poll(() =>
+      desktop.page
+        .getByRole("textbox", { name: "Edit keep.txt", exact: true })
+        .locator(".cm-line")
+        .allTextContents(),
+    )
+    .toEqual(merged.split("\n"));
   const localInfo = await desktop.page.evaluate(() => window.epocanvas.getInfo());
   await desktop.stop();
   await attachJson(info, "packaged-project-persistence", {

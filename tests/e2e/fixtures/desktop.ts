@@ -56,6 +56,7 @@ export class DesktopSession {
   page!: Page;
   readonly root = sessionRoot();
   readonly userData = path.join(this.root, "用户 数据");
+  dataDirectory = this.userData;
   readonly projectDir = path.join(this.root, "项目 有空格");
   readonly logs: string[] = [];
   private launchIndex = 0;
@@ -69,7 +70,7 @@ export class DesktopSession {
       throw new Error("Offline test-provider injection is forbidden for installed artifacts");
     }
     const env = isolatedEnvironment(this.root);
-    env.EPOCANVAS_USER_DATA = this.userData;
+    env.EPOCANVAS_USER_DATA = this.dataDirectory;
     if (providerUrl) env.EPOCANVAS_TEST_PROVIDER_URL = providerUrl;
     const executablePath = process.env.EPOCANVAS_ACCEPTANCE_EXE;
     if (executablePath && !path.isAbsolute(executablePath)) {
@@ -81,7 +82,7 @@ export class DesktopSession {
         ...(!executablePath
           ? [path.join(repositoryRoot, "apps/desktop/dist/electron/main.cjs")]
           : []),
-        `--user-data-dir=${this.userData}`,
+        `--user-data-dir=${this.dataDirectory}`,
       ],
       chromiumSandbox: true,
       env,
@@ -104,7 +105,7 @@ export class DesktopSession {
     await expect(this.page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
     await expect.poll(() => this.page.evaluate(() => typeof window.epocanvas)).toBe("object");
     const info = await this.page.evaluate(() => window.epocanvas.getInfo());
-    expect(path.resolve(info.dbPath)).toBe(path.join(this.userData, "epocanvas.sqlite"));
+    expect(path.resolve(info.dbPath)).toBe(path.join(this.dataDirectory, "epocanvas.sqlite"));
     await this.info.attach(`runtime-${this.launchIndex}`, {
       body: JSON.stringify(
         await this.app.evaluate(({ app, BrowserWindow }) => ({
@@ -125,7 +126,7 @@ export class DesktopSession {
       contentType: "application/json",
     });
     const actualUserData = await this.app.evaluate(({ app }) => app.getPath("userData"));
-    expect(path.resolve(actualUserData)).toBe(this.userData);
+    expect(path.resolve(actualUserData)).toBe(this.dataDirectory);
     if (executablePath) {
       expect(await this.app.evaluate(({ app }) => app.isPackaged)).toBe(true);
       expect(path.resolve(await this.app.evaluate(() => process.execPath))).toBe(
@@ -158,14 +159,37 @@ export class DesktopSession {
       );
     } finally {
       try {
+        if (!installedArtifact && this.app && this.page && !this.page.isClosed()) {
+          await this.app.evaluate(({ dialog }) => {
+            dialog.showMessageBoxSync = () => 1;
+          });
+        }
         await this.stop();
       } finally {
         await this.info.attach("electron-diagnostics", {
           body: this.logs.join("\n"),
           contentType: "text/plain",
         });
-        if (!(installedArtifact && process.env.EPOCANVAS_ACCEPTANCE_DATA_ROOT)) {
-          fs.rmSync(this.root, { recursive: true, force: true, maxRetries: 5 });
+        if (
+          process.env.EPOCANVAS_TEST_RETAIN_DATA === "1" ||
+          (installedArtifact && process.env.EPOCANVAS_ACCEPTANCE_DATA_ROOT)
+        ) {
+          await this.info.attach("retained-data-directory", {
+            body: JSON.stringify({
+              root: this.root,
+              userData: this.userData,
+              activeData: this.dataDirectory,
+              project: this.projectDir,
+            }),
+            contentType: "application/json",
+          });
+        } else {
+          await fs.promises.rm(this.root, {
+            recursive: true,
+            force: true,
+            maxRetries: 10,
+            retryDelay: 200,
+          });
         }
       }
     }

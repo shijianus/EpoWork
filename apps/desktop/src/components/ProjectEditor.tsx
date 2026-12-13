@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { javascript } from "@codemirror/lang-javascript";
-import { EditorState } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Text, Transaction } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -12,14 +12,18 @@ import { openSearchPanel, searchKeymap, gotoLine } from "@codemirror/search";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { useEffect, useRef } from "react";
 
+const diskUpdate = Annotation.define<boolean>();
+
 export function ProjectEditor({
   path,
   content,
+  active,
   onChange,
   onLine,
 }: {
   path: string;
   content: string;
+  active: boolean;
   onChange: (value: string) => void;
   onLine: (line: number) => void;
 }) {
@@ -30,6 +34,7 @@ export function ProjectEditor({
     callbacks.current = { onChange, onLine };
   }, [onChange, onLine]);
   const initial = useRef(content);
+  const lineSeparator = useRef(new Compartment());
   useEffect(() => {
     if (!container.current) return;
     const instance = new EditorView({
@@ -37,6 +42,9 @@ export function ProjectEditor({
       state: EditorState.create({
         doc: initial.current,
         extensions: [
+          lineSeparator.current.of(
+            EditorState.lineSeparator.of(initial.current.includes("\r\n") ? "\r\n" : "\n"),
+          ),
           lineNumbers(),
           history(),
           drawSelection(),
@@ -73,7 +81,11 @@ export function ProjectEditor({
             ".cm-panels": { backgroundColor: "var(--surface)", color: "var(--fg)" },
           }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) callbacks.current.onChange(update.state.doc.toString());
+            if (
+              update.docChanged &&
+              !update.transactions.some((transaction) => transaction.annotation(diskUpdate))
+            )
+              callbacks.current.onChange(update.state.sliceDoc());
             if (update.selectionSet || update.docChanged)
               callbacks.current.onLine(
                 update.state.doc.lineAt(update.state.selection.main.head).number,
@@ -90,11 +102,27 @@ export function ProjectEditor({
   }, [path]);
   useEffect(() => {
     const instance = view.current;
-    if (instance && instance.state.doc.toString() !== content)
-      instance.dispatch({ changes: { from: 0, to: instance.state.doc.length, insert: content } });
+    if (instance && instance.state.sliceDoc() !== content)
+      instance.dispatch({
+        changes: {
+          from: 0,
+          to: instance.state.doc.length,
+          insert: Text.of(content.split(/\r\n|\r|\n/)),
+        },
+        effects: lineSeparator.current.reconfigure(
+          EditorState.lineSeparator.of(content.includes("\r\n") ? "\r\n" : "\n"),
+        ),
+        annotations: [diskUpdate.of(true), Transaction.addToHistory.of(false)],
+      });
   }, [content]);
+  useEffect(() => {
+    const instance = view.current;
+    if (!active || !instance) return;
+    instance.requestMeasure();
+    callbacks.current.onLine(instance.state.doc.lineAt(instance.state.selection.main.head).number);
+  }, [active]);
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className={active ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}>
       <div className="flex gap-3 border-b border-[var(--border)] px-3 py-1 text-[11px] text-[var(--fg-muted)]">
         <span>
           {/\.[cm]?[jt]sx?$/.test(path) ? "JavaScript / TypeScript highlighting" : "Plain text"}

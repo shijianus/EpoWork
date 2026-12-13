@@ -3,6 +3,11 @@ import type { DesktopAcceptanceStore, DesktopScope } from "./acceptance-store.js
 import type { AgentEvent, ProviderId } from "@ai-workspace/contracts";
 import { contextBridge, ipcRenderer } from "electron";
 
+export type MaintenanceProgress = {
+  operation: "backup" | "restore";
+  stage: "select-backup" | "select-destination" | "confirm-restore" | "backup" | "restore";
+};
+
 export interface DesktopBridge {
   getInfo(): Promise<{
     appVersion: string;
@@ -62,6 +67,7 @@ export interface DesktopBridge {
       reasoningEffort?: "low" | "medium" | "high" | null;
     }): Promise<{ ok: boolean }>;
     testConnection(providerId: ProviderId, modelId: string): Promise<{ message: string }>;
+    onMaintenanceProgress(listener: (event: MaintenanceProgress) => void): () => void;
     backupData(): Promise<{
       canceled: boolean;
       path?: string;
@@ -285,6 +291,12 @@ const bridge: DesktopBridge = {
     saveModelPreferences: (input) => ipcRenderer.invoke("settings:saveModelPreferences", input),
     testConnection: (providerId, modelId) =>
       ipcRenderer.invoke("settings:testConnection", { providerId, modelId }),
+    onMaintenanceProgress: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: MaintenanceProgress) =>
+        listener(payload);
+      ipcRenderer.on("settings:maintenanceProgress", wrapped);
+      return () => ipcRenderer.removeListener("settings:maintenanceProgress", wrapped);
+    },
     backupData: () => ipcRenderer.invoke("settings:backupData"),
     restoreData: () => ipcRenderer.invoke("settings:restoreData"),
   },

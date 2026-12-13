@@ -1,0 +1,88 @@
+.settings-maintenance {
+  min-width: 0;
+}
+
+.settings-maintenance-notice,
+.settings-maintenance-result {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.65;
+}
+
+.settings-maintenance-notice {
+  background: var(--surface-elevated);
+}
+
+.settings-maintenance-notice p + p {
+  margin-top: 0.4rem;
+}
+
+.settings-maintenance-error {
+  border-color: var(--danger);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.settings-maintenance-error button {
+  margin-top: 0.75rem;
+}
+
+.settings-maintenance-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1.65;
+}
+
+.settings-maintenance-details dt {
+  color: var(--fg-muted);
+}
+
+.settings-maintenance-details dd {
+  min-width: 0;
+  margin-bottom: 0.5rem;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.settings-maintenance-result > button {
+  margin-top: 0.5rem;
+}
+
+.settings-maintenance-steps {
+  padding-left: 1.25rem;
+  list-style-type: decimal;
+}
+
+.settings-maintenance-steps li + li {
+  margin-top: 0.5rem;
+}
+
+.settings-maintenance-command {
+  max-height: 22rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--bg);
+  padding: 0.75rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.6875rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+@media (min-width: 640px) {
+  .settings-maintenance-details {
+    grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+    gap: 0.5rem 0.75rem;
+  }
+
+  .settings-maintenance-details dd {
+    margin-bottom: 0;
+  }
+}

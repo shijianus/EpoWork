@@ -1,5 +1,6 @@
 import { ProjectEditor } from "../components/ProjectEditor.js";
 import { ProjectFileTree } from "../components/ProjectFileTree.js";
+import { readEditorFile } from "../components/project-files.js";
 import { errorText } from "../errors.js";
 import { Badge, Button, Card, Input } from "@ai-workspace/ui";
 import {
@@ -21,6 +22,7 @@ interface EditorFile {
   content: string;
   saved: string;
   revision: string;
+  diskChanged?: boolean;
 }
 interface BuildState {
   id: string;
@@ -55,14 +57,23 @@ export function ProjectsView({
   const [files, setFiles] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [tabs, setTabs] = useState<EditorFile[]>([]);
+  const tabsRef = useRef(tabs);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+  const checkingDisk = useRef(false);
+  const queuedDiskCheck = useRef<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [gitStatus, setGitStatus] = useState("");
   const [gitDiff, setGitDiff] = useState("");
   const [gitError, setGitError] = useState<string | null>(null);
+  const gitExpanded = useRef(false);
+  const gitRefreshing = useRef(new Set<string>());
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [savePending, setSavePending] = useState(false);
   const saving = useRef(false);
   const [dialog, setDialog] = useState<"create" | "open" | null>(null);
   const [name, setName] = useState("");
@@ -105,27 +116,72 @@ export function ProjectsView({
       }),
     [],
   );
-  const loadGit = useCallback(
-    (id: string) =>
-      Promise.all([window.epocanvas.projects.gitStatus(id), window.epocanvas.projects.gitDiff(id)])
-        .then(([result, diff]) => {
-          if (activeRef.current === id) {
-            setGitStatus(
-              result.stdout || (result.clean ? "Working tree clean" : "No status output"),
-            );
-            setGitDiff(diff.diff);
-            setGitError(null);
-          }
-        })
-        .catch((reason: unknown) => {
-          if (activeRef.current === id) {
-            setGitError(errorText(reason));
-            setGitStatus("");
-            setGitDiff("");
-          }
+  const loadGit = useCallback(async (id: string) => {
+    if (!gitExpanded.current || gitRefreshing.current.has(id)) return;
+    gitRefreshing.current.add(id);
+    try {
+      const [result, diff] = await Promise.all([
+        window.epocanvas.projects.gitStatus(id),
+        window.epocanvas.projects.gitDiff(id),
+      ]);
+      if (activeRef.current === id) {
+        setGitStatus(result.stdout || (result.clean ? "Working tree clean" : "No status output"));
+        setGitDiff(diff.diff);
+        setGitError(null);
+      }
+    } catch (reason) {
+      if (activeRef.current === id) {
+        setGitError(errorText(reason));
+        setGitStatus("");
+        setGitDiff("");
+      }
+    } finally {
+      gitRefreshing.current.delete(id);
+    }
+  }, []);
+  const refreshOpenFiles = useCallback(async function refresh(id: string): Promise<void> {
+    if (saving.current || activeRef.current !== id) return;
+    if (checkingDisk.current) {
+      queuedDiskCheck.current = id;
+      return;
+    }
+    checkingDisk.current = true;
+    const snapshots = tabsRef.current;
+    try {
+      const results = await Promise.allSettled(
+        snapshots.map(async (tab) => ({
+          tab,
+          disk: await readEditorFile(id, tab.path),
+        })),
+      );
+      if (activeRef.current !== id) return;
+      setTabs((previous) =>
+        previous.map((tab) => {
+          const result = results.find(
+            (entry) => entry.status === "fulfilled" && entry.value.tab === tab,
+          );
+          if (!result || result.status !== "fulfilled") return tab;
+          const { disk } = result.value;
+          if (disk.revision === tab.revision)
+            return tab.diskChanged ? { ...tab, diskChanged: false } : tab;
+          if (tab.content !== tab.saved) return { ...tab, diskChanged: true };
+          return {
+            path: tab.path,
+            content: disk.content,
+            saved: disk.content,
+            revision: disk.revision,
+          };
         }),
-    [],
-  );
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") setError(errorText(failed.reason));
+    } finally {
+      checkingDisk.current = false;
+      const queued = queuedDiskCheck.current;
+      queuedDiskCheck.current = null;
+      if (queued) await refresh(queued);
+    }
+  }, []);
   useEffect(() => {
     void loadProjects().catch((reason: unknown) => setError(errorText(reason)));
   }, [loadProjects]);
@@ -136,11 +192,16 @@ export function ProjectsView({
       .finally(() => setLoading(false));
   }, [activeId, loadFiles, loadGit]);
   useEffect(() => {
-    if (active && activeId)
-      void Promise.all([loadFiles(activeId), loadGit(activeId)]).catch((reason: unknown) =>
-        setError(errorText(reason)),
+    if (!active || !activeId) return;
+    const refresh = () => {
+      void Promise.all([loadFiles(activeId), loadGit(activeId), refreshOpenFiles(activeId)]).catch(
+        (reason: unknown) => setError(errorText(reason)),
       );
-  }, [active, activeId, loadFiles, loadGit]);
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, activeId, loadFiles, loadGit, refreshOpenFiles]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (dirty || working) {
@@ -189,9 +250,12 @@ export function ProjectsView({
     setGitDiff("");
     setGitStatus("");
     setGitError(null);
+    activeRef.current = id;
     setActiveId(id);
+    tabsRef.current = [];
     setTabs([]);
     setSelected(null);
+    setQuery("");
     setError(null);
     setStatus("");
     setConflict(null);
@@ -217,25 +281,8 @@ export function ProjectsView({
         } else if (busy || working) {
           setError("Finish the current project operation, then open the Work result again.");
         } else if (requestedProjectId === activeId) {
-          const cleanTabs = tabs.filter((tab) => tab.content === tab.saved);
-          const refreshed = new Map(
-            await Promise.all(
-              cleanTabs.map(async (tab) => {
-                const file = await window.epocanvas.projects.readFile(requestedProjectId, tab.path);
-                return [
-                  tab,
-                  {
-                    path: tab.path,
-                    content: file.content,
-                    saved: file.content,
-                    revision: file.revision,
-                  },
-                ] as const;
-              }),
-            ),
-          );
+          await refreshOpenFiles(requestedProjectId);
           if (!current) return;
-          setTabs((previous) => previous.map((tab) => refreshed.get(tab) ?? tab));
           setError(null);
         } else {
           setError(null);
@@ -258,7 +305,7 @@ export function ProjectsView({
     activeId,
     busy,
     working,
-    tabs,
+    refreshOpenFiles,
     selectProject,
     onProjectRequestHandled,
   ]);
@@ -272,7 +319,7 @@ export function ProjectsView({
     setBusy(true);
     setError(null);
     try {
-      const result = await window.epocanvas.projects.readFile(id, path);
+      const result = await readEditorFile(id, path);
       if (activeRef.current !== id) return;
       setTabs((previous) =>
         previous.some((tab) => tab.path === path)
@@ -297,6 +344,7 @@ export function ProjectsView({
     const id = activeId;
     // React state does not synchronously disable a second Ctrl/Cmd+S in the same turn.
     saving.current = true;
+    setSavePending(true);
     setBusy(true);
     setError(null);
     setStatus("");
@@ -317,19 +365,19 @@ export function ProjectsView({
       setTabs((previous) =>
         previous.map((tab) =>
           tab.path === current.path
-            ? { ...tab, saved: current.content, revision: saved.revision }
+            ? { ...tab, saved: current.content, revision: saved.revision, diskChanged: false }
             : tab,
         ),
       );
       setStatus(`Saved ${current.path}`);
-      await loadGit(id);
+      void loadGit(id);
     } catch (reason) {
       if (activeRef.current !== id) return;
       const message = errorText(reason);
       setError(message);
       if (/(?:FILE|REVISION)_CONFLICT/.test(message)) {
         try {
-          const disk = await window.epocanvas.projects.readFile(id, current.path);
+          const disk = await readEditorFile(id, current.path);
           if (activeRef.current === id)
             setConflict({ path: current.path, disk: disk.content, revision: disk.revision });
         } catch {
@@ -338,6 +386,7 @@ export function ProjectsView({
       }
     } finally {
       saving.current = false;
+      setSavePending(false);
       setBusy(false);
     }
   }, [activeId, busy, tabs, selected, loadGit]);
@@ -354,17 +403,26 @@ export function ProjectsView({
   }, [active, saveFile]);
   const reloadFile = async (path: string) => {
     if (!activeId) return;
+    const id = activeId;
+    const snapshot = tabsRef.current.find((tab) => tab.path === path);
+    if (!snapshot) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await window.epocanvas.projects.readFile(activeId, path);
+      const result = await readEditorFile(id, path);
+      if (activeRef.current !== id) return;
+      if (tabsRef.current.find((tab) => tab.path === path) !== snapshot) {
+        setStatus("Reload skipped because you continued editing. Your buffer is retained.");
+        return;
+      }
       setTabs((previous) =>
         previous.map((tab) =>
-          tab.path === path
+          tab === snapshot
             ? { path, content: result.content, saved: result.content, revision: result.revision }
             : tab,
         ),
       );
+      setStatus(`Reloaded ${path} from disk`);
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -509,8 +567,8 @@ export function ProjectsView({
             <FolderGit2 size={32} className="mb-3 text-[var(--fg-subtle)]" />
             <h1 className="text-sm font-semibold">No Local Project Selected</h1>
             <p className="empty-note">
-              New Project creates files only in a new or empty directory. Open Existing Project
-              registers a directory without scaffolding.
+              New Project creates files in a new directory. Open Existing Project registers an
+              existing directory without scaffolding.
             </p>
           </div>
         ) : (
@@ -531,9 +589,11 @@ export function ProjectsView({
                 variant="ghost"
                 disabled={busy}
                 onClick={() => {
-                  void Promise.all([loadFiles(project.id), loadGit(project.id)]).catch(
-                    (reason: unknown) => setError(errorText(reason)),
-                  );
+                  void Promise.all([
+                    loadFiles(project.id),
+                    loadGit(project.id),
+                    refreshOpenFiles(project.id),
+                  ]).catch((reason: unknown) => setError(errorText(reason)));
                 }}
               >
                 <RefreshCw size={14} />
@@ -629,7 +689,13 @@ export function ProjectsView({
                     <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1 text-[11px]">
                       <span role="status">
                         Ln {line} · {editor.content.split("\n").length} lines ·{" "}
-                        {editor.content !== editor.saved ? "Unsaved changes" : "Saved"}
+                        {savePending
+                          ? "Saving…"
+                          : editor.diskChanged
+                            ? "Changed on disk · Unsaved buffer retained"
+                            : editor.content !== editor.saved
+                              ? "Unsaved changes"
+                              : "Saved"}
                       </span>
                       <div className="flex gap-2">
                         <Button
@@ -654,32 +720,43 @@ export function ProjectsView({
                         </Button>
                       </div>
                     </div>
-                    <ProjectEditor
-                      key={editor.path}
-                      path={editor.path}
-                      content={editor.content}
-                      onLine={setLine}
-                      onChange={(content) => {
-                        setTabs((previous) =>
-                          previous.map((tab) =>
-                            tab.path === selected ? { ...tab, content } : tab,
-                          ),
-                        );
-                      }}
-                    />
                   </>
                 ) : (
                   <p className="empty-note flex flex-1 items-center justify-center">
                     Select a file to inspect or edit. Ctrl/Cmd+S saves the active tab.
                   </p>
                 )}
+                {tabs.map((tab) => (
+                  <ProjectEditor
+                    key={`${activeId}:${tab.path}`}
+                    path={tab.path}
+                    content={tab.content}
+                    active={selected === tab.path}
+                    onLine={(next) => {
+                      if (selected === tab.path) setLine(next);
+                    }}
+                    onChange={(content) => {
+                      setTabs((previous) =>
+                        previous.map((item) =>
+                          item.path === tab.path ? { ...item, content } : item,
+                        ),
+                      );
+                      setStatus("");
+                    }}
+                  />
+                ))}
                 {status && (
                   <p role="status" className="px-3 py-1 text-xs text-[var(--fg-muted)]">
                     {status}
                   </p>
                 )}
                 <div className="max-h-[46%] shrink-0 space-y-2 overflow-y-auto border-t border-[var(--border)] bg-[var(--surface)] p-3">
-                  <details>
+                  <details
+                    onToggle={(event) => {
+                      gitExpanded.current = event.currentTarget.open;
+                      if (event.currentTarget.open) void loadGit(project.id);
+                    }}
+                  >
                     <summary className="text-xs">Git status & diff</summary>
                     {gitError ? (
                       <p role="status" className="empty-note">
@@ -782,7 +859,7 @@ export function ProjectsView({
         description={
           dialog === "open"
             ? "Register an existing directory. No scaffold files will be written."
-            : "Creates template files in a new or empty directory. Existing contents must never be overwritten."
+            : "Creates template files in a new directory. Use Open Existing Project for an existing directory."
         }
         onClose={() => {
           if (!busy) setDialog(null);
@@ -896,7 +973,12 @@ export function ProjectsView({
               setTabs((previous) =>
                 previous.map((tab) =>
                   tab.path === conflict.path
-                    ? { ...tab, saved: conflict.disk, revision: conflict.revision }
+                    ? {
+                        ...tab,
+                        saved: conflict.disk,
+                        revision: conflict.revision,
+                        diskChanged: false,
+                      }
                     : tab,
                 ),
               );

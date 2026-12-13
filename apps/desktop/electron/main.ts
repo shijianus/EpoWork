@@ -52,6 +52,7 @@ import {
 } from "electron";
 import { z } from "zod";
 import { backupDesktopData, restoreDesktopData } from "./data-maintenance.js";
+import type { MaintenanceProgress } from "./preload.js";
 import {
   DesktopAcceptanceStore,
   DesktopScopesSchema,
@@ -273,7 +274,9 @@ app
           assertTrustedIpcSender(event, mainWindow, rendererUrl());
           if (
             maintenanceBusy &&
-            /^(chat:(sendMessage|editMessage|regenerate)|work:startRun|projects:)/.test(channel)
+            /^(chat:(sendMessage|editMessage|regenerate)|work:startRun|projects:(create|open|remove|writeFile|startBuild|execBuild)$)/.test(
+              channel,
+            )
           )
             throw new Error(
               "Wait for data maintenance to finish before changing projects or starting requests.",
@@ -1156,20 +1159,30 @@ app
     });
 
     let maintenanceBusy = false;
+    const maintenanceProgress = (
+      operation: MaintenanceProgress["operation"],
+      stage: MaintenanceProgress["stage"],
+    ) => send("settings:maintenanceProgress", { operation, stage } satisfies MaintenanceProgress);
     const assertMaintenanceIdle = () => {
-      if (maintenanceBusy || activeRuns.size || pendingProjects.size || chatAborts.size)
+      const changingProject = [...pendingProjects.values()].some(
+        (request) =>
+          !["list_files", "read_file", "git_status", "git_diff"].includes(request.operation),
+      );
+      if (maintenanceBusy || activeRuns.size || changingProject || chatAborts.size)
         throw new Error("Finish active tasks, builds and chat requests before data maintenance.");
     };
     handle("settings:backupData", async () => {
       assertMaintenanceIdle();
       maintenanceBusy = true;
       try {
+        maintenanceProgress("backup", "select-destination");
         const selected = await dialog.showSaveDialog(mainWindow!, {
           title: "Save verified SQLite backup",
           defaultPath: `EpoCanvas-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.sqlite`,
           filters: [{ name: "SQLite database", extensions: ["sqlite"] }],
         });
         if (selected.canceled || !selected.filePath) return { canceled: true };
+        maintenanceProgress("backup", "backup");
         const result = await backupDesktopData(userDataDir, selected.filePath);
         return { canceled: false, ...result };
       } finally {
@@ -1180,6 +1193,7 @@ app
       assertMaintenanceIdle();
       maintenanceBusy = true;
       try {
+        maintenanceProgress("restore", "select-backup");
         const selected = await dialog.showOpenDialog(mainWindow!, {
           title: "Select verified SQLite backup (keep its manifest alongside it)",
           properties: ["openFile"],
@@ -1187,6 +1201,7 @@ app
         });
         const backupPath = selected.filePaths[0];
         if (selected.canceled || !backupPath) return { canceled: true };
+        maintenanceProgress("restore", "select-destination");
         const parent = await dialog.showOpenDialog(mainWindow!, {
           title: "Choose parent for a NEW restored data directory",
           properties: ["openDirectory"],
@@ -1196,6 +1211,7 @@ app
           parent.filePaths[0],
           `EpoCanvas-restored-${createId("data")}`,
         );
+        maintenanceProgress("restore", "confirm-restore");
         const confirmation = await dialog.showMessageBox(mainWindow!, {
           title: "Restore backup to independent directory?",
           type: "warning",
@@ -1207,6 +1223,9 @@ app
           detail: `Backup: ${backupPath}\nNew directory: ${destination}\n\nOnly SQLite history, preferences and project metadata are included. Project source, blobs and encrypted provider keys are excluded. This does not switch the active data directory; providers require reauthorization when the restored data is opened.`,
         });
         if (confirmation.response !== 0) return { canceled: true };
+        maintenanceProgress("restore", "restore");
+        // Let the renderer show the real work stage before synchronous SQLite verification.
+        await new Promise<void>((resolve) => setImmediate(resolve));
         return { canceled: false, ...restoreDesktopData(backupPath, destination) };
       } finally {
         maintenanceBusy = false;

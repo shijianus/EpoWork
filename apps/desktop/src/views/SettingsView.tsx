@@ -3,8 +3,16 @@ import { errorText } from "../errors.js";
 import type { ProviderId } from "@ai-workspace/contracts";
 import { Badge, Button, Card, Input } from "@ai-workspace/ui";
 import { KeyRound, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ErrorNotice, Modal, type DesktopModel, type Theme } from "../components/DesktopUI.js";
+import {
+  restoreLaunchCommand,
+  verifiedBackupResult,
+  verifiedRestoreResult,
+  type VerifiedBackup,
+  type VerifiedRestore,
+} from "./settings-maintenance.js";
+import "./settings-maintenance.css";
 
 const PROVIDERS: Array<{ id: ProviderId; label: string }> = [
   { id: "openai", label: "OpenAI" },
@@ -13,6 +21,13 @@ const PROVIDERS: Array<{ id: ProviderId; label: string }> = [
 ];
 type SettingsData = Awaited<ReturnType<Window["epocanvas"]["settings"]["get"]>>;
 type Info = Awaited<ReturnType<Window["epocanvas"]["getInfo"]>>;
+type MaintenanceOperation = "backup" | "restore";
+type MaintenanceState =
+  | { kind: "idle" }
+  | { kind: "pending" | "canceled"; operation: MaintenanceOperation }
+  | { kind: "error"; operation: MaintenanceOperation; message: string }
+  | { kind: "backup"; result: VerifiedBackup }
+  | { kind: "restore"; result: VerifiedRestore };
 
 export function SettingsView({
   onUpdated,
@@ -45,6 +60,35 @@ export function SettingsView({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
+  const [maintenance, setMaintenance] = useState<MaintenanceState>({ kind: "idle" });
+  const [maintenanceStage, setMaintenanceStage] = useState("");
+  const maintenanceLock = useRef(false);
+  useEffect(
+    () =>
+      window.epocanvas.settings.onMaintenanceProgress((event) => {
+        if (!maintenanceLock.current) return;
+        const messages = {
+          "select-backup": "Choose the backup file in the Open dialog.",
+          "select-destination":
+            event.operation === "backup"
+              ? "Choose a new backup filename in the Save dialog."
+              : "Choose the parent folder for a new restored data directory.",
+          "confirm-restore": "Review the backup and new directory in the confirmation dialog.",
+          backup: "Creating the SQLite snapshot and checking database integrity and its checksum…",
+          restore:
+            "Checking the backup and checksum, restoring to the new directory and verifying SQLite integrity…",
+        };
+        setMaintenanceStage(messages[event.stage]);
+      }),
+    [],
+  );
+  const [restoredData, setRestoredData] = useState<VerifiedRestore | null>(null);
+  const [executablePath, setExecutablePath] = useState("");
+  const [copyStatus, setCopyStatus] = useState<{ message: string; failed: boolean } | null>(null);
+  const copyLock = useRef(false);
+  const launch = restoredData
+    ? restoreLaunchCommand(restoredData.dataDirectory, executablePath)
+    : null;
   const [confirmation, setConfirmation] = useState<{
     providerId: ProviderId;
     action: "replace" | "delete";
@@ -149,30 +193,45 @@ export function SettingsView({
     }
   };
 
-  const maintainData = async (operation: "backup" | "restore") => {
+  const maintainData = async (operation: MaintenanceOperation) => {
+    if (busy || maintenanceLock.current) return;
+    maintenanceLock.current = true;
     setBusy(operation);
-    setError(null);
-    setStatus("");
+    setMaintenance({ kind: "pending", operation });
+    setMaintenanceStage("Opening the file dialog…");
+    setCopyStatus(null);
     try {
       if (operation === "backup") {
-        const result = await window.epocanvas.settings.backupData();
-        if (!result.canceled)
-          setStatus(
-            `Backup verified: ${result.path}\nManifest: ${result.manifestPath}\nSHA256: ${result.sha256}\n${result.bytes} bytes. ${result.scope}`,
-          );
+        const result = verifiedBackupResult(await window.epocanvas.settings.backupData());
+        setMaintenance(result ? { kind: "backup", result } : { kind: "canceled", operation });
       } else {
-        const result = await window.epocanvas.settings.restoreData();
-        if (!result.canceled)
-          setStatus(
-            `Backup restored and verified in ${result.dataDirectory}. The active data directory is unchanged; original data is preserved. Provider keys require reauthorization. SHA256: ${result.sha256}`,
-          );
+        const result = verifiedRestoreResult(await window.epocanvas.settings.restoreData());
+        if (result) setRestoredData(result);
+        setMaintenance(result ? { kind: "restore", result } : { kind: "canceled", operation });
       }
     } catch (reason) {
-      setError(
-        `${errorText(reason)} Original application data was preserved. Check free disk space and folder permissions, then choose a new destination.`,
-      );
+      setMaintenance({ kind: "error", operation, message: errorText(reason) });
     } finally {
+      maintenanceLock.current = false;
       setBusy(null);
+    }
+  };
+
+  const copyMaintenanceText = async (text: string, label: string) => {
+    if (copyLock.current) return;
+    copyLock.current = true;
+    setCopyStatus(null);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard is unavailable.");
+      await navigator.clipboard.writeText(text);
+      setCopyStatus({ message: `${label} copied.`, failed: false });
+    } catch {
+      setCopyStatus({
+        message: "Copy failed. Select the displayed text and press Ctrl+C to copy it manually.",
+        failed: true,
+      });
+    } finally {
+      copyLock.current = false;
     }
   };
 
@@ -494,22 +553,31 @@ export function SettingsView({
             Save Preferences
           </Button>
         </Card>
-        <Card className="space-y-3 p-5">
-          <h2 className="text-base font-semibold">Local data maintenance</h2>
+        <Card
+          className="settings-maintenance space-y-3 p-5"
+          role="region"
+          aria-labelledby="settings-maintenance-title"
+          aria-busy={maintenance.kind === "pending"}
+        >
+          <h2 id="settings-maintenance-title" className="text-base font-semibold">
+            Local data maintenance
+          </h2>
           <p className="text-xs text-[var(--fg-muted)]">
             Save a consistent SQLite snapshot with an integrity check and SHA256 manifest. The
             backup includes conversations, usage, preferences, project registrations and task
             history. Project source files, blobs, OS-bound credentials and acceptance authorizations
             are excluded. Backups can contain private conversation and task text; store them
-            securely.
+            securely. Keep the .sqlite file and its .manifest.json file together.
           </p>
           <p className="text-xs text-[var(--fg-muted)]">
             Finish chat requests, tasks and builds first. Restore validates the file and manifest,
-            asks for confirmation, and creates a new independent directory. It preserves current
-            data and does not switch the active data directory. Reauthorize provider keys after
-            opening restored data. For startup database failures, use the recovery instructions in
-            the user guide.
+            asks for confirmation, and creates a new independent directory beneath the parent you
+            choose. It preserves current data and does not switch the active data directory.
           </p>
+          <dl className="settings-maintenance-details">
+            <dt>Current data directory</dt>
+            <dd>{info?.storageLocation ?? "Loading current directory…"}</dd>
+          </dl>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -529,6 +597,201 @@ export function SettingsView({
               Restore backup to new directory
             </Button>
           </div>
+          <div role="status" aria-live="polite" aria-atomic="true">
+            {maintenance.kind === "pending" && (
+              <div className="settings-maintenance-notice">
+                <p className="font-medium">
+                  {maintenance.operation === "backup"
+                    ? "Backup request in progress…"
+                    : "Restore request in progress…"}
+                </p>
+                <p>{maintenanceStage}</p>
+                <p>
+                  Keep the app open until a verified result or error appears here. The request is
+                  still pending; no progress percentage is available. You can cancel from the file
+                  selection or confirmation dialog before work begins.
+                </p>
+              </div>
+            )}
+            {maintenance.kind === "canceled" && (
+              <p className="settings-maintenance-notice">
+                {maintenance.operation === "backup"
+                  ? "Backup canceled. No new backup was created."
+                  : "Restore canceled. No new restored directory was created."}{" "}
+                The current data directory is unchanged.
+              </p>
+            )}
+            {maintenance.kind === "backup" && (
+              <p className="settings-maintenance-notice">
+                Backup verified. The SQLite snapshot and matching manifest were saved successfully.
+              </p>
+            )}
+            {maintenance.kind === "restore" && (
+              <p className="settings-maintenance-notice">
+                Backup restored and verified in a new directory. The running app still uses the
+                current data directory. Follow “Open restored data” below when you are ready.
+              </p>
+            )}
+          </div>
+          {maintenance.kind === "error" && (
+            <div role="alert" className="settings-maintenance-notice settings-maintenance-error">
+              <p className="font-medium">
+                {maintenance.operation === "backup" ? "Backup failed." : "Restore failed."}
+              </p>
+              <p>{maintenance.message}</p>
+              <p>
+                Original application data was preserved. Finish active requests, tasks and builds
+                before retrying, and check free disk space and folder permissions.{" "}
+                {maintenance.operation === "backup"
+                  ? "Choose a new backup filename; an existing backup is never overwritten."
+                  : "Keep the original backup and its matching manifest together. For a checksum or database error, use another verified backup. A failed restore may leave a diagnostic directory; do not open it as verified data."}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!!busy}
+                onClick={() => void maintainData(maintenance.operation)}
+              >
+                {maintenance.operation === "backup" ? "Retry backup…" : "Retry restore…"}
+              </Button>
+            </div>
+          )}
+          {maintenance.kind === "backup" && (
+            <div className="settings-maintenance-result">
+              <dl className="settings-maintenance-details">
+                <dt>Backup file</dt>
+                <dd>{maintenance.result.path}</dd>
+                <dt>Manifest</dt>
+                <dd>{maintenance.result.manifestPath}</dd>
+                <dt>SHA256</dt>
+                <dd>{maintenance.result.sha256}</dd>
+                <dt>Size</dt>
+                <dd>{maintenance.result.bytes.toLocaleString()} bytes</dd>
+                <dt>Scope</dt>
+                <dd>{maintenance.result.scope}</dd>
+              </dl>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!!busy}
+                onClick={() =>
+                  void copyMaintenanceText(
+                    `Backup: ${maintenance.result.path}\nManifest: ${maintenance.result.manifestPath}\nSHA256: ${maintenance.result.sha256}\nBytes: ${maintenance.result.bytes}\nScope: ${maintenance.result.scope}`,
+                    "Backup details",
+                  )
+                }
+              >
+                Copy backup details
+              </Button>
+            </div>
+          )}
+          {restoredData && (
+            <section
+              className="settings-maintenance-result space-y-3"
+              aria-labelledby="settings-restore-open-title"
+            >
+              <h3 id="settings-restore-open-title" className="text-sm font-semibold">
+                Open restored data
+              </h3>
+              <p>
+                These details are from the last successful restore in this Settings session. A later
+                canceled or failed request does not replace them. Copy them before closing the app.
+              </p>
+              <dl className="settings-maintenance-details">
+                <dt>Restored data directory</dt>
+                <dd>{restoredData.dataDirectory}</dd>
+                <dt>Restored SQLite DB</dt>
+                <dd>{restoredData.database}</dd>
+                <dt>SHA256</dt>
+                <dd>{restoredData.sha256}</dd>
+                <dt>Scope</dt>
+                <dd>{restoredData.scope}</dd>
+              </dl>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!!busy}
+                onClick={() =>
+                  void copyMaintenanceText(
+                    `Restored data directory: ${restoredData.dataDirectory}\nSQLite DB: ${restoredData.database}\nSHA256: ${restoredData.sha256}\nScope: ${restoredData.scope}`,
+                    "Restored data details",
+                  )
+                }
+              >
+                Copy restored data details
+              </Button>
+              <ol className="settings-maintenance-steps">
+                <li>
+                  Find your installed EpoCanvas AI Workspace shortcut on the desktop or in the Start
+                  menu (right-click → Open file location). Open its Properties and copy the full
+                  .exe path from Target. Use the installed application, not the Setup installer. The
+                  app cannot read the executable path through its current interface.
+                </li>
+                <li>
+                  Paste that path below and copy the generated command. Save any work, finish active
+                  requests and tasks, then close every EpoCanvas window.
+                </li>
+                <li>
+                  Open Windows PowerShell as your normal Windows user. Paste the command and press
+                  Enter. It launches the installed app with this restored directory; leave that
+                  PowerShell window open until the app closes. No Node.js or pnpm is needed.
+                </li>
+                <li>
+                  In the new app window, open Settings → Appearance &amp; local privacy and confirm
+                  Local data matches the restored directory above. Provider keys and acceptance
+                  authorizations are excluded from the backup; reauthorize before making requests.
+                  Project registrations still refer to their original source directories; project
+                  files and blobs were not restored.
+                </li>
+              </ol>
+              <Input
+                label="Installed application EXE path"
+                placeholder="Paste the .exe path from your shortcut's Target"
+                autoComplete="off"
+                spellCheck={false}
+                value={executablePath}
+                disabled={!!busy}
+                onChange={(event) => {
+                  setExecutablePath(event.target.value);
+                  setCopyStatus(null);
+                }}
+                error={executablePath.trim() ? launch?.error : undefined}
+              />
+              {launch?.command && (
+                <>
+                  <p>Review and copy this command. The app does not run it for you.</p>
+                  <pre
+                    className="settings-maintenance-command"
+                    aria-label="PowerShell restore launch command"
+                  >
+                    <code>{launch.command}</code>
+                  </pre>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!!busy}
+                    onClick={() =>
+                      void copyMaintenanceText(launch.command, "PowerShell launch command")
+                    }
+                  >
+                    Copy PowerShell launch command
+                  </Button>
+                </>
+              )}
+              <p>
+                This uses <code>EPOCANVAS_USER_DATA</code> only in that PowerShell session and
+                restores its previous value when the launched app exits. To return to your original
+                data, close the restored app and that PowerShell window, then open your usual
+                shortcut. Keep both directories; do not copy the restored database over the current
+                database.
+              </p>
+            </section>
+          )}
+          {copyStatus && (
+            <p role={copyStatus.failed ? "alert" : "status"} className="text-xs">
+              {copyStatus.message}
+            </p>
+          )}
         </Card>
         <Card className="space-y-3 p-5">
           <h2 className="text-base font-semibold">About EpoCanvas AI Workspace</h2>

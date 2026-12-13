@@ -195,7 +195,9 @@ test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard cl
     )
     .toBe(1);
   expect(desktop.page.isClosed()).toBe(false);
-  await expect(editor).toHaveValue("unsaved draft retained after quit veto\n");
+  await expect
+    .poll(() => editor.locator(".cm-line").allTextContents())
+    .toEqual("unsaved draft retained after quit veto\n".split("\n"));
   const { projects } = await desktop.page.evaluate(() => window.epocanvas.projects.list());
   expect(projects).toContainEqual(expect.objectContaining({ id: project.id }));
   expect(fs.readFileSync(path.join(desktop.projectDir, "keep.txt"), "utf8")).toBe(
