@@ -883,3 +883,41 @@ Test-before, immediately post-test, and post-static snapshots all have the exact
 Full raw stdout/stderr, actual command argv, UTC start/end timestamps, exit codes, logs SHA256, helper provenance and before/after source identities are retained in `D:/_work/EpoWork-R03-final-evidence-0abcbdcf7b0a/` with `SHA256SUMS`. Historical `R03-B_TEST_EVIDENCE=NOT_VERIFIED` remains unchanged; it is not retroactively replaced by these new results.
 
 After recording, only these three ledgers may differ from the tested source checkpoint. Verify the documentation-only commit's parent is `27270286e9c13e166d281318e95703b8a7293acc`, that the commit changes only `CHECKLIST.log`, `IMPLEMENTATION_LOG.md`, and `TEST_REPORT.md`, and that tracked product source/tests/dependencies/config hashes remain unchanged. Push only after a fresh fetch and ancestor check using `git push origin HEAD:refs/heads/desktop/stage1-readiness`, then independently verify full remote SHA and the new workflow run's exact `head_sha`/`run_id`. No post-push docs-only commit. Full repository `pnpm test`, Electron E2E, stability, packaging, installation, real Provider tests and final Stage 1 RC remain outside this targeted acceptance.
+
+## R04-A / PRODUCT-BUILD-CLOSURE — 2026-12-13
+
+### Source and scope
+
+- Worktree: `D:/_work/EpoWork-R04-A`; branch: `fix/r04-a-product-build`; baseline: `633145f3f6ea33d1a56892f6acb65a32d5c59f3f`.
+- Baseline `pnpm --filter @ai-workspace/desktop build:electron` reproduced the production failure with esbuild: top-level await in `scripts/desktop-data-backup.mjs:143` is unsupported for CJS output.
+- Fix: new `scripts/desktop-data-backup-core.mjs` and `.d.mts` contain reusable backup/restore functions; `scripts/desktop-data-backup.mjs` is a compatibility CLI wrapper; Electron `apps/desktop/electron/data-maintenance.ts` imports the core directly. Complete source diff including untracked core files SHA256: `9268f260c452b09a9001631259aa9431a5bacbd34f95550c25476ceb059af315`.
+
+### Final Windows verification
+
+| Command / check                                                                                                                                                    | Exit | Observed result                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---: | ----------------------------------------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile`                                                                                                                                   |    0 | 14 workspace projects; lockfile resolution skipped; 695 packages present                                    |
+| `pnpm exec vitest run tests/integration/desktop-data-backup.test.ts apps/desktop/electron/data-maintenance.test.ts --maxWorkers=1 --no-file-parallelism --retry=0` |    0 | 2 files passed; 3 tests passed; 0 skipped                                                                   |
+| `pnpm typecheck`                                                                                                                                                   |    0 | All 13 typecheck projects completed                                                                         |
+| `pnpm lint`                                                                                                                                                        |    0 | ESLint completed without diagnostics                                                                        |
+| `pnpm format:check`                                                                                                                                                |    0 | All files matched Prettier style                                                                            |
+| `pnpm build`                                                                                                                                                       |    0 | Web Worker/client and Desktop renderer/Electron CJS production build completed; MSVC native helper compiled |
+| `node --check` on `main.cjs`, `preload.cjs`, `executor-host.cjs`                                                                                                   |    0 | All three generated CJS entries parsed successfully                                                         |
+
+Focused contract coverage includes real SQLite WAL backup/restore values, manifest SHA/size, quick_check/foreign_key_check, invalid SQLite rejection even with matching manifest, backup and restore low-space refusal, no-overwrite behavior, credential-file exclusion, and CLI usage/operational exit codes 2/1/0. No fake data or provider call was used.
+
+### Cross-platform and artifacts
+
+- Independent WSL Alpine Linux Node `v26.13.1`/pnpm `10.34.5` full `pnpm build` exited 0. The Linux helper step is explicitly skipped by the existing platform guard; Windows native verification is authoritative for `epowork-job.exe`.
+- Windows build toolchain: MSVC `14.44.35207`, Windows SDK `10.0.26100.0`; helper `apps/desktop/dist/native/epowork-job.exe` was built from source.
+- `apps/desktop/dist/electron/main.cjs`: 2663944 bytes, SHA256 `aa8e65b4126b800a8f99a2783f35246ef55fb8af0d3affff8bf6a719285c213f`.
+- `apps/desktop/dist/electron/preload.cjs`: 5649 bytes, SHA256 `9bd6cd5280e53fd4d7f2dca010fcd2890d077ff90ee7eebf4e06fa5c2320c50b`.
+- `apps/desktop/dist/electron/executor-host.cjs`: 2593267 bytes, SHA256 `4f9f06def51f0ee2344cf0802bccf8b7ff01a560778d144f4e5cef30dad9f4ab`.
+- `apps/desktop/dist/native/epowork-job.exe`: 166912 bytes, SHA256 `7cf50c87c46b51085f0bb53c62c73a6fcf65ad12a98cc92511feb068bf1fbd6f`.
+
+### Evidence and gates
+
+- Final logs and `evidence-summary.json` are retained at `D:/_work/EpoWork-R04-A-evidence-20261213/`.
+- Final log SHA256: install `ccb77154a13aafdfae8255408714f9eddf0b48f001a006efff1f0a7300bdddfd`; targeted `1bbcbfc782a771fd1895f0a4a029e1acf371a1ca923243cf61022d974f19f414`; typecheck `83bc63de1cc722f2f5a301580fe383f784fb153b31961babb7ab624e521d6b31`; lint `add35c99d6dea4040dceb097a3382f1c2aca8798fddb0fadc7e9c1f9ff845610`; format `c4f65c2f1ae8636cae99ad227715323bae804ea5b0a3872a2a09bf4e5e961dc5`; build `c7f2a08d99f301bc7154d784c0dced7ebd58dd72df98fd9106f58bbeea495be9`; CJS check `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (empty output).
+- `ELECTRON_BUNDLE=PASS`, `BACKUP_CONTRACT=PASS`, `STATIC_VERIFICATION=PASS`, `FULL_BUILD=PASS`. The existing esbuild warning at `packages/local-executor/src/windows-job.ts:180` remains; it does not fail the build and was not hidden by changing the CJS architecture.
+- No real Provider request, install/upgrade/uninstall acceptance, packaging release or public deployment was performed. Stage 1 RC, DESK-11 and DESK-12 remain separately blocked. Push and exact-head remote CI verification are the next steps; no product claim is made from the earlier baseline CI.

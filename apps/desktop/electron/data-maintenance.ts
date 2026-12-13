@@ -1,1 +1,4 @@
-export { backupDesktopData, restoreDesktopData } from "../../../scripts/desktop-data-backup.mjs";
+export {
+  backupDesktopData,
+  restoreDesktopData,
+} from "../../../scripts/desktop-data-backup-core.mjs";

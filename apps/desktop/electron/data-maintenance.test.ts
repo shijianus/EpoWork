@@ -29,6 +29,20 @@ describe("CLOSE-R3C data maintenance and evidence", () => {
       expect(
         restoreDesktopData(target, path.join(root, "restored")).requiresProviderReauthorization,
       ).toBe(true);
+      const restored = openDesktopSqlite(
+        path.join(root, "restored", "epocanvas.sqlite"),
+        migrations,
+      );
+      try {
+        expect(
+          (await restored.db
+            .prepare("SELECT display_name FROM users WHERE id = ?")
+            .bind(LOCAL_DESKTOP_USER_ID)
+            .first()) as object,
+        ).toMatchObject({ display_name: "真实备份" });
+      } finally {
+        restored.close();
+      }
       expect(fs.existsSync(path.join(root, "restored", "vault.json"))).toBe(false);
       expect(() => restoreDesktopData(target, data)).toThrow(/new data directory/);
       const volume = vi
@@ -39,6 +53,14 @@ describe("CLOSE-R3C data maintenance and evidence", () => {
       );
       volume.mockRestore();
       expect(fs.existsSync(path.join(root, "no-space.sqlite"))).toBe(false);
+      const restoreVolume = vi
+        .spyOn(fs, "statfsSync")
+        .mockReturnValue({ bavail: 0n, bsize: 4096n } as never);
+      expect(() => restoreDesktopData(target, path.join(root, "no-space-restore"))).toThrow(
+        /disk space/,
+      );
+      restoreVolume.mockRestore();
+      expect(fs.existsSync(path.join(root, "no-space-restore"))).toBe(false);
       expect(fs.readdirSync(root).filter((file) => file.endsWith(".tmp"))).toEqual([]);
       const manifestPath = `${target}.manifest.json`;
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));

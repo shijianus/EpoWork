@@ -4,7 +4,7 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-13 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前任务：R03-C-FINAL / SOURCE-INTEGRATION — SOURCE_INTEGRATION=PASS；TARGETED_REGRESSION=PASS（116/116）；STATIC_VERIFICATION=PASS；推送及准确head的远端CI核对待本记录提交后执行；STAGE1_RC仍BLOCKED。详细证据见末尾R03-C-FINAL条目与TEST_REPORT.md。
+当前任务：R04-A / PRODUCT-BUILD-CLOSURE — ELECTRON_BUNDLE=PASS；BACKUP_CONTRACT=PASS；STATIC_VERIFICATION=PASS；FULL_BUILD=PASS；提交/推送与准确head的远端CI核对待本记录提交后执行；STAGE1_RC仍BLOCKED。
 历史摘要（双方原始记录保留；R03-B历史测试证据状态仍为NOT_VERIFIED，本轮整合后的新证据见R03-C-FINAL条目）：
 
 R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取未取得 D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json，无法确认 HANDOFF=PASS 或 canonical_source_sha；最新 R02-02 记录也为 OFFLINE_REGRESSION=BLOCKED、未选择/测试任何SHA。未使用替代SHA，未创建最终工作树/分支，frozen install与四套测试均NOT_RUN；真实Provider请求0，无源码/CI修改、安装/卸载、NSIS、Actions或push。证据 D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/；历史325/324PASS/1SKIP不继承。
@@ -2484,3 +2484,16 @@ Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，ru
 静态：`pnpm typecheck`=0；`pnpm lint`=0；`pnpm format:check`=0；`git diff --check`=0。测试前/后/静态后均为源码SHA `27270286e9c13e166d281318e95703b8a7293acc`、tree `28986b9d37f7041fdee030baea959dbecfebf1b8`、干净工作区；250个tracked文件SHA256一致。文档提交只改三份权威记录，故最终分支HEAD将高于已验收源码SHA一个文档提交，产品源码/测试/依赖/配置不变。
 证据：`D:/_work/EpoWork-R03-final-evidence-0abcbdcf7b0a/`；完整原始stdout/stderr、退出码、开始/结束时间、测试前后身份及日志SHA256均已保存；四文件 `source.diff` SHA256 `780707f3d0b4f3577d9bdef30273be9a8e34eccbab2008e316a364b7a9f44941`。历史`R03-B_TEST_EVIDENCE=NOT_VERIFIED`不反向更新。
 推送门槛：记录提交后立即`git fetch origin`，确认远端最新提交为候选祖先，只执行`git push origin HEAD:refs/heads/desktop/stage1-readiness`并用`git ls-remote`核对完整SHA；推送结果与对应Actions run_id/head_sha由最终会话结果报告，不产生推送后的纯文档提交。后续实际门槛为准确head的远端CI及Stage 1其它安装/Provider验收。
+
+## R04-A / PRODUCT-BUILD-CLOSURE — 2026-12-13
+
+[ ] R04-A — 拆分 SQLite 备份核心与 CLI，解除 Electron CJS 生产构建阻塞
+阶段：DESKTOP-P1 / BUILD-CLOSURE
+优先级：P0
+状态：ELECTRON_BUNDLE=PASS；BACKUP_CONTRACT=PASS；STATIC_VERIFICATION=PASS；FULL_BUILD=PASS；REMOTE_PUSH=PENDING；REMOTE_CI=PENDING；STAGE1_RC=BLOCKED。
+基线：`633145f3f6ea33d1a56892f6acb65a32d5c59f3f`；独立工作树 `D:/_work/EpoWork-R04-A`，分支 `fix/r04-a-product-build`。
+源码：新增无 CLI 副作用的 `scripts/desktop-data-backup-core.mjs` 及声明文件；`desktop-data-backup.mjs` 保留原命令参数、JSON 输出和 0/1/2 退出契约，仅调用核心库；Electron `data-maintenance.ts` 改为直接引用核心库。保留真实 `node:sqlite` backup/WAL、quick_check/foreign_key_check、SHA256/size manifest、低空间保护、禁止覆盖、诊断目录保留及凭证/项目文件排除机制。定向测试增加匹配 manifest 仍拒绝无效 SQLite、restore 低空间拒绝和 CLI usage 错误码覆盖。完整源码差异 SHA256：`9268f260c452b09a9001631259aa9431a5bacbd34f95550c25476ceb059af315`。
+验收：Windows x64 Node v24.14.0/pnpm 10.34.5 下 frozen install、备份/维护定向测试 2 files/3 tests/0 skip、全仓 typecheck/lint/format:check、完整 `pnpm build` 均 exit 0；MSVC 14.44.35207 与 Windows SDK 10.0.26100.0 实际编译 `epowork-job.exe`。WSL Alpine Node v26.13.1/pnpm 10.34.5 下完整 `pnpm build` 亦 exit 0；Linux 仅按现有脚本跳过 Windows Job helper，Windows 原生结果为最终 helper 验收依据。
+产物：`main.cjs` 2663944 bytes SHA256 `aa8e65b4126b800a8f99a2783f35246ef55fb8af0d3affff8bf6a719285c213f`；`preload.cjs` 5649 bytes SHA256 `9bd6cd5280e53fd4d7f2dca010fcd2890d077ff90ee7eebf4e06fa5c2320c50b`；`executor-host.cjs` 2593267 bytes SHA256 `4f9f06def51f0ee2344cf0802bccf8b7ff01a560778d144f4e5cef30dad9f4ab`；`epowork-job.exe` 166912 bytes SHA256 `7cf50c87c46b51085f0bb53c62c73a6fcf65ad12a98cc92511feb068bf1fbd6f`。三份 CJS 均 `node --check` 通过并实际生成。
+证据：`D:/_work/EpoWork-R04-A-evidence-20261213/`，含七份最终命令日志及 `evidence-summary.json`；日志 SHA256 详见 `TEST_REPORT.md`。构建保留既有 `packages/local-executor/src/windows-job.ts:180` 的 esbuild `import.meta`/CJS 警告；CJS 运行时走 `__dirname` 分支，未禁用构建检查或修改整体 CJS 架构。
+范围边界：未执行真实 Provider 请求、安装/升级/卸载或公开发布；这些独立 Stage 1 门槛仍保持 BLOCKED。完成提交和远端 CI 核对后，将准确修复 SHA 交给 R04-B/C。

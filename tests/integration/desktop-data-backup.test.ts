@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,10 +27,12 @@ describe("controlled desktop database backup and new-directory restore", () => {
       const backup = path.join(root, "backup.sqlite");
       const invoke = (...args: string[]) =>
         spawnSync(process.execPath, [script, ...args], { cwd: workspace, encoding: "utf8" });
+      expect(invoke("unsupported", data, path.join(root, "unused.sqlite")).status).toBe(2);
       const result = invoke("backup", data, backup);
       expect(result.status, result.stderr).toBe(0);
       const manifest = JSON.parse(fs.readFileSync(`${backup}.manifest.json`, "utf8")) as {
         sha256: string;
+        bytes: number;
       };
       expect(manifest.sha256).toMatch(/^[a-f0-9]{64}$/);
       expect(fs.readFileSync(backup).includes(Buffer.from("sensitive-vault-test-marker"))).toBe(
@@ -55,10 +58,16 @@ describe("controlled desktop database backup and new-directory restore", () => {
       expect(fs.existsSync(path.join(restoredPath, "vault.json"))).toBe(false);
       expect(invoke("restore", backup, data).status).toBe(1);
       const bytes = fs.readFileSync(backup);
-      bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+      bytes[0] = bytes[0]! ^ 0xff;
       fs.writeFileSync(backup, bytes);
-      expect(invoke("restore", backup, path.join(root, "bad-restore")).status).toBe(1);
-      expect(fs.existsSync(path.join(root, "bad-restore"))).toBe(false);
+      manifest.sha256 = createHash("sha256").update(bytes).digest("hex");
+      manifest.bytes = bytes.length;
+      fs.writeFileSync(`${backup}.manifest.json`, JSON.stringify(manifest));
+      const badRestore = path.join(root, "bad-restore");
+      const rejectedRestore = invoke("restore", backup, badRestore);
+      expect(rejectedRestore.status, rejectedRestore.stderr).toBe(1);
+      expect(rejectedRestore.stderr).toMatch(/database|sqlite/i);
+      expect(fs.existsSync(badRestore)).toBe(false);
       expect(
         await database.db
           .prepare("SELECT display_name FROM users WHERE id = ?")
