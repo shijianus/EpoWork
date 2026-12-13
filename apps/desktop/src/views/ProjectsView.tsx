@@ -116,28 +116,30 @@ export function ProjectsView({
       }),
     [],
   );
-  const loadGit = useCallback(async (id: string) => {
-    if (!gitExpanded.current || gitRefreshing.current.has(id)) return;
+  const loadGit = useCallback((id: string): Promise<void> => {
+    if (!gitExpanded.current || gitRefreshing.current.has(id)) return Promise.resolve();
     gitRefreshing.current.add(id);
-    try {
-      const [result, diff] = await Promise.all([
-        window.epocanvas.projects.gitStatus(id),
-        window.epocanvas.projects.gitDiff(id),
-      ]);
-      if (activeRef.current === id) {
-        setGitStatus(result.stdout || (result.clean ? "Working tree clean" : "No status output"));
-        setGitDiff(diff.diff);
-        setGitError(null);
-      }
-    } catch (reason) {
-      if (activeRef.current === id) {
-        setGitError(errorText(reason));
-        setGitStatus("");
-        setGitDiff("");
-      }
-    } finally {
-      gitRefreshing.current.delete(id);
-    }
+    return Promise.all([
+      window.epocanvas.projects.gitStatus(id),
+      window.epocanvas.projects.gitDiff(id),
+    ])
+      .then(([result, diff]) => {
+        if (activeRef.current === id) {
+          setGitStatus(result.stdout || (result.clean ? "Working tree clean" : "No status output"));
+          setGitDiff(diff.diff);
+          setGitError(null);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (activeRef.current === id) {
+          setGitError(errorText(reason));
+          setGitStatus("");
+          setGitDiff("");
+        }
+      })
+      .finally(() => {
+        gitRefreshing.current.delete(id);
+      });
   }, []);
   const refreshOpenFiles = useCallback(async function refresh(id: string): Promise<void> {
     if (saving.current || activeRef.current !== id) return;
