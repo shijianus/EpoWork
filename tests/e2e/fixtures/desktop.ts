@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ElectronLifetime, launchMarker } from "./electron-lifetime";
 import {
   _electron as electron,
   expect,
@@ -60,12 +61,15 @@ export class DesktopSession {
   readonly projectDir = path.join(this.root, "项目 有空格");
   readonly logs: string[] = [];
   private launchIndex = 0;
+  private lifetime?: ElectronLifetime;
 
   constructor(private readonly info: TestInfo) {
     fs.mkdirSync(this.userData, { recursive: true });
   }
 
   async start(providerUrl?: string): Promise<void> {
+    if (this.lifetime && !this.lifetime.exited)
+      throw new Error("Stop the current Electron session before starting another one");
     if (providerUrl && installedArtifact) {
       throw new Error("Offline test-provider injection is forbidden for installed artifacts");
     }
@@ -76,12 +80,14 @@ export class DesktopSession {
     if (executablePath && !path.isAbsolute(executablePath)) {
       throw new Error("Installed acceptance requires an absolute executable path");
     }
+    const marker = launchMarker();
     this.app = await electron.launch({
       ...(executablePath ? { executablePath } : {}),
       args: [
         ...(!executablePath
           ? [path.join(repositoryRoot, "apps/desktop/dist/electron/main.cjs")]
           : []),
+        marker,
         // A recovered profile must open via the same environment-only selection as the user guide.
         ...(this.dataDirectory === this.userData ? [`--user-data-dir=${this.userData}`] : []),
       ],
@@ -91,6 +97,8 @@ export class DesktopSession {
       timeout: 30_000,
     });
     this.launchIndex += 1;
+    this.lifetime = new ElectronLifetime(this.app, marker, this.logs);
+    await this.lifetime.initialize(installedArtifact);
     const child = this.app.process();
     child.stdout?.on("data", (data: Buffer) => this.logs.push(`[stdout] ${data.toString()}`));
     child.stderr?.on("data", (data: Buffer) => this.logs.push(`[stderr] ${data.toString()}`));
@@ -137,7 +145,7 @@ export class DesktopSession {
   }
 
   async stop(): Promise<void> {
-    if (this.app) await this.app.close();
+    if (this.lifetime) await this.lifetime.stop(false);
   }
 
   async restart(providerUrl?: string): Promise<void> {
@@ -154,18 +162,31 @@ export class DesktopSession {
   }
 
   async finish(): Promise<void> {
+    const cleanupErrors: unknown[] = [];
     try {
       await this.capture(
         this.info.status === this.info.expectedStatus ? "electron-window" : "failure-window",
       );
     } finally {
       try {
-        if (!installedArtifact && this.app && this.page && !this.page.isClosed()) {
-          await this.app.evaluate(({ dialog }) => {
-            dialog.showMessageBoxSync = () => 1;
-          });
+        if (this.lifetime && !this.lifetime.exited) {
+          try {
+            await this.lifetime.stop(true);
+          } catch (error) {
+            cleanupErrors.push(error);
+            this.logs.push(
+              `[lifecycle] bounded cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            try {
+              await this.lifetime.emergencyExit();
+            } catch (emergencyError) {
+              cleanupErrors.push(emergencyError);
+              this.logs.push(
+                `[lifecycle] emergency cleanup failed: ${emergencyError instanceof Error ? emergencyError.message : String(emergencyError)}`,
+              );
+            }
+          }
         }
-        await this.stop();
       } finally {
         await this.info.attach("electron-diagnostics", {
           body: this.logs.join("\n"),
@@ -194,6 +215,8 @@ export class DesktopSession {
         }
       }
     }
+    if (cleanupErrors.length && this.info.status === this.info.expectedStatus)
+      throw new AggregateError(cleanupErrors, "Electron fixture cleanup failed");
   }
 
   async configureKey(key = testKey): Promise<void> {

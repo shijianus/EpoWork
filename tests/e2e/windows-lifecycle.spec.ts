@@ -1,9 +1,9 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { promisify } from "node:util";
+import { terminateMain } from "./fixtures/windows-main";
 import { test, expect, repositoryRoot } from "./fixtures/desktop";
 
 function independentObserver(pid: number) {
@@ -59,29 +59,6 @@ if ($target) { try { $handle = $target.Handle; $entry = Get-CimInstance Win32_Pr
     timeout: 15_000,
     stdio: "pipe",
   });
-}
-
-async function terminateMain(pid: number, executable: string, userData: string) {
-  const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
-  const command = `
-$ErrorActionPreference='Stop';
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class EpoMainExit { [DllImport("kernel32.dll", SetLastError=true)] public static extern bool TerminateProcess(IntPtr handle, uint code); }';
-$target=Get-Process -Id ${pid} -ErrorAction Stop;
-try { $handle=$target.Handle; $entry=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}";
-if (-not $entry -or -not [string]::Equals($entry.ExecutablePath,${literal(executable)},[StringComparison]::OrdinalIgnoreCase) -or -not $entry.CommandLine.Contains(${literal(userData)}) -or [Math]::Abs(($target.StartTime.ToUniversalTime()-$entry.CreationDate.ToUniversalTime()).TotalMilliseconds) -ge 1) { throw 'Actual Electron Main identity mismatch; refusing termination' };
-if (-not [EpoMainExit]::TerminateProcess($handle,137)) { throw 'Actual Electron Main termination failed' };
-if (-not $target.WaitForExit(30000)) { throw 'Actual Electron Main did not exit' };
-[pscustomobject]@{pid=${pid};heldHandle=$true;exitCode=$target.ExitCode} | ConvertTo-Json -Compress;
-} finally {$target.Dispose()}
-`;
-  // Keep Playwright's event loop draining during shutdown. The independent observers
-  // still enforce their own 30s deadline for Main and each build process.
-  const { stdout } = await promisify(execFile)(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", command],
-    { encoding: "utf8", windowsHide: true, timeout: 40_000 },
-  );
-  return JSON.parse(stdout) as { pid: number; heldHandle: boolean; exitCode: number };
 }
 
 interface ProcessEvidence {
@@ -199,11 +176,7 @@ setInterval(() => {}, 1000);
       await desktop.capture(`before-${mode}-exit`);
       if (mode === "graceful") await desktop.stop();
       else {
-        forcedExit = await terminateMain(
-          mainIdentity.pid,
-          mainIdentity.executable,
-          desktop.userData,
-        );
+        forcedExit = await terminateMain(mainIdentity.pid, mainIdentity.executable, marker);
         expect(forcedExit).toEqual({ pid: mainIdentity.pid, heldHandle: true, exitCode: 137 });
       }
       observations = await Promise.all(observers.map((observer) => observer.result));
