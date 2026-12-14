@@ -119,7 +119,10 @@ test("G4/G8: authorized source reads and editor saves stay exact while command o
   await seedProject(desktop.projectDir);
   const token = "sk-fixture-source-must-stay-exact-123456789";
   const original = `export const token = "${token}";\n`;
+  const originalCrLf = "first preserved\r\nsecond preserved\r\n\r\n";
+  const editedCrLf = "first changed\r\nsecond preserved\r\n\r\n";
   fs.writeFileSync(path.join(desktop.projectDir, "source.mjs"), original);
+  fs.writeFileSync(path.join(desktop.projectDir, "line-endings.txt"), originalCrLf);
   await desktop.start();
   const { project } = await desktop.page.evaluate(
     (rootPath) => window.epocanvas.projects.open({ rootPath }),
@@ -145,6 +148,43 @@ test("G4/G8: authorized source reads and editor saves stay exact while command o
   await desktop.page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(desktop.page.getByText("Saved source.mjs", { exact: true })).toBeVisible();
   expect(fs.readFileSync(path.join(desktop.projectDir, "source.mjs"), "utf8")).toBe(edited);
+  await desktop.page.getByRole("button", { name: "line-endings.txt", exact: true }).click();
+  const crlfEditor = desktop.page.getByRole("textbox", {
+    name: "Edit line-endings.txt",
+    exact: true,
+  });
+  await expect
+    .poll(() => crlfEditor.locator(".cm-line").allTextContents())
+    .toEqual(originalCrLf.split("\r\n"));
+  await crlfEditor.fill(editedCrLf);
+  await expect(desktop.page.getByText(/Unsaved changes/, { exact: false })).toBeVisible();
+  await desktop.page.getByRole("button", { name: "Save", exact: true }).click();
+  const editedCrLfBytes = Buffer.from(editedCrLf);
+  await expect
+    .poll(() => fs.readFileSync(path.join(desktop.projectDir, "line-endings.txt")))
+    .toEqual(editedCrLfBytes);
+  const crlfSnapshot = await desktop.page.evaluate(
+    ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+    { id: project.id, relPath: "line-endings.txt" },
+  );
+  expect(crlfSnapshot).toEqual({
+    content: editedCrLf,
+    revision: createHash("sha256").update(editedCrLfBytes).digest("hex"),
+  });
+  await expect(desktop.page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await crlfEditor.press("Control+z");
+  await expect
+    .poll(() => crlfEditor.locator(".cm-line").allTextContents())
+    .toEqual(originalCrLf.split("\r\n"));
+  await expect(desktop.page.getByText(/Unsaved changes/, { exact: false })).toBeVisible();
+  expect(fs.readFileSync(path.join(desktop.projectDir, "line-endings.txt"))).toEqual(
+    editedCrLfBytes,
+  );
+  await crlfEditor.press("Control+y");
+  await expect
+    .poll(() => crlfEditor.locator(".cm-line").allTextContents())
+    .toEqual(editedCrLf.split("\r\n"));
+  await expect(desktop.page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await desktop.setNativeBuildDecision(0);
   const output = await desktop.page.evaluate(
     (id) =>
@@ -160,7 +200,7 @@ test("G4/G8: authorized source reads and editor saves stay exact while command o
   await expect(
     desktop.page.evaluate(({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath), {
       id: project.id,
-      relPath: `missing-${token}.txt`,
+      relPath: "missing-" + token + ".txt",
     }),
   ).rejects.toThrow("[REDACTED]");
   expect(desktop.logs.join("\n")).not.toContain(token);
@@ -176,10 +216,17 @@ test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard cl
     desktop.projectDir,
   );
   await desktop.restart();
+  const originalFile = await desktop.page.evaluate(
+    async (id) => window.epocanvas.projects.readFile(id, "keep.txt"),
+    project.id,
+  );
   await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
   await desktop.page.getByRole("button", { name: "keep.txt", exact: true }).click();
-  const editor = desktop.page.getByRole("textbox", { name: "Edit keep.txt", exact: true });
-  await editor.fill("unsaved draft retained after quit veto\n");
+  const originalBytes = fs.readFileSync(path.join(desktop.projectDir, "keep.txt"));
+  expect(originalFile.content).toBe(originalBytes.toString("utf8"));
+  expect(originalFile.revision).toBe(createHash("sha256").update(originalBytes).digest("hex"));
+  const projectsEditor = desktop.page.getByRole("textbox", { name: "Edit keep.txt", exact: true });
+  await projectsEditor.fill("unsaved draft retained after quit veto\n");
   await desktop.app.evaluate(({ app, dialog }) => {
     const state = globalThis as unknown as { closePrompts: number };
     state.closePrompts = 0;
@@ -196,13 +243,25 @@ test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard cl
     .toBe(1);
   expect(desktop.page.isClosed()).toBe(false);
   await expect
-    .poll(() => editor.locator(".cm-line").allTextContents())
+    .poll(() => projectsEditor.locator(".cm-line").allTextContents())
     .toEqual("unsaved draft retained after quit veto\n".split("\n"));
   const { projects } = await desktop.page.evaluate(() => window.epocanvas.projects.list());
   expect(projects).toContainEqual(expect.objectContaining({ id: project.id }));
-  expect(fs.readFileSync(path.join(desktop.projectDir, "keep.txt"), "utf8")).toBe(
-    "existing project: preserve exactly\n",
-  );
+  const diskBytes = fs.readFileSync(path.join(desktop.projectDir, "keep.txt"));
+  expect(diskBytes).toEqual(originalBytes);
+  expect(originalFile.revision).toBe(createHash("sha256").update(diskBytes).digest("hex"));
+  expect(
+    await desktop.page.evaluate(
+      ({ projectId, filePath }) => window.epocanvas.projects.readFile(projectId, filePath),
+      { projectId: project.id, filePath: "keep.txt" },
+    ),
+  ).toEqual(originalFile);
+  expect(
+    await desktop.page.evaluate(() => window.epocanvas.chat.listConversations()),
+  ).toMatchObject({ conversations: [] });
+  expect(await desktop.page.evaluate(() => window.epocanvas.getInfo())).toMatchObject({
+    dbPath: path.join(desktop.userData, "epocanvas.sqlite"),
+  });
   const closed = desktop.app.waitForEvent("close");
   await desktop.app.evaluate(({ app, dialog }) => {
     dialog.showMessageBoxSync = () => 1;

@@ -274,7 +274,7 @@ export function ProjectsView({
     [activeId, dirty, switchProject],
   );
   useEffect(() => {
-    if (!active || !requestedProjectId) return;
+    if (!active || !requestedProjectId || busy) return;
     let current = true;
     void window.epocanvas.projects
       .list()
@@ -283,7 +283,7 @@ export function ProjectsView({
         setProjects(available);
         if (!available.some((item) => item.id === requestedProjectId)) {
           setError("The project for this Work run is no longer registered.");
-        } else if (busy || working) {
+        } else if (working) {
           setError("Finish the current project operation, then open the Work result again.");
         } else if (requestedProjectId === activeId) {
           await refreshOpenFiles(requestedProjectId);

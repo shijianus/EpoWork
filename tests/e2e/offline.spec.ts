@@ -396,7 +396,7 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
 }) => {
   const provider = new OfflineProvider();
   try {
-    await initialize(desktop, provider);
+    const projectId = await initialize(desktop, provider);
     const expected = 'console.log("OFFLINE_AGENT_REAL_EDIT");\n';
     const initialSource = [
       'export function greet(target = "World") {',
@@ -454,7 +454,24 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       .getByLabel("Local directory path")
       .fill(path.join(path.dirname(desktop.projectDir), "other-project"));
     await page.getByRole("button", { name: "Create Project", exact: true }).click();
+    const otherProjectRoot = path.join(path.dirname(desktop.projectDir), "other-project");
+    const otherProjectId = await page.evaluate(async (rootPath) => {
+      const { projects } = await window.epocanvas.projects.list();
+      return projects.find((item) => item.root_path === rootPath)?.id ?? "";
+    }, otherProjectRoot);
+    expect(otherProjectId).not.toBe("");
     await page.getByRole("button", { name: "src/index.mjs", exact: true }).click();
+    const otherSourcePath = path.join(otherProjectRoot, "src/index.mjs");
+    const originalOtherSourceBytes = fs.readFileSync(otherSourcePath);
+    const originalOtherSource = originalOtherSourceBytes.toString("utf8");
+    const otherFile = await page.evaluate(
+      ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+      { id: otherProjectId, relPath: "src/index.mjs" },
+    );
+    expect(otherFile.content).toBe(originalOtherSource);
+    expect(otherFile.revision).toBe(
+      createHash("sha256").update(originalOtherSourceBytes).digest("hex"),
+    );
     const editor = page.getByRole("textbox", { name: "Edit src/index.mjs", exact: true });
     await editor.fill("Unsaved in the other project");
     const work = page.getByRole("button", { name: "Work", exact: true });
@@ -465,12 +482,26 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
     await expect
       .poll(() => editor.locator(".cm-line").allTextContents())
       .toEqual(["Unsaved in the other project"]);
+    expect(fs.readFileSync(otherSourcePath)).toEqual(originalOtherSourceBytes);
+    expect(
+      await page.evaluate(({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath), {
+        id: otherProjectId,
+        relPath: "src/index.mjs",
+      }),
+    ).toEqual(otherFile);
     await work.click();
     await openResult.click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Offline real tool project", exact: true }),
     ).toBeVisible();
+    expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"), "utf8")).toBe(expected);
+    const workFile = await page.evaluate(
+      ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+      { id: projectId, relPath: "src/index.mjs" },
+    );
+    expect(workFile.content).toBe(expected);
+    expect(workFile.revision).toBe(createHash("sha256").update(expected).digest("hex"));
     await page.getByRole("button", { name: "src/index.mjs", exact: true }).click();
     await expect
       .poll(() => editor.locator(".cm-line").allTextContents())
@@ -482,21 +513,108 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
     await expect
       .poll(() => editor.locator(".cm-line").allTextContents())
       .toEqual(sameProjectDraft.split("\n"));
-    expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"), "utf8")).toBe(expected);
+    expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"))).toEqual(
+      Buffer.from(expected),
+    );
+    const sameProjectFile = await page.evaluate(
+      ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+      { id: projectId, relPath: "src/index.mjs" },
+    );
+    expect(sameProjectFile.content).toBe(expected);
+    expect(sameProjectFile.revision).toBe(createHash("sha256").update(expected).digest("hex"));
     await expect(page.getByRole("button", { name: "Discard changes", exact: true })).toHaveCount(0);
     await editor.fill(expected);
-    await page.getByRole("button", { name: "package.json", exact: true }).click();
+    const diskManifest = path.join(desktop.projectDir, "package.json");
+    const beforeRefreshBytes = fs.readFileSync(diskManifest);
+    const beforeRefresh = beforeRefreshBytes.toString("utf8");
+    const beforeRefreshRevision = createHash("sha256").update(beforeRefreshBytes).digest("hex");
+    const initialManifest = await page.evaluate(
+      ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+      { id: projectId, relPath: "package.json" },
+    );
+    expect(initialManifest).toEqual({ content: beforeRefresh, revision: beforeRefreshRevision });
+    await page.evaluate(() => {
+      const bridge = window.epocanvas.projects;
+      const realReadFile = bridge.readFile.bind(bridge);
+      const realList = bridge.list.bind(bridge);
+      const state = window as unknown as {
+        r06EditorRace: { started: boolean; listCalls: number; resume: () => void };
+      };
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      state.r06EditorRace = {
+        started: false,
+        listCalls: 0,
+        resume: () => releaseRead(),
+      };
+      bridge.readFile = async (id, relPath) => {
+        if (relPath === "package.json" && !state.r06EditorRace.started) {
+          state.r06EditorRace.started = true;
+          await readGate;
+        }
+        return realReadFile(id, relPath);
+      };
+      bridge.list = async () => {
+        state.r06EditorRace.listCalls += 1;
+        return realList();
+      };
+    });
     const manifestEditor = page.getByRole("textbox", { name: "Edit package.json", exact: true });
-    const beforeRefresh = fs.readFileSync(path.join(desktop.projectDir, "package.json"), "utf8");
+    await page.getByRole("button", { name: "package.json", exact: true }).click();
+    try {
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { r06EditorRace: { started: boolean } }).r06EditorRace.started,
+          ),
+        )
+        .toBe(true);
+      await work.click();
+      await openResult.click();
+    } finally {
+      await page.evaluate(() =>
+        (window as unknown as { r06EditorRace: { resume: () => void } }).r06EditorRace.resume(),
+      );
+    }
     await expect
       .poll(() => manifestEditor.locator(".cm-line").allTextContents())
       .toEqual(beforeRefresh.split("\n"));
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { r06EditorRace: { listCalls: number } }).r06EditorRace.listCalls,
+        ),
+      )
+      .toBe(1);
     await work.click();
-    fs.appendFileSync(path.join(desktop.projectDir, "package.json"), "\n");
+    fs.appendFileSync(diskManifest, "\n");
+    const expectedManifestBytes = fs.readFileSync(diskManifest);
+    const expectedManifest = expectedManifestBytes.toString("utf8");
+    const expectedManifestRevision = createHash("sha256")
+      .update(expectedManifestBytes)
+      .digest("hex");
     await openResult.click();
     await expect
       .poll(() => manifestEditor.locator(".cm-line").allTextContents())
-      .toEqual(`${beforeRefresh}\n`.split("\n"));
+      .toEqual(expectedManifest.split("\n"));
+    expect(fs.readFileSync(diskManifest)).toEqual(expectedManifestBytes);
+    expect(
+      await page.evaluate(({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath), {
+        id: projectId,
+        relPath: "package.json",
+      }),
+    ).toEqual({ content: expectedManifest, revision: expectedManifestRevision });
+    await expect(page.getByRole("status")).toContainText("Saved");
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Discard changes", exact: true })).toHaveCount(0);
+    await manifestEditor.press("Control+z");
+    await expect
+      .poll(() => manifestEditor.locator(".cm-line").allTextContents())
+      .toEqual(expectedManifest.split("\n"));
     await work.click();
     await page.getByRole("button", { name: "Send results to Chat", exact: true }).click();
     await expect(page.getByRole("button", { name: "Chat", exact: true })).toHaveAttribute(
@@ -510,7 +628,31 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       (id) => window.epocanvas.chat.getConversation(id),
       conversations[0]!.id,
     );
-    expect(JSON.stringify(result)).toContain("Offline fixture completed");
+    const handoffEvents = detail.events
+      .filter((event) =>
+        [
+          "message.completed",
+          "file.created",
+          "file.modified",
+          "file.deleted",
+          "tool.completed",
+          "run.completed",
+          "run.failed",
+          "run.cancelled",
+        ].includes(event.type),
+      )
+      .map((event) => `${event.type}: ${JSON.stringify(event.payload)}`)
+      .join("\n")
+      .slice(-50_000);
+    const expectedHandoff = `Work run ${runId}\nStatus: completed\n\n${handoffEvents}`;
+    expect(result.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      status: "completed",
+      content: { text: expectedHandoff },
+    });
+    await expect(
+      page.getByText("Offline fixture completed: real file edit and build.", { exact: false }),
+    ).toBeVisible();
     await desktop.restart(provider.url);
     const restored = await desktop.page.evaluate(
       (id) => window.epocanvas.chat.getConversation(id),
@@ -518,7 +660,21 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
     );
     expect(restored.messages).toEqual(result.messages);
     expect((await runDetail(desktop, runId)).events).toEqual(detail.events);
-    expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"), "utf8")).toBe(expected);
+    expect(fs.readFileSync(path.join(desktop.projectDir, "src/index.mjs"))).toEqual(
+      Buffer.from(expected),
+    );
+    const restoredWorkFile = await desktop.page.evaluate(
+      ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+      { id: projectId, relPath: "src/index.mjs" },
+    );
+    expect(restoredWorkFile).toEqual(workFile);
+    expect(fs.readFileSync(diskManifest)).toEqual(expectedManifestBytes);
+    expect(
+      await desktop.page.evaluate(
+        ({ id, relPath }) => window.epocanvas.projects.readFile(id, relPath),
+        { id: projectId, relPath: "package.json" },
+      ),
+    ).toEqual({ content: expectedManifest, revision: expectedManifestRevision });
     expect(provider.requests).toHaveLength(4);
     expect(provider.errors).toEqual([]);
   } finally {
