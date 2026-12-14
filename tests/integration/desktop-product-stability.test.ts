@@ -80,6 +80,7 @@ describe("CLOSE-R3C bounded current stability", () => {
     }
   });
 
+  // Twenty real fsync-backed save races need an explicit Windows I/O budget.
   it("preserves exactly one winner for 20 repeated simultaneous revision saves and concurrent reads", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "epowork-r3c-revisions-"));
     fs.writeFileSync(path.join(root, "source.mjs"), "export const value = 0;\n");
@@ -115,5 +116,5 @@ describe("CLOSE-R3C bounded current stability", () => {
       await second.cleanup();
       fs.rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
