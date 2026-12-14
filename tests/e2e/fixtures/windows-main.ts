@@ -9,7 +9,11 @@ export async function terminateMain(pid: number, executable: string, marker: str
   const command = `
 $ErrorActionPreference='Stop';
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class EpoMainExit { [DllImport("kernel32.dll", SetLastError=true)] public static extern bool TerminateProcess(IntPtr handle, uint code); }';
-$target=Get-Process -Id ${pid} -ErrorAction Stop;
+$target=Get-Process -Id ${pid} -ErrorAction SilentlyContinue;
+if (-not $target) {
+  [pscustomobject]@{pid=${pid};heldHandle=$false;exitCode=$null;alreadyExited=$true} | ConvertTo-Json -Compress;
+  exit 0;
+}
 try { $handle=$target.Handle; $entry=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}";
 if (-not $entry -or -not [string]::Equals($entry.ExecutablePath,${literal(executable)},[StringComparison]::OrdinalIgnoreCase) -or -not $entry.CommandLine.Contains(${literal(marker)}) -or [Math]::Abs(($target.StartTime.ToUniversalTime()-$entry.CreationDate.ToUniversalTime()).TotalMilliseconds) -ge 1) { throw 'Actual Electron Main identity mismatch; refusing termination' };
 if (-not [EpoMainExit]::TerminateProcess($handle,137)) { throw 'Actual Electron Main termination failed' };
@@ -23,5 +27,10 @@ if (-not $target.WaitForExit(30000)) { throw 'Actual Electron Main did not exit'
     ["-NoProfile", "-NonInteractive", "-Command", command],
     { encoding: "utf8", windowsHide: true, timeout: 40_000 },
   );
-  return JSON.parse(stdout) as { pid: number; heldHandle: boolean; exitCode: number };
+  return JSON.parse(stdout) as {
+    pid: number;
+    heldHandle: boolean;
+    exitCode: number | null;
+    alreadyExited: boolean;
+  };
 }

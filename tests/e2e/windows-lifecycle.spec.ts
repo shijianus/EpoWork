@@ -176,7 +176,7 @@ setInterval(() => {}, 1000);
       await desktop.capture(`before-${mode}-exit`);
       if (mode === "graceful") await desktop.stop();
       else {
-        forcedExit = await terminateMain(mainIdentity.pid, mainIdentity.executable, marker);
+        forcedExit = await terminateMain(mainIdentity.pid, mainIdentity.executable, desktop.mainMarker);
         expect(forcedExit).toEqual({ pid: mainIdentity.pid, heldHandle: true, exitCode: 137 });
       }
       observations = await Promise.all(observers.map((observer) => observer.result));

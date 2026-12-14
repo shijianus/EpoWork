@@ -63,6 +63,11 @@ export class DesktopSession {
   private launchIndex = 0;
   private lifetime?: ElectronLifetime;
 
+  get mainMarker(): string {
+    if (!this.lifetime) throw new Error("Electron has not been started");
+    return this.lifetime.marker;
+  }
+
   constructor(private readonly info: TestInfo) {
     fs.mkdirSync(this.userData, { recursive: true });
   }
@@ -173,14 +178,13 @@ export class DesktopSession {
           try {
             await this.lifetime.stop(true);
           } catch (error) {
-            cleanupErrors.push(error);
             this.logs.push(
               `[lifecycle] bounded cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
             );
             try {
               await this.lifetime.emergencyExit();
             } catch (emergencyError) {
-              cleanupErrors.push(emergencyError);
+              cleanupErrors.push(error, emergencyError);
               this.logs.push(
                 `[lifecycle] emergency cleanup failed: ${emergencyError instanceof Error ? emergencyError.message : String(emergencyError)}`,
               );

@@ -86,7 +86,7 @@ export class ElectronLifetime {
 
   constructor(
     private readonly application: ElectronApplication,
-    private readonly marker: string,
+    readonly marker: string,
     private readonly logs: string[],
   ) {
     this.child = application.process();
@@ -144,6 +144,14 @@ export class ElectronLifetime {
     this.logs.push(`[lifecycle] emergency termination requested for Main ${pid}`);
     if (process.platform === "win32") {
       const result = await terminateMain(pid, executable, this.marker);
+      if (result.alreadyExited) {
+        // Playwright launches Electron through a Windows shell. Main may already
+        // be gone while that owned launcher is still waiting on its pipe.
+        if (!this.exited) this.child.kill();
+        await bounded(this.exit, 5_000, "Electron launcher exit");
+        this.logs.push(`[lifecycle] Main ${pid} was already gone; launcher exit observed`);
+        return;
+      }
       if (result.pid !== pid || !result.heldHandle || result.exitCode !== 137)
         throw new Error("Could not verify emergency Main termination");
     } else if (this.child.pid !== pid || !this.child.kill("SIGKILL")) {
