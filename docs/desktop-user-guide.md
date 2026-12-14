@@ -24,7 +24,7 @@ Image input, attachments, web search and image generation are unavailable in thi
 
 ## Local Projects
 
-**New Project** creates template files in a new or empty directory. **Open Existing Project** registers an existing directory without scaffolding. Neither operation runs a model request. Choose a location outside application, operating-system and credential directories.
+**New Project** creates template files at a new path that must not already exist. An existing directory is refused even when it is empty; enter a new child-folder path instead of creating that folder first. **Open Existing Project** registers an existing directory without scaffolding. Neither operation runs a model request. Choose a location outside application, operating-system and credential directories.
 
 The file tree groups folders and supports path filtering. Protected files, linked paths, dependency/build directories and over-budget entries are omitted. Listing is limited to 1,500 files. Open several file tabs and use CodeMirror's search, line numbers and go-to-line controls. JavaScript, TypeScript and JSX have syntax highlighting; other file types use plain text. This is a basic editor, not a full IDE or language server.
 
@@ -48,20 +48,64 @@ After restart, interrupted tasks remain in history and are not automatically rep
 
 ## Back up and restore application data
 
-In Settings, finish tasks, builds and Chat requests, then choose **Back up SQLite data**. Pick a new filename. A consistent SQLite snapshot is checked for integrity and foreign keys and gets an adjacent SHA256 manifest. Keep both files together. Backups contain private history and should be stored securely.
+### What the backup contains
 
-Scope: conversations, usage, model preferences, project registrations, task history and database records. Project source files, local blobs, Chromium preferences, OS-bound provider credentials and non-database acceptance authorizations are excluded. Back up project source separately. Credentials are never converted to cross-device plaintext.
+The backup contains only SQLite history, preferences and registrations: saved Chat conversations and messages, Work tasks and events, usage, model preferences and project registrations/metadata. It does not copy project source files, local blobs, Chromium preferences, the credential vault or system-bound provider keys, or separate acceptance authorizations. Back up project source and blobs separately. Provider credentials must be reauthorized in the restored profile before making requests; keys are never exported as plaintext.
 
-**Restore backup to new directory** validates the backup and manifest, asks for confirmation, then creates an independent directory beneath the chosen parent. Damaged backups and existing destinations are rejected. Original data remains in place and the running app does not switch to the restored directory. Provider keys require reauthorization when restored data is opened.
+**Restoring project registrations does not create independent copies of your projects.** Their saved absolute paths still point to the original source directories. Opening a registered project reads those original files; saving edits, running builds or approving Work file operations affects those source files. A separate application data directory isolates database history and preferences, not project source. If the source has moved or is missing, restore it separately and use **Open Existing Project** to register its current location.
 
-For controlled recovery, close the app and launch its EXE with the absolute restored data directory in `EPOCANVAS_USER_DATA`. This overrides both application and Chromium data for that launch. For example, in PowerShell:
+### Save a verified backup in Settings
+
+1. Save open files and finish Chat requests, Work tasks and builds. Open **Settings → Local data maintenance** and note **Current data directory** so you can identify your original profile later.
+2. Choose **Back up SQLite data**. In the Save dialog, choose a new `.sqlite` filename in a writable folder with enough free space. Existing backups and manifests are never overwritten.
+3. Keep the app open until **Backup verified** appears. The app takes a consistent SQLite snapshot, checks database integrity and foreign keys, and writes an adjacent SHA256 manifest. For example, `EpoCanvas-backup.sqlite` is paired with `EpoCanvas-backup.sqlite.manifest.json`. Settings shows both paths, the checksum, size and scope; **Copy backup details** copies this record.
+4. Keep both files together with their matching names when moving or storing them. Backups contain private conversation and task text; store them securely.
+
+You can cancel in the file dialog before work starts. **Backup canceled** means no new backup was created and the current data directory is unchanged. While a request is pending, wait for a verified result or an error; the UI does not show a progress percentage or offer cancellation once file work has begun.
+
+If **Backup failed** appears, finish active requests, tasks and builds, check free disk space and folder permissions, then choose **Retry backup…** with a new filename. Low disk space, write errors or incomplete verification are failures, not completed backups. An interrupted operation may leave temporary or unverified files; a `.sqlite` file alone is not a verified backup.
+
+### Restore to an independent data directory
+
+1. With requests, tasks and builds finished, choose **Restore backup to new directory** in Settings. Select the backup `.sqlite` file with its matching `.manifest.json` beside it.
+2. Choose an existing parent folder for recovery. The app proposes a new `EpoCanvas-restored-…` child directory beneath it. Review the backup and new directory in the native confirmation, then choose **Restore to new directory**.
+3. Wait for **Backup restored and verified in a new directory**. Restore checks the manifest format, file size, SHA256, database integrity and foreign keys. Damaged backups and existing destination directories are rejected. The original application data stays in place: restore neither overwrites the active database nor switches the running app to the recovered profile.
+4. Under **Open restored data**, record **Restored data directory**, **Restored SQLite DB** and the checksum. **Copy restored data details** copies these details, including the full directory path. Save them before closing the app.
+
+Canceling either folder/file selection or the confirmation before work starts creates no restored directory and leaves current data unchanged. If **Restore failed** appears, check free space and folder permissions and keep the backup and matching manifest together. For checksum or database errors, use another verified backup and choose **Retry restore…**. A failed restore may preserve a diagnostic directory; do not open it as verified data. **Open restored data** retains the last successful restore from this Settings session after a later canceled or failed request, so check which result you are copying.
+
+### Open and check the restored profile
+
+1. Find the installed **EpoCanvas AI Workspace** shortcut on the desktop or in Start. From Start, right-click and choose **Open file location** to find the shortcut in Explorer. Open the shortcut's **Properties** and copy the full application `.exe` path from **Target**. Use the installed application EXE, not the Setup installer or the `.lnk` shortcut. Copy only the executable path, without shortcut arguments; surrounding double quotes are accepted. If needed, use **Open File Location** in Properties to locate the EXE in Explorer.
+2. Paste that path into **Installed application EXE path** under **Open restored data**. Review the generated command and choose **Copy PowerShell launch command**. The app checks the absolute Windows path format and `.exe` suffix, but you must select the correct installed file. If copying details or the command fails, select the displayed text and press Ctrl+C.
+3. Save the copied command somewhere you can access after closing the app. Save open files, finish active Chat requests, Work tasks and builds, then close every EpoCanvas window before launching the restored profile.
+4. Open Windows PowerShell as your normal Windows user. Paste the entire copied command and press Enter. Leave PowerShell open until the app closes. The installed app needs no Node.js or pnpm for this procedure.
+
+The generated command uses `try`/`finally` to preserve the previous process value of `EPOCANVAS_USER_DATA`, including when launch fails. `Start-Process -Wait -ErrorAction Stop` waits for the app to exit before restoring that value. It selects the restored application and Chromium data directories for this launch without changing your user or system environment settings. For example, the command has this form; use your actual restored directory and installed EXE path:
 
 ```powershell
-$env:EPOCANVAS_USER_DATA = 'C:\EpoCanvas-recovery\EpoCanvas-restored-data'
-& 'C:\Path\To\EpoCanvas AI Workspace.exe'
+$epocanvasPreviousData = [Environment]::GetEnvironmentVariable('EPOCANVAS_USER_DATA', 'Process')
+try {
+  $env:EPOCANVAS_USER_DATA = 'C:\EpoCanvas-recovery\EpoCanvas-restored-data'
+  Start-Process -FilePath 'C:\Path\To\EpoCanvas AI Workspace.exe' -Wait -ErrorAction Stop
+} finally {
+  if ($null -eq $epocanvasPreviousData) {
+    Remove-Item Env:EPOCANVAS_USER_DATA -ErrorAction SilentlyContinue
+  } else {
+    $env:EPOCANVAS_USER_DATA = $epocanvasPreviousData
+  }
+}
 ```
 
-Remove the environment override before returning to the original profile. If startup reports SQLite damage, preserve the original data directory before diagnosing it. Do not replace the database with an unverified copy. An interrupted backup may leave temporary/unverified files; restore accepts only a matching, valid snapshot and manifest. Low disk space or a write failure is an error, never a completed backup.
+In the restored app, open **Settings → Appearance & local privacy** and confirm **Local data** matches the recorded restored directory. Inspect older Chat conversations, Work history and project registrations saved at the time of the backup. Interrupted Work tasks are not automatically replayed. Existing project registrations still refer to the original source paths described above; inspecting restored history does not restore source files to their earlier contents.
+
+You can inspect saved history and preferences and open/edit local projects without a provider key or model request. Edits and authorized builds still act on the registered source files; builds may use the network. Reauthorize provider keys in Settings before sending Chat or starting model-driven Work. Backup, restore and launching the restored profile do not make a provider request.
+
+To check persistence, close the restored app, wait for the PowerShell prompt to return, then run the same saved command again. Confirm the restored **Local data** path, history and any saved local changes remain after restart. Using the usual shortcut would reopen your normal profile instead. If startup reports SQLite damage, preserve the original and recovery directories before diagnosing it; do not replace the active database with an unverified copy.
+
+### Return to the original profile
+
+Close every restored app window, let the command finish, then close that PowerShell window and open your usual EpoCanvas shortcut. Confirm Settings shows the original data directory you recorded before backup. The command restores any previous process override instead of discarding it; if you normally use a custom profile, return through its original launcher. Keep both directories. History or preference changes in the restored profile are not automatically merged into the original profile, and neither profile should be overwritten by manually copying the restored database over the active database.
 
 ## Privacy, security and feedback
 

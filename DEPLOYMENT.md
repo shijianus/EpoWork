@@ -86,16 +86,22 @@ pnpm --filter @ai-workspace/web exec wrangler deploy
 
 ## 8. Desktop data backup and recovery
 
-The maintenance tool requires Node with `node:sqlite.backup` support (verified here on Node 24.14.0). Close the application first and choose new backup and restore paths. It snapshots the actual SQLite database, checks integrity and foreign keys, and writes a SHA256 manifest. It does not send data over the network.
+The desktop app provides **Settings → Local data maintenance → Back up SQLite data** and **Restore backup to new directory**. Settings shows progress, cancellation/errors and verified results, with controls to copy backup details, the restored directory details and a PowerShell launch command. Ordinary users can use the installed application without Node.js or pnpm. Follow the [Windows user guide's backup and recovery instructions](docs/desktop-user-guide.md#back-up-and-restore-application-data) for the file dialogs, installed EXE selection, closing the current app, opening and restarting the restored profile, and returning to the original profile.
+
+Backup creates a consistent SQLite snapshot, checks integrity and foreign keys, and writes an adjacent `<backup>.sqlite.manifest.json` SHA256/size manifest. Keep the snapshot and its matching manifest together. Restore validates both files, asks for confirmation in Settings, and creates an independent new directory beneath the selected parent. Existing destinations and checksum/database failures are rejected. It preserves original data and never automatically overwrites or switches the active data directory. A canceled or failed request is not a verified backup or restore; check the displayed result before using any output.
+
+Scope is limited to SQLite history, preferences and registrations: conversations/messages, task history/events, usage, model preferences and project registrations/metadata. Project source files, local blobs, Chromium preferences, the credential vault/system-bound provider keys and separate acceptance authorizations are excluded. Back up project source and blobs separately; reauthorize providers in the restored profile before making requests. Registered absolute project paths still refer to the original source directories, so edits, builds and approved Work file operations from the restored profile affect those source files.
+
+Opening recovered data requires an explicit launch of the installed EXE with `EPOCANVAS_USER_DATA` set to the new absolute directory; this also isolates Chromium profile/cache data. The Settings-generated PowerShell command preserves the previous process value with `try`/`finally` and uses `Start-Process -Wait -ErrorAction Stop`. Copy it before closing the app, and follow the linked guide to verify older Chat/Work/project records, use local features without a model request, and restart with the same restored directory. Backup and restore operate locally without sending data over the network. Restore does not automatically resume interrupted Work tasks or provide a full agent checkpoint.
+
+The source repository also includes an optional maintenance CLI for operators. It requires Node with `node:sqlite.backup` support (verified here on Node 24.14.0). Close the application first and choose new backup and restore paths:
 
 ```powershell
-node scripts/desktop-data-backup.mjs backup "C:\\path\\to\\EpoCanvas data" "D:\\Backups\\EpoCanvas-2026-12-06.sqlite"
-node scripts/desktop-data-backup.mjs restore "D:\\Backups\\EpoCanvas-2026-12-06.sqlite" "D:\\Recovery\\EpoCanvas recovered"
+node scripts/desktop-data-backup.mjs backup "C:\path\to\EpoCanvas data" "D:\Backups\EpoCanvas-2026-12-06.sqlite"
+node scripts/desktop-data-backup.mjs restore "D:\Backups\EpoCanvas-2026-12-06.sqlite" "D:\Recovery\EpoCanvas recovered"
 ```
 
-Restore requires a new directory and matching manifest; it refuses existing destinations and checksum failures. The original database is preserved. To inspect the recovered data, launch the application with `EPOCANVAS_USER_DATA` set to the new absolute directory. This variable also isolates Chromium profile/cache data. Keep a copy of the original directory before changing normal startup settings.
-
-The backup covers conversations, messages, task events, usage, model preferences and project metadata. Local project source folders and blobs must be backed up separately. System-bound provider credentials are deliberately excluded; reauthorize providers in the recovered profile. There is no in-app automatic backup/restore or full agent checkpoint resume claim.
+The CLI uses the same snapshot/manifest verification and new-directory restrictions. Keep both original and recovered directories; do not copy the restored database over the active database. To return to the original profile, close the restored app and its PowerShell window, then use the usual shortcut or original custom-profile launcher.
 
 ## 9. Windows internal candidate acceptance
 

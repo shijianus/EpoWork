@@ -741,7 +741,14 @@ export function SettingsView({
                   Local data matches the restored directory above. Provider keys and acceptance
                   authorizations are excluded from the backup; reauthorize before making requests.
                   Project registrations still refer to their original source directories; project
-                  files and blobs were not restored.
+                  files and blobs were not restored. Editing a registered project changes the files
+                  in that original directory. Create a project in a new location to try the restored
+                  workspace without changing those files.
+                </li>
+                <li>
+                  Check your saved conversations and Work history, then create a local project or
+                  save a file. Close the app and run this command again to confirm the restored
+                  workspace keeps your changes. Local Projects work without a provider key.
                 </li>
               </ol>
               <Input

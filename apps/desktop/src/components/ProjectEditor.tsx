@@ -45,6 +45,9 @@ export function ProjectEditor({
           lineSeparator.current.of(
             EditorState.lineSeparator.of(initial.current.includes("\r\n") ? "\r\n" : "\n"),
           ),
+          EditorView.clipboardInputFilter.of((text, state) =>
+            text.replace(/\r\n?|\n/g, state.lineBreak),
+          ),
           lineNumbers(),
           history(),
           drawSelection(),

@@ -487,7 +487,10 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
     await editor.fill(expected);
     await page.getByRole("button", { name: "package.json", exact: true }).click();
     const manifestEditor = page.getByRole("textbox", { name: "Edit package.json", exact: true });
-    const beforeRefresh = (await manifestEditor.locator(".cm-line").allTextContents()).join("\n");
+    const beforeRefresh = fs.readFileSync(path.join(desktop.projectDir, "package.json"), "utf8");
+    await expect
+      .poll(() => manifestEditor.locator(".cm-line").allTextContents())
+      .toEqual(beforeRefresh.split("\n"));
     await work.click();
     fs.appendFileSync(path.join(desktop.projectDir, "package.json"), "\n");
     await openResult.click();
