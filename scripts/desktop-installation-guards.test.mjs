@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -45,7 +46,7 @@ function temporary(run) {
   }
 }
 
-function powershell(body, env = process.env) {
+function powershell(body, env = process.env, executable = "powershell.exe") {
   // Guard tests never launch an installer, an uninstaller, Electron, or a build.
   // Start from an inert Node environment before invoking any version/temp-root probe.
   const childEnv = { ...env };
@@ -54,7 +55,7 @@ function powershell(body, env = process.env) {
       delete childEnv[name];
   }
   return spawnSync(
-    "powershell.exe",
+    executable,
     [
       "-NoLogo",
       "-NoProfile",
@@ -133,6 +134,110 @@ ConvertTo-Json -InputObject $results -Depth 5 -Compress;
     assert.equal(parsed[2].commands.filter((name) => name === "Start-Process").length, 0);
   },
 );
+
+for (const [label, executable] of [
+  ["Windows PowerShell 5.1", "powershell.exe"],
+  ["PowerShell 7", "pwsh.exe"],
+]) {
+  test(
+    `file bindings hash real bytes and fail closed without Get-FileHash (${label})`,
+    windows,
+    (t) => {
+      if (executable === "pwsh.exe") {
+        const probe = powershell("$PSVersionTable.PSVersion.Major", process.env, executable);
+        if (probe.error?.code === "ENOENT") {
+          t.skip("PowerShell 7 is not installed");
+          return;
+        }
+        assert.equal(probe.status, 0, probe.error?.message || probe.stderr);
+        assert.ok(Number(probe.stdout.trim()) >= 7);
+      }
+      temporary((directory) => {
+        const fixtures = [
+          ["empty.txt", Buffer.alloc(0)],
+          ["binary [literal] 空格.bin", Buffer.from([0, 255, 128, 13, 10, 0, 195, 169])],
+          ["stream.bin", Buffer.from(Array.from({ length: 1024 * 1024 + 17 }, (_, i) => i % 256))],
+        ].map(([name, bytes]) => {
+          const file = path.join(directory, name);
+          fs.writeFileSync(file, bytes);
+          return {
+            path: file,
+            bytes: bytes.length,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          };
+        });
+        const target = path.join(directory, "real-directory");
+        const junction = path.join(directory, "junction");
+        fs.mkdirSync(target);
+        fs.writeFileSync(path.join(target, "owned.txt"), "junction fixture");
+        fs.symlinkSync(target, junction, "junction");
+        const result = json(
+          powershell(
+            `
+Import-Module Microsoft.PowerShell.Management;
+Remove-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue;
+Import-Module Microsoft.PowerShell.Utility -Cmdlet ConvertTo-Json;
+Remove-Item Function:\\Get-FileHash -ErrorAction SilentlyContinue;
+$PSModuleAutoLoadingPreference = 'None';
+$env:PSModulePath = ${literal(path.join(directory, "missing-modules"))};
+if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) { throw 'Hash command is unexpectedly available' }
+. ${literal(common)};
+$bindings = @();
+foreach ($file in @(${fixtures.map((fixture) => literal(fixture.path)).join(", ")})) {
+  $binding = Get-DesktopAcceptanceFile $file;
+  Assert-DesktopAcceptanceFile $binding;
+  $bindings += $binding;
+  $exclusive = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None);
+  $exclusive.Dispose();
+}
+$script:denied = @();
+function Assert-Refused([string]$Name, [scriptblock]$Operation) {
+  $refused = $false;
+  try { & $Operation | Out-Null } catch { $refused = $true }
+  if (-not $refused) { throw "Expected refusal: $Name" }
+  $script:denied += $Name;
+}
+Assert-Refused 'missing' { Get-DesktopAcceptanceFile ${literal(path.join(directory, "missing.bin"))} };
+Assert-Refused 'directory' { Get-DesktopAcceptanceFile ${literal(directory)} };
+Assert-Refused 'reparse-parent' { Get-DesktopAcceptanceFile ${literal(path.join(junction, "owned.txt"))} };
+$locked = [IO.File]::Open($bindings[1].path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None);
+try { Assert-Refused 'unreadable' { Get-DesktopAcceptanceFile $bindings[1].path } }
+finally { $locked.Dispose() }
+$exclusive = [IO.File]::Open($bindings[1].path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None);
+$exclusive.Dispose();
+$changed = [IO.File]::ReadAllBytes($bindings[1].path);
+$changed[0] = $changed[0] -bxor 255;
+[IO.File]::WriteAllBytes($bindings[1].path, $changed);
+Assert-Refused 'same-size-hash-change' { Assert-DesktopAcceptanceFile $bindings[1] };
+$wrongSize = @{ path = $bindings[0].path; bytes = 1; sha256 = $bindings[0].sha256 };
+Assert-Refused 'size-change' { Assert-DesktopAcceptanceFile $wrongSize };
+ConvertTo-Json -InputObject @{ bindings = $bindings; denied = $denied; hashCommandUnavailable = $true; version = $PSVersionTable.PSVersion.ToString() } -Depth 5 -Compress;
+`,
+            process.env,
+            executable,
+          ),
+        );
+        assert.equal(result.hashCommandUnavailable, true);
+        assert.deepEqual(
+          result.bindings.map((binding) => ({
+            ...binding,
+            path: fs.realpathSync.native(binding.path),
+          })),
+          fixtures.map((fixture) => ({ ...fixture, path: fs.realpathSync.native(fixture.path) })),
+        );
+        for (const binding of result.bindings) assert.match(binding.sha256, /^[a-f0-9]{64}$/);
+        assert.deepEqual(result.denied, [
+          "missing",
+          "directory",
+          "reparse-parent",
+          "unreadable",
+          "same-size-hash-change",
+          "size-change",
+        ]);
+      });
+    },
+  );
+}
 
 test(
   "Playwright leaf and nested JSON suites are traversed with StrictMode enabled",

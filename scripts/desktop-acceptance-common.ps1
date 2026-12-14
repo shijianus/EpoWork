@@ -66,7 +66,15 @@ function Get-DesktopAcceptanceFile {
   $absolute = Assert-DesktopAcceptancePath $Path
   $file = Get-Item -LiteralPath $absolute -Force
   if ($file.PSIsContainer) { throw "BLOCKED: Expected a regular artifact file." }
-  [ordered]@{ path = $absolute; bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $absolute -Algorithm SHA256).Hash.ToLowerInvariant() }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = [IO.File]::Open($absolute, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+      $bytes = $stream.Length
+      $digest = ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
+    } finally { $stream.Dispose() }
+  } finally { $sha.Dispose() }
+  [ordered]@{ path = $absolute; bytes = $bytes; sha256 = $digest }
 }
 
 function Assert-DesktopAcceptanceFile {
