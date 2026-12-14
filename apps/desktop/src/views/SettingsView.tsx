@@ -734,7 +734,9 @@ export function SettingsView({
                 <li>
                   Open Windows PowerShell as your normal Windows user. Paste the command and press
                   Enter. It launches the installed app with this restored directory; leave that
-                  PowerShell window open until the app closes. No Node.js or pnpm is needed.
+                  PowerShell window open until the app closes. If the restored database is missing
+                  or empty, the command stops. Check the folder or restore a verified backup again.
+                  No Node.js or pnpm is needed.
                 </li>
                 <li>
                   In the new app window, open Settings → Appearance &amp; local privacy and confirm

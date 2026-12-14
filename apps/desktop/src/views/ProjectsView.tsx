@@ -193,17 +193,20 @@ export function ProjectsView({
       .catch((reason: unknown) => setError(errorText(reason)))
       .finally(() => setLoading(false));
   }, [activeId, loadFiles, loadGit]);
+  const refreshProject = useCallback(
+    (id: string) =>
+      Promise.all([loadFiles(id), loadGit(id), refreshOpenFiles(id)]).catch((reason: unknown) => {
+        if (activeRef.current === id) setError(errorText(reason));
+      }),
+    [loadFiles, loadGit, refreshOpenFiles],
+  );
   useEffect(() => {
     if (!active || !activeId) return;
-    const refresh = () => {
-      void Promise.all([loadFiles(activeId), loadGit(activeId), refreshOpenFiles(activeId)]).catch(
-        (reason: unknown) => setError(errorText(reason)),
-      );
-    };
+    const refresh = () => void refreshProject(activeId);
     refresh();
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [active, activeId, loadFiles, loadGit, refreshOpenFiles]);
+  }, [active, activeId, refreshProject]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (dirty || working) {
@@ -448,7 +451,13 @@ export function ProjectsView({
               template,
             });
       await loadProjects();
-      switchProject(result.project.id);
+      // Reopening the registered folder keeps the same id, so the project effect won't run.
+      if (result.project.id === activeRef.current) {
+        setQuery("");
+        await refreshProject(result.project.id);
+      } else {
+        switchProject(result.project.id);
+      }
       setDialog(null);
       setName("");
       setRootPath("");
@@ -590,13 +599,7 @@ export function ProjectsView({
                 size="sm"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => {
-                  void Promise.all([
-                    loadFiles(project.id),
-                    loadGit(project.id),
-                    refreshOpenFiles(project.id),
-                  ]).catch((reason: unknown) => setError(errorText(reason)));
-                }}
+                onClick={() => void refreshProject(project.id)}
               >
                 <RefreshCw size={14} />
                 Refresh

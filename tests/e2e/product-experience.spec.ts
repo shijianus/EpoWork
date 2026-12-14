@@ -180,6 +180,44 @@ test("R04 first use: no-key Unicode Projects, independent tabs, search, save and
     .toEqual(saved.split("\n"));
 });
 
+test("R05 Projects: reopening the active folder refreshes the tree and switching keeps files separate", async ({
+  desktop,
+}) => {
+  await desktop.start();
+  const { page } = desktop;
+  await page.getByRole("button", { name: "Start with local Projects", exact: true }).click();
+  await createProject(desktop, "First project");
+  const file = "src/index.mjs";
+  const original = fs.readFileSync(path.join(desktop.projectDir, file), "utf8");
+  const treeFile = page.getByRole("button", { name: file, exact: true });
+  const editor = page.getByRole("textbox", { name: `Edit ${file}`, exact: true });
+  await treeFile.click();
+  await expect(editor).toContainText("greet");
+  await page.getByLabel("Search project files").fill("index");
+  const added = "新建 file.txt";
+  fs.writeFileSync(path.join(desktop.projectDir, added), "new on disk\n");
+  await page.getByRole("button", { name: "Open Existing Project", exact: true }).click();
+  await page.getByLabel("Local directory path", { exact: true }).fill(desktop.projectDir);
+  await page.getByRole("button", { name: "Open Project", exact: true }).click();
+  await expect(page.getByRole("button", { name: added, exact: true })).toBeVisible();
+  await expect(editor).toContainText("greet");
+  expect((await page.evaluate(() => window.epocanvas.projects.list())).projects).toHaveLength(1);
+  await createProject(desktop, "Second project", path.join(desktop.root, "第二个 folder"));
+  await expect(page.getByRole("button", { name: added, exact: true })).toHaveCount(0);
+  await treeFile.click();
+  await editor.fill("discard second project edit");
+  await page.getByRole("button", { name: /First project/ }).click();
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(page.getByRole("button", { name: added, exact: true })).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  await treeFile.click();
+  await expect
+    .poll(() => editor.locator(".cm-line").allTextContents())
+    .toEqual(original.split("\n"));
+  expect(fs.readFileSync(path.join(desktop.projectDir, file), "utf8")).toBe(original);
+  await desktop.capture("reopened-and-switched-project");
+});
+
 test("R04 editor: external changes, revision merge, project switch and binary protection", async ({
   desktop,
 }) => {
@@ -453,6 +491,16 @@ test("R05 recovery: real product history, isolated restored writes, credentials 
     // A restored profile must work locally without a test-provider override or inherited key.
     await desktop.start();
     const restoredDb = path.join(restored, "epocanvas.sqlite");
+    const restoredRuntime = await desktop.app.evaluate(({ app }) => ({
+      directory: process.env.EPOCANVAS_USER_DATA,
+      session: app.getPath("sessionData"),
+      userDataFlag: process.argv.some((arg) => arg.startsWith("--user-data-dir=")),
+    }));
+    expect(restoredRuntime).toEqual({
+      directory: restored,
+      session: path.join(restored, "chromium"),
+      userDataFlag: false,
+    });
     expect((await desktop.page.evaluate(() => window.epocanvas.getInfo())).dbPath).toBe(restoredDb);
     const recovered = await desktop.page.evaluate(
       async ({ conversationId, projectId, runId }) => ({
@@ -595,6 +643,7 @@ test("R05 recovery: real product history, isolated restored writes, credentials 
         {
           originalDb,
           restoredDb,
+          restoredRuntime,
           backup: target,
           manifest,
           historySource:

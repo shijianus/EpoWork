@@ -87,6 +87,10 @@ The generated command uses `try`/`finally` to preserve the previous process valu
 $epocanvasPreviousData = [Environment]::GetEnvironmentVariable('EPOCANVAS_USER_DATA', 'Process')
 try {
   $env:EPOCANVAS_USER_DATA = 'C:\EpoCanvas-recovery\EpoCanvas-restored-data'
+  $epocanvasDatabase = [IO.FileInfo]::new([IO.Path]::Combine($env:EPOCANVAS_USER_DATA, 'epocanvas.sqlite'))
+  if (-not $epocanvasDatabase.Exists -or $epocanvasDatabase.Length -eq 0) {
+    throw 'Restored database missing or empty. Check the restored folder or restore another verified backup.'
+  }
   Start-Process -FilePath 'C:\Path\To\EpoCanvas AI Workspace.exe' -Wait -ErrorAction Stop
 } finally {
   if ($null -eq $epocanvasPreviousData) {
@@ -96,6 +100,8 @@ try {
   }
 }
 ```
+
+If PowerShell reports **Restored database missing or empty**, the command stopped before opening the app. Check that the recorded directory still contains its `epocanvas.sqlite` file. If necessary, restore the verified backup into another new directory and copy the new command. Do not create an empty database or point the recovery command at the original profile.
 
 In the restored app, open **Settings → Appearance & local privacy** and confirm **Local data** matches the recorded restored directory. Inspect older Chat conversations, Work history and project registrations saved at the time of the backup. Interrupted Work tasks are not automatically replayed. Existing project registrations still refer to the original source paths described above; inspecting restored history does not restore source files to their earlier contents.
 

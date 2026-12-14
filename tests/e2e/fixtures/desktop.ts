@@ -82,7 +82,8 @@ export class DesktopSession {
         ...(!executablePath
           ? [path.join(repositoryRoot, "apps/desktop/dist/electron/main.cjs")]
           : []),
-        `--user-data-dir=${this.dataDirectory}`,
+        // A recovered profile must open via the same environment-only selection as the user guide.
+        ...(this.dataDirectory === this.userData ? [`--user-data-dir=${this.userData}`] : []),
       ],
       chromiumSandbox: true,
       env,

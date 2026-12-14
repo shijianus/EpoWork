@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   restoreLaunchCommand,
   verifiedBackupResult,
@@ -121,13 +124,24 @@ describe("Settings Windows restore launch command", () => {
 // This checks real shell quoting, process-scope environment selection and cleanup on error.
 describe.skipIf(process.platform !== "win32")("Settings command in Windows PowerShell", () => {
   it.each([
-    { previous: undefined, fail: false },
-    { previous: "D:\\original user data", fail: false },
-    { previous: "D:\\original user data", fail: true },
+    { previous: undefined, fail: false, database: "present" },
+    { previous: "D:\\original user data", fail: false, database: "present" },
+    { previous: "D:\\original user data", fail: true, database: "present" },
+    { previous: "D:\\original user data", fail: false, database: "missing" },
+    { previous: undefined, fail: false, database: "empty" },
   ])(
-    "selects the restored data and restores the prior environment (%j)",
-    ({ previous, fail }) => {
-      const dataDirectory = "D:\\恢复 O'Brien\\$(throw 'injected')";
+    "selects only an existing non-empty database and restores the prior environment (%j)",
+    ({ previous, fail, database }) => {
+      const dataDirectory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "恢复 O'Brien $(throw 'injected') "),
+      );
+      onTestFinished(() => fs.rmSync(dataDirectory, { recursive: true, force: true }));
+      if (database !== "missing") {
+        fs.writeFileSync(
+          path.join(dataDirectory, "epocanvas.sqlite"),
+          database === "empty" ? "" : "probe",
+        );
+      }
       const executable = "C:\\Apps O'Brien\\$(throw 'injected')\\EpoCanvas AI Workspace.exe";
       const result = restoreLaunchCommand(dataDirectory, executable);
       expect(result.error).toBeUndefined();
@@ -173,9 +187,12 @@ ${result.command}
       expect(observed.error).toBeUndefined();
       expect(observed.status, observed.stderr).toBe(0);
       expect(JSON.parse(observed.stdout.replace(/^\uFEFF/, "").trim())).toEqual({
-        observed: { executable, data: dataDirectory, wait: true, errorAction: "Stop" },
+        observed:
+          database === "present"
+            ? { executable, data: dataDirectory, wait: true, errorAction: "Stop" }
+            : null,
         after: previous ?? null,
-        caught: fail,
+        caught: fail || database !== "present",
       });
     },
     20_000,
