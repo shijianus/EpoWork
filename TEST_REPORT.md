@@ -840,6 +840,17 @@ Record-only cleanup after the blocked result: `pnpm exec prettier --write IMPLEM
 - `git push origin HEAD:refs/heads/desktop/stage1-readiness`：成功，输出 `b12f27c..7e2e429 HEAD -> desktop/stage1-readiness`。
 - `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` 与本地 `git rev-parse HEAD` 均返回 `7e2e429de24b887aa789b84d451c13e4435e5570`。本次未运行产品 typecheck、lint、测试、构建、E2E 或远端CI；未跟踪 `.zcode/` 保持原样。
 
+## User-requested push — 2026-12-13
+
+| Command                                                 | Exit | Observed result                                                                              |
+| ------------------------------------------------------- | ---: | -------------------------------------------------------------------------------------------- |
+| `git status --short --branch`                           |    0 | `desktop/stage1-readiness...origin/desktop/stage1-readiness [behind 3]`; `.zcode/` untracked |
+| `git rev-list --left-right --count HEAD...@{u}`         |    0 | `0 3` (no local-only commits)                                                                |
+| `git ls-remote --heads origin desktop/stage1-readiness` |    0 | Remote SHA `633145f3f6ea33d1a56892f6acb65a32d5c59f3f`                                        |
+| `git push origin desktop/stage1-readiness`              |    1 | Rejected as non-fast-forward; remote was not updated                                         |
+
+No product tests were run for this Git push attempt.
+
 ## R03-C-FINAL — integrated-source targeted regression and static verification (2026-12-13 Asia/Taipei)
 
 ### Frozen source and isolated environment
@@ -921,3 +932,28 @@ Focused contract coverage includes real SQLite WAL backup/restore values, manife
 - Final log SHA256: install `ccb77154a13aafdfae8255408714f9eddf0b48f001a006efff1f0a7300bdddfd`; targeted `1bbcbfc782a771fd1895f0a4a029e1acf371a1ca923243cf61022d974f19f414`; typecheck `83bc63de1cc722f2f5a301580fe383f784fb153b31961babb7ab624e521d6b31`; lint `add35c99d6dea4040dceb097a3382f1c2aca8798fddb0fadc7e9c1f9ff845610`; format `c4f65c2f1ae8636cae99ad227715323bae804ea5b0a3872a2a09bf4e5e961dc5`; build `c7f2a08d99f301bc7154d784c0dced7ebd58dd72df98fd9106f58bbeea495be9`; CJS check `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (empty output).
 - `ELECTRON_BUNDLE=PASS`, `BACKUP_CONTRACT=PASS`, `STATIC_VERIFICATION=PASS`, `FULL_BUILD=PASS`. The existing esbuild warning at `packages/local-executor/src/windows-job.ts:180` remains; it does not fail the build and was not hidden by changing the CJS architecture.
 - No real Provider request, install/upgrade/uninstall acceptance, packaging release or public deployment was performed. Stage 1 RC, DESK-11 and DESK-12 remain separately blocked. Push and exact-head remote CI verification are the next steps; no product claim is made from the earlier baseline CI.
+
+## User-authorized repository synchronization — 2026-12-14
+
+Entry HEAD `59a5c3cbdbd7e82f3ddc0fe4dcd18f6960228558`, branch `desktop/stage1-readiness`, origin `https://github.com/shijianus/EpoWork.git`. Only the three authority records had tracked changes; three generated `.zcode/plans/` files remain local.
+
+| Exact command                                                                                          | Observed result                                                                            |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `git fetch origin`                                                                                     | Succeeded; refreshed remote development branch                                             |
+| `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness`                             | `0 4` before synchronization                                                               |
+| `git stash push -m "repo-sync-20261214-ledgers" -- CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md` | Succeeded; saved the three local records, stash `6e4c60099c2368bd611db376e06ea34baa78f32d` |
+| `git merge --ff-only origin/desktop/stage1-readiness`                                                  | Exit 0; `Updating 59a5c3c..f36ff05`, `Fast-forward`; preserved four remote commits         |
+| `git stash apply 6e4c60099c2368bd611db376e06ea34baa78f32d`                                             | Restored all three records without conflict                                                |
+| `git diff --name-only --diff-filter=U`                                                                 | Empty; no unresolved merge conflicts                                                       |
+| `git rev-parse HEAD`                                                                                   | `f36ff058a154575c365b3fcb573831957ba67c38` after fast-forward                              |
+| `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness`                             | `0 0` after fast-forward                                                                   |
+| `git diff --check`                                                                                     | No whitespace diagnostics                                                                  |
+| `pnpm exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md`                                      | Exit 1; TEST_REPORT.md needed formatting                                                   |
+| `pnpm exec prettier --write IMPLEMENTATION_LOG.md TEST_REPORT.md`                                      | Exit 0; formatted TEST_REPORT.md; IMPLEMENTATION_LOG.md unchanged                          |
+| `pnpm exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` (after formatting)                   | Exit 0; `All matched files use Prettier code style!`                                       |
+| `git diff --check` (after formatting)                                                                  | Exit 0; no whitespace diagnostics                                                          |
+| `git fetch origin` and `git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD`             | Exit 0; remote head remained an ancestor; divergence `0 0`                                 |
+
+Only the three authority records are included in this commit. Final staged whitespace checks, ordinary push, independent remote SHA comparison and the final commit SHA are reported in the session result without an additional record-only commit.
+
+No product typecheck, lint, full tests, build, E2E or remote CI was run in this documentation synchronization. Historical test results are retained without being promoted to current verification.

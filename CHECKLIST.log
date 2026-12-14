@@ -2,7 +2,7 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-13 (Asia/Taipei)
+最后更新时间: 2026-12-14 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
 当前任务：R04-A / PRODUCT-BUILD-CLOSURE — ELECTRON_BUNDLE=PASS；BACKUP_CONTRACT=PASS；STATIC_VERIFICATION=PASS；FULL_BUILD=PASS；提交/推送与准确head的远端CI核对待本记录提交后执行；STAGE1_RC仍BLOCKED。
 历史摘要（双方原始记录保留；R03-B历史测试证据状态仍为NOT_VERIFIED，本轮整合后的新证据见R03-C-FINAL条目）：
@@ -2470,8 +2470,10 @@ Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，ru
 阶段：REPO
 优先级：P0
 状态：DONE；三份权威记录已提交并推送到origin/desktop/stage1-readiness，远端SHA独立核验一致。
-提交：7e2e429de24b887aa789b84d451c13e4435e5570；push输出：b12f27c..7e2e429 HEAD -> desktop/stage1-readiness。
+提交：7e2e429de24b887aa789b84d451c13e4435e5570；push 输出：b12f27c..7e2e429 HEAD -> desktop/stage1-readiness。
 核验：merge-base --is-ancestor通过；git ls-remote返回7e2e429de24b887aa789b84d451c13e4435e5570；工作树仅保留未跟踪.zcode/。
+
+[ ] REPO-PUSH-20261213-NO-AHEAD-COMMITS — BLOCKED：origin/desktop/stage1-readiness 比本地领先 3 个提交（ahead=0）；普通 push 因 non-fast-forward 被拒；仅 .zcode/ 未跟踪，未纳入推送。
 
 [ ] R03-C-FINAL / SOURCE-INTEGRATION / TARGETED-REGRESSION — 2026-12-13
 阶段：REPO / SOURCE / TARGETED / STATIC
@@ -2497,3 +2499,11 @@ Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，ru
 产物：`main.cjs` 2663944 bytes SHA256 `aa8e65b4126b800a8f99a2783f35246ef55fb8af0d3affff8bf6a719285c213f`；`preload.cjs` 5649 bytes SHA256 `9bd6cd5280e53fd4d7f2dca010fcd2890d077ff90ee7eebf4e06fa5c2320c50b`；`executor-host.cjs` 2593267 bytes SHA256 `4f9f06def51f0ee2344cf0802bccf8b7ff01a560778d144f4e5cef30dad9f4ab`；`epowork-job.exe` 166912 bytes SHA256 `7cf50c87c46b51085f0bb53c62c73a6fcf65ad12a98cc92511feb068bf1fbd6f`。三份 CJS 均 `node --check` 通过并实际生成。
 证据：`D:/_work/EpoWork-R04-A-evidence-20261213/`，含七份最终命令日志及 `evidence-summary.json`；日志 SHA256 详见 `TEST_REPORT.md`。构建保留既有 `packages/local-executor/src/windows-job.ts:180` 的 esbuild `import.meta`/CJS 警告；CJS 运行时走 `__dirname` 分支，未禁用构建检查或修改整体 CJS 架构。
 范围边界：未执行真实 Provider 请求、安装/升级/卸载或公开发布；这些独立 Stage 1 门槛仍保持 BLOCKED。完成提交和远端 CI 核对后，将准确修复 SHA 交给 R04-B/C。
+
+[x] REPO-SYNC-20261214 — 用户授权同步本地更新
+阶段：REPO
+优先级：P0
+状态：本地与远端历史同步完成；三份记录待提交及普通push，最终提交SHA和独立远端核对结果见本次会话结果。
+入口：desktop/stage1-readiness，HEAD 59a5c3cbdbd7e82f3ddc0fe4dcd18f6960228558；三份tracked记录修改，.zcode/plans/三个本机会话文件未跟踪并保留本地。
+实测：git fetch origin成功，领先/落后0/4；将三份记录暂存到本次stash后，git merge --ff-only origin/desktop/stage1-readiness成功快进至f36ff058a154575c365b3fcb573831957ba67c38；git stash apply无冲突恢复本地更新，领先/落后0/0。
+范围：保存此前未提交的2026-12-13推送受阻记录，恢复2026-12-12核验段落的正确归属，仅提交三份权威记录。初次定向Prettier检查报告TEST_REPORT.md格式问题，整理后定向格式检查和git diff --check均exit0；再次fetch及祖先检查exit0。最终提交与推送核对见会话结果。未重跑产品测试/构建/远端CI，不提升产品VERIFIED状态；R04-A准确head的CI及STAGE1_RC门槛保持原记录。
