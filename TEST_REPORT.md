@@ -981,3 +981,16 @@ Initial new-test failures were retained rather than counted as passing evidence:
 Evidence at `D:/_work/EpoWork-R05-A-evidence-20261214/` retains exact argv, timestamps, status and stdout/stderr hashes. Final full-run stdout SHA256 `70e3e851780bc0a389fc9f356e8381681f5d9b41f25a2f71ebca4f2d72643217`; typecheck `17b0efc7310450170bf84bcd972c0ced8610d752e0c6265a1b8f85f9e432b13a`; lint `99b6f883fca25436a326d4379a554a90e17f1e0bc1d1a6bc2e31cca7321c9351`; format before record update `9849fc0bd6ec771906d45dcc7ca7076f8a31975f80313f47493e7e1e4c876c3e`. Stderr was empty for these final commands. Module-resolution snapshots show PS7 Utility ahead of Windows PowerShell Utility in the inherited path, with hash command resolution empty only in that inherited environment.
 
 `WINDOWS_INSTALLATION_GUARDS=PASS`; broader Stage 1 gates remain separate. Ordinary authorized source push, exact remote SHA and full new CI results are reported after submission in the session and local evidence. Native smoke, Windows Vitest, NSIS, Electron E2E and Installed Core are **NOT_RUN locally**; they require the new accurate-head CI. The baseline remote run and failed Windows job are independently tied to the baseline SHA via public metadata; raw GitHub job logs returned HTTP 403 and were not downloaded.
+
+## 2026-12-14 — R05-A Git synchronization check
+
+- `git fetch --no-tags origin desktop/stage1-readiness` succeeded. `git rev-list --left-right --count HEAD...@{u}` returned `0 1` before synchronization and `0 0` afterward.
+- `git merge --ff-only origin/desktop/stage1-readiness` reported `Updating eaf7ff9..63b77d2` and `Fast-forward`. `git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD` exited 0.
+- `git push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0 with `Everything up-to-date`.
+- `git rev-parse HEAD` and `git ls-remote --heads origin refs/heads/desktop/stage1-readiness` both returned `63b77d29d9b405b071b57e9dcfd14a8036cb5f34`. No product tests or CI checks were run during synchronization.
+
+### 2026-12-14 — Follow-up checks before pushing the local records
+
+- `git rev-parse HEAD` and `git ls-remote --exit-code origin refs/heads/desktop/stage1-readiness` both returned `63b77d29d9b405b071b57e9dcfd14a8036cb5f34`.
+- `git fetch --no-tags origin desktop/stage1-readiness` succeeded. `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` returned `0 0`. `git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD` exited 0.
+- `git diff --check HEAD` had no diagnostics. `pnpm exec prettier --check IMPLEMENTATION_LOG.md TEST_REPORT.md` reported `All matched files use Prettier code style!` Product tests and CI were not rerun for these records.

@@ -4,7 +4,7 @@
 当前版本: 0.1.0-alpha
 最后更新时间: 2026-12-14 (Asia/Taipei)
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前任务：R05-A / WINDOWS-DELIVERY-PIPELINE — WINDOWS_INSTALLATION_GUARDS=PASS（327 tests / 326 PASS / 0 FAIL / 1 权限 SKIP）；双 PowerShell 哈希与原 DPAPI 往返通过；typecheck/lint/format/diff通过；源码提交、普通快进推送及准确head CI待执行；STAGE1_RC仍BLOCKED。
+当前任务：R05-A / WINDOWS-DELIVERY-PIPELINE — WINDOWS_INSTALLATION_GUARDS=PASS（327 tests / 326 PASS / 0 FAIL / 1 权限 SKIP）；双 PowerShell 哈希与原 DPAPI 往返通过；typecheck/lint/format/diff通过。已核对远端提交63b77d2，准确head CI待核对，STAGE1_RC仍BLOCKED。
 历史摘要（双方原始记录保留；R03-B历史测试证据状态仍为NOT_VERIFIED，本轮整合后的新证据见R03-C-FINAL条目）：
 
 R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取未取得 D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json，无法确认 HANDOFF=PASS 或 canonical_source_sha；最新 R02-02 记录也为 OFFLINE_REGRESSION=BLOCKED、未选择/测试任何SHA。未使用替代SHA，未创建最终工作树/分支，frozen install与四套测试均NOT_RUN；真实Provider请求0，无源码/CI修改、安装/卸载、NSIS、Actions或push。证据 D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/；历史325/324PASS/1SKIP不继承。
@@ -2513,7 +2513,7 @@ Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，ru
 [x] R05-A-GUARDS — 解除 Windows PowerShell 子进程文件哈希模块自动加载阻塞
 阶段：DESKTOP-P1 / WINDOWS-DELIVERY / CI-CLOSURE
 优先级：P0
-状态：WINDOWS_INSTALLATION_GUARDS=PASS；STATIC_VERIFICATION=PASS；REMOTE_PUSH=PENDING；REMOTE_CI=PENDING；STAGE1_RC=BLOCKED。
+状态：WINDOWS_INSTALLATION_GUARDS=PASS；STATIC_VERIFICATION=PASS；REMOTE_PUSH=已核对（2026-12-14，远端 desktop/stage1-readiness 与本地源码提交 63b77d2 一致）；REMOTE_CI=PENDING；STAGE1_RC=BLOCKED。
 基线：eaf7ff906b64fed45b5829f7810363eed62cda30；工作树 D:/_work/EpoWork-R05-A；分支 fix/r05-a-windows-delivery。基线 run49182582431/job151299458927 的完整 head_sha 已公共API核对一致。
 复现：PowerShell 7.7.1→Node24.14.0→Windows PowerShell5.1.26100.9818，原 DPAPI 往返在 common.ps1:69 因 Get-FileHash 未识别退出1；继承的 PSModulePath 将7版Utility置于5.1模块前。正常Git Bash父环境及单独缺失PSModulePath对照通过，均留证。
 源码：共享 Get-DesktopAcceptanceFile 使用真实只读文件流、SHA256.ComputeHash、流长度及小写64位hex，嵌套finally释放流和算法。保留绝对路径/reparse、目录拒绝、大小/哈希绑定、DPAPI CurrentUser、Node短路径/TEMP/TMP、安装所有权及升级收据；不恢复任何已剥离凭证输入、不修改产品安全策略。
