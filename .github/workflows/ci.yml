@@ -89,6 +89,43 @@ jobs:
           $summary = Get-Content -LiteralPath test-results/ci-public/candidate/evidence-summary.json -Raw | ConvertFrom-Json
           if ($summary.status -ne "PASS_WITH_MANUAL_SCENARIOS") { throw "Installed core evidence is incomplete; candidate upload is blocked" }
           "Source: $env:GITHUB_SHA`nSetup SHA256: $installerHash`nIndependent manifest SHA256: $($summary.independentManifestSha256)`nInstalled core only; client OS, wizard, upgrade and recovery gates remain separate." | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      - name: Create complete candidate SHA256 manifest
+        if: success()
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem apps/desktop/release/*.exe -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one source-bound NSIS installer" }
+          $root = (Get-Location).Path
+          $files = @(
+            $installers[0].FullName,
+            "apps/desktop/release/win-unpacked/EpoCanvas AI Workspace.exe",
+            "apps/desktop/release/win-unpacked/resources/app.asar",
+            "apps/desktop/release/win-unpacked/resources/app.asar.unpacked/dist/native/epowork-job.exe",
+            "scripts/desktop-independent-verify.mjs",
+            "test-results/provenance/source-manifest.json",
+            "test-results/provenance/artifact-manifest.json",
+            "test-results/ci-public/candidate/artifact-manifest.json",
+            "test-results/ci-public/candidate/verification-result.json",
+            "test-results/ci-public/candidate/evidence-summary.json"
+          )
+          $records = @(
+            foreach ($file in $files) {
+              $item = Get-Item -LiteralPath $file -ErrorAction Stop
+              if ($item.PSIsContainer) { throw "Candidate hash input is a directory: $file" }
+              [ordered]@{
+                path = [IO.Path]::GetRelativePath($root, $item.FullName).Replace('\', '/')
+                bytes = $item.Length
+                sha256 = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              }
+            }
+          )
+          [ordered]@{
+            schemaVersion = 1
+            kind = "epocanvas-windows-candidate-sha256-manifest"
+            sourceSha = $env:GITHUB_SHA
+            selfHash = "EXCLUDED_FROM_THIS_LIST"
+            files = $records
+          } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath test-results/ci-public/candidate/sha256-manifest.json -Encoding utf8
       - name: Upload candidate bytes and independent integrity evidence after installed core succeeds
         if: success()
         uses: actions/upload-artifact@v4
@@ -100,9 +137,12 @@ jobs:
             apps/desktop/release/win-unpacked/resources/app.asar
             apps/desktop/release/win-unpacked/resources/app.asar.unpacked/dist/native/epowork-job.exe
             scripts/desktop-independent-verify.mjs
+            test-results/provenance/source-manifest.json
+            test-results/provenance/artifact-manifest.json
             test-results/ci-public/candidate/artifact-manifest.json
             test-results/ci-public/candidate/verification-result.json
             test-results/ci-public/candidate/evidence-summary.json
+            test-results/ci-public/candidate/sha256-manifest.json
           if-no-files-found: error
       - name: Export bounded failure summary without raw diagnostics or candidate files
         if: failure()
