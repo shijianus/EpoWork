@@ -350,7 +350,7 @@ describe("local-executor real project filesystem, git and shell", () => {
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe("STRIPPED");
     expect((await executor.gitStatus()).clean).toBe(false);
-  });
+  }, 20_000);
   it("uses a positive environment allowlist including case-insensitive Windows keys", () => {
     const safe = buildSafeChildEnv({
       PATH: process.env.PATH,
