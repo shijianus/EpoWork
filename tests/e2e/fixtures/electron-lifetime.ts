@@ -116,8 +116,9 @@ export class ElectronLifetime {
       );
       return;
     }
-    // Includes debugger calls, the product's eight-second cancellation loop and launcher exit.
-    await bounded(this.requestExit(cleanup), 12_000, "Electron shutdown");
+    // Keep Main's debugger connected across a veto. Once the window accepts
+    // closing, use Playwright's close path to disconnect it before waiting for exit.
+    await bounded(this.requestExit(cleanup), 40_000, "Electron shutdown");
     if (this.child.exitCode !== 0) {
       throw new Error(
         `Abnormal Electron exit code=${this.child.exitCode} signal=${this.child.signalCode}`,
@@ -127,9 +128,15 @@ export class ElectronLifetime {
 
   private async requestExit(cleanup: boolean) {
     const outcome = this.quit
-      ? await this.quit.evaluate((quit, final) => quit(final), cleanup)
-      : await this.application.close();
+      ? await bounded(
+          this.quit.evaluate((quit, final) => quit(final), cleanup),
+          10_000,
+          "Electron window close",
+        )
+      : undefined;
     if (outcome === "vetoed") throw new Error("Electron quit vetoed: Keep editing");
+    this.logs.push(`[lifecycle] window ${outcome ?? "native"}; disconnecting debugger`);
+    await bounded(this.application.close(), 30_000, "Electron debugger disconnect and close");
     await this.exit;
     this.logs.push(
       `[lifecycle] ${cleanup ? "cleanup" : "stop"} ${outcome ?? "native"} code=${this.child.exitCode}`,

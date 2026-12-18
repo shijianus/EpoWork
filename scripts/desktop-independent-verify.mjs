@@ -493,7 +493,7 @@ function installedPlaywrightSummary(binding) {
   if (
     !record(report.stats) ||
     report.stats.expected !== 3 ||
-    ![2, 6].includes(report.stats.skipped) ||
+    ![2, 6, 9].includes(report.stats.skipped) ||
     report.stats.unexpected !== 0 ||
     report.stats.flaky !== 0 ||
     report.config?.workers !== 1 ||
@@ -504,7 +504,9 @@ function installedPlaywrightSummary(binding) {
     report.errors.length !== 0 ||
     !Array.isArray(report.suites)
   ) {
-    reject("Installed Playwright report must record three passes and two skips without retries");
+    reject(
+      "Installed Playwright report must record three passes and a complete set of blocked provider gates without retries",
+    );
   }
   const specs = [];
   const visit = (suite) => {
@@ -519,7 +521,7 @@ function installedPlaywrightSummary(binding) {
   for (const suite of report.suites) visit(suite);
   if (specs.length !== 3 + report.stats.skipped)
     reject(
-      "Installed Playwright report must contain three core tests and two legacy or six provider gates",
+      "Installed Playwright report must contain three core tests and a complete provider matrix",
     );
   let passed = 0;
   let skipped = 0;
@@ -579,6 +581,30 @@ function installedPlaywrightSummary(binding) {
   }
   if (passed !== 3 || skipped !== report.stats.skipped)
     reject("Installed Playwright counters disagree with results");
+  if (skipped === 9) {
+    for (const provider of ["openai", "anthropic", "google"])
+      for (const stage of ["NATIVE", "CHAT", "WORK"]) {
+        const title = `CLOSE-R3B/${provider}/${stage}: manual evidence consistency`;
+        const matches = specs.filter((spec) => spec.title === title);
+        if (matches.length !== 1 || matches[0].tests[0].status !== "skipped")
+          reject("Installed Playwright report lacks an independent blocked provider stage");
+        const entry = matches[0].tests[0];
+        if (
+          !Array.isArray(entry.annotations) ||
+          !entry.annotations.some(
+            (annotation) =>
+              annotation?.type === "BLOCKED" &&
+              typeof annotation.description === "string" &&
+              annotation.description.startsWith(`BLOCKED ${provider}/${stage}:`),
+          ) ||
+          !Array.isArray(entry.results[0].attachments) ||
+          !entry.results[0].attachments.some(
+            (attachment) => attachment?.name === "provider-stage-manual-evidence-matrix",
+          )
+        )
+          reject("Installed Playwright provider stage lacks its blocked reason or evidence matrix");
+      }
+  }
   if (skipped === 6) {
     for (const provider of ["openai", "anthropic", "google"])
       for (const gate of ["G3", "G5/G6/G7/G13"]) {

@@ -14,7 +14,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorNotice, Modal, type Project } from "../components/DesktopUI.js";
 
 interface EditorFile {
@@ -58,7 +58,7 @@ export function ProjectsView({
   const [query, setQuery] = useState("");
   const [tabs, setTabs] = useState<EditorFile[]>([]);
   const tabsRef = useRef(tabs);
-  useEffect(() => {
+  useLayoutEffect(() => {
     tabsRef.current = tabs;
   }, [tabs]);
   const checkingDisk = useRef(false);
@@ -207,16 +207,17 @@ export function ProjectsView({
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [active, activeId, refreshProject]);
-  useEffect(() => {
+  // Install the guard in the same commit as the edited buffer, including when
+  // Projects is hidden behind Work. A pending save can still change the baseline.
+  useLayoutEffect(() => {
+    if (!dirty && !working && !savePending) return;
     const warn = (event: BeforeUnloadEvent) => {
-      if (dirty || working) {
-        event.preventDefault();
-        event.returnValue = "";
-      }
+      event.preventDefault();
+      event.returnValue = true;
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty, working]);
+  }, [dirty, working, savePending]);
   const applyBuildEvent = useCallback(
     (event: BuildEvent) => {
       const current = buildRef.current;
@@ -286,9 +287,9 @@ export function ProjectsView({
         } else if (working) {
           setError("Finish the current project operation, then open the Work result again.");
         } else if (requestedProjectId === activeId) {
+          setError(null);
           await refreshOpenFiles(requestedProjectId);
           if (!current) return;
-          setError(null);
         } else {
           setError(null);
           selectProject(requestedProjectId);
@@ -607,7 +608,7 @@ export function ProjectsView({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={dirty || working}
+                disabled={dirty || working || busy || savePending}
                 title={dirty ? "Save modified files before handing off" : undefined}
                 onClick={() => onOpenInWork(project.id)}
               >

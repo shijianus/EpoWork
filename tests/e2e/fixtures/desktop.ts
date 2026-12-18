@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ElectronLifetime, launchMarker } from "./electron-lifetime";
+import { bounded, ElectronLifetime, launchMarker } from "./electron-lifetime";
 import {
   _electron as electron,
   expect,
@@ -99,7 +99,8 @@ export class DesktopSession {
       chromiumSandbox: true,
       env,
       cwd: this.root,
-      timeout: 30_000,
+      // Allow a bounded cold start, including the Windows launcher and both debugger connections.
+      timeout: 60_000,
     });
     this.launchIndex += 1;
     this.lifetime = new ElectronLifetime(this.app, marker, this.logs);
@@ -162,7 +163,7 @@ export class DesktopSession {
   async capture(name: string): Promise<void> {
     if (!this.page || this.page.isClosed()) return;
     const output = this.info.outputPath(`${name}.png`);
-    await this.page.screenshot({ path: output, fullPage: true });
+    await this.page.screenshot({ path: output, fullPage: true, timeout: 10_000 });
     await this.info.attach(name, { path: output, contentType: "image/png" });
   }
 
@@ -181,10 +182,11 @@ export class DesktopSession {
             this.logs.push(
               `[lifecycle] bounded cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
             );
+            cleanupErrors.push(error);
             try {
               await this.lifetime.emergencyExit();
             } catch (emergencyError) {
-              cleanupErrors.push(error, emergencyError);
+              cleanupErrors.push(emergencyError);
               this.logs.push(
                 `[lifecycle] emergency cleanup failed: ${emergencyError instanceof Error ? emergencyError.message : String(emergencyError)}`,
               );
@@ -210,12 +212,16 @@ export class DesktopSession {
             contentType: "application/json",
           });
         } else {
-          await fs.promises.rm(this.root, {
-            recursive: true,
-            force: true,
-            maxRetries: 10,
-            retryDelay: 200,
-          });
+          await bounded(
+            fs.promises.rm(this.root, {
+              recursive: true,
+              force: true,
+              maxRetries: 10,
+              retryDelay: 200,
+            }),
+            15_000,
+            "Electron fixture directory removal",
+          );
         }
       }
     }
@@ -252,15 +258,19 @@ export class DesktopSession {
 }
 
 export const test = base.extend<{ desktop: DesktopSession }>({
-  // Playwright inspects the destructured fixture parameter even when no built-in fixture is needed.
-  // eslint-disable-next-line no-empty-pattern
-  desktop: async ({}, use, info) => {
-    const desktop = new DesktopSession(info);
-    try {
-      await use(desktop);
-    } finally {
-      await desktop.finish();
-    }
-  },
+  desktop: [
+    // Playwright inspects the destructured fixture parameter even when no built-in fixture is needed.
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use, info) => {
+      const desktop = new DesktopSession(info);
+      try {
+        await use(desktop);
+      } finally {
+        await desktop.finish();
+      }
+    },
+    // A failed assertion must not consume the budget for capture, process exit and safe cleanup.
+    { timeout: 120_000 },
+  ],
 });
 export { expect };

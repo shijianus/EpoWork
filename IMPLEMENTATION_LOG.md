@@ -430,3 +430,33 @@ The remote already contained R05-A. Fast-forwarded `desktop/stage1-readiness` fr
 ## 2026-12-14 — User-requested push of R05-A records
 
 The user subsequently requested a push of the local updates. Confirmed that `origin/desktop/stage1-readiness` still pointed to `63b77d2`. This commit includes the three records left local by the previous check. The untracked `.zcode/` files and other worktrees stay local.
+
+## 2026-12-15 — Development branch push check
+
+`desktop/stage1-readiness` had no tracked edits or outgoing commits. After a TLS interruption, the HTTP/1.1 retry succeeded. Git reported `Everything up-to-date` and the remote matched `3848a96`. Other worktrees and `.zcode/` were left untouched. The three required records were updated locally after the check.
+
+## 2026-12-16 — R07-C / WINDOWS-INSTALLATION-CLOSURE
+
+- Completed read-only source, candidate and environment discovery. Control HEAD is `3848a96a7062cac7d4020c5c3a5fefa24e6e3a54`; the three inherited ledger edits and local `.zcode/` are preserved. This control SHA is not a verified R07-A build source. Entry ledgers were copied to the separate evidence directory before this session's edits.
+- No R07-A Setup/source/manifest/EXE/ASAR/helper binding, approved older installation baseline, or accessible Owner-authorized rollback-capable Win10/11 guest was obtained within the bounded local/worktree discovery. Remote Actions metadata was not verified: the available portable GitHub CLI query exited 4 because it was unauthenticated. No remote artifact absence is inferred.
+- Current accessible host is the physical development machine: Windows 11 Pro x64 build 26300, ProductType 1, LENOVO 83DG, not elevated, HypervisorPresent=false. The entry inventory matched zero EpoCanvas application/Setup/uninstaller/native-helper processes. This inventory does not establish installed-product cleanup. No guest, installer, uninstaller, product, upgrade or recovery scenario was started.
+- All six requested outputs remain BLOCKED, with independent NOT_RUN scenario records in `D:/_work/EpoWork-R07-C-evidence-20261216-b5emaxa0/results.json` and the report in `RESULTS.md`. The existing R07-C preflight-only records and dirty R06-C source comparison do not establish R07-A candidate attribution. No concrete product or script defect was established, so production code and guards were not changed.
+- Only the three required repository ledgers were updated. Exact captured command argv, UTC times, exits, stdout/stderr digests, script identities, host inventories and checksums remain in the evidence directory; capture utilities are separate at `D:/_work/EpoWork-R07-C-tools-20261216-e4bjftmc/`. No real user database/credentials, Provider request, system configuration change, commit, push or publication. STAGE1_RC and DESK-11 remain BLOCKED.
+
+## 2026-12-18 — R07-A / CANDIDATE-DELIVERY
+
+- Resumed directly in `C:/_work/EpoWork-R06-C-final` on `integration/r06-c-final` (`727e10b44f3f8126f04a57b432e96f2b8e1a0de0`, 10 commits ahead of `origin/desktop/stage1-readiness` at `3848a96a7062cac7d4020c5c3a5fefa24e6e3a54`), preserving all 10 existing R06 commits, uncommitted working-tree repairs, the primary worktree's three uncommitted ledger edits, and `.zcode/`. Audited all 10 commits and working-tree diffs directly rather than relying on prior self-reports.
+- Verified and closed the three remaining blockers plus the CI candidate exporter contract:
+  1. **Work/Projects handoff & CodeMirror consistency**: `ProjectEditor.tsx` and `ProjectsView.tsx` synchronize state via `useLayoutEffect` and `state.sliceDoc()`, track `savePending` so `Run Agent in Project` stays disabled while an acknowledged save is in flight (even if the user presses Undo mid-save), and clear stale errors when refreshing open tabs upon Work-to-Projects handoff.
+  2. **Unsaved-content quit protection**: `ProjectsView.tsx` registers `beforeunload` synchronously via `useLayoutEffect` whenever `dirty || working || savePending` (including while Projects is hidden behind Work), pairing with `main.ts` `will-prevent-unload` so vetoing (`Keep editing`) keeps SQLite and the draft intact while confirming (`Discard and close`) exits cleanly with code 0.
+  3. **Electron fixture lifecycle & teardown timeout**: `DesktopSession` uses a 120 s fixture timeout, bounded screenshot/directory cleanup, and `ElectronLifetime` closes the window through `sourceQuitHandler` before calling `application.close()` to disconnect Main's inspector and await process exit, with `--epocanvas-e2e-id` marker-bound emergency cleanup.
+  4. **Installed-core 9-stage provider matrix verification & packaged path**: `scripts/desktop-independent-verify.mjs` validates all 9 independently blocked `CLOSE-R3B/<provider>/<NATIVE|CHAT|WORK>` stages (and rejects duplicate stages, unmarked skips, or missing attachments); fixed relative live-evidence import path in `tests/e2e/packaged.spec.ts`.
+- Audited in-app SQLite data recovery (`SettingsView.tsx`, `settings-maintenance.ts`, `data-maintenance.ts`): verified backup + manifest generation and restore-to-new-directory isolation excluding credentials and project files; deferred in-app active-profile switching / recovery launch UX to R07-B without expanding R07-A scope.
+- Executed full frozen-source verification locally on Windows 11 x64 (Node `v24.14.0`, pnpm `10.34.5`, MSVC `14.44.35207`, all four live-provider switches `0`, provider API key env vars unset, 0 real provider requests):
+  - `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `git diff --check`: all exit 0.
+  - `pnpm build`: exit 0 (Web + Desktop renderer/Electron CJS + native `epowork-job.exe`).
+  - `pnpm test:windows-job:smoke`: exit 0 (25/25 passed).
+  - Four Windows provenance/guard suites (`node --test ...`): exit 0, 331 tests (329 passed, 0 failed, 2 host-capability skips).
+  - Full Vitest suite (`pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --retry=0`): exit 0, 31 files (30 passed, 1 live-gated skipped), 624 tests (621 passed, 0 failed, 3 live-gated skipped).
+  - Full real Electron `source-offline` E2E (`pnpm test:e2e`): exit 0, **38/38 passed** (all 33 baseline tests preserved + 5 new regressions, 1 worker, 0 retries, 0 residual Electron/helper processes).
+- Next: re-verify formatting on the updated ledgers, commit the frozen candidate, fetch and confirm `origin/desktop/stage1-readiness` is an ancestor, push fast-forward to `origin/desktop/stage1-readiness`, and monitor the exact-SHA GitHub Actions run for Ubuntu verify, Windows CI, NSIS installed-core acceptance, and candidate artifacts.

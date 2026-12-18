@@ -223,10 +223,15 @@ test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard cl
   await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
   await desktop.page.getByRole("button", { name: "keep.txt", exact: true }).click();
   const originalBytes = fs.readFileSync(path.join(desktop.projectDir, "keep.txt"));
+  expect(originalBytes).toEqual(Buffer.from("existing project: preserve exactly\n"));
   expect(originalFile.content).toBe(originalBytes.toString("utf8"));
   expect(originalFile.revision).toBe(createHash("sha256").update(originalBytes).digest("hex"));
   const projectsEditor = desktop.page.getByRole("textbox", { name: "Edit keep.txt", exact: true });
   await projectsEditor.fill("unsaved draft retained after quit veto\n");
+  await expect(
+    desktop.page.getByRole("status").filter({ hasText: "Unsaved changes" }),
+  ).toBeVisible();
+  await desktop.page.getByRole("button", { name: "Work", exact: true }).click();
   await desktop.app.evaluate(({ app, dialog }) => {
     const state = globalThis as unknown as { closePrompts: number };
     state.closePrompts = 0;
@@ -242,6 +247,7 @@ test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard cl
     )
     .toBe(1);
   expect(desktop.page.isClosed()).toBe(false);
+  await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
   await expect
     .poll(() => projectsEditor.locator(".cm-line").allTextContents())
     .toEqual("unsaved draft retained after quit veto\n".split("\n"));
@@ -262,12 +268,83 @@ test("G4/G9: vetoing dirty-window quit keeps SQLite usable; approving discard cl
   expect(await desktop.page.evaluate(() => window.epocanvas.getInfo())).toMatchObject({
     dbPath: path.join(desktop.userData, "epocanvas.sqlite"),
   });
-  const closed = desktop.app.waitForEvent("close");
-  await desktop.app.evaluate(({ app, dialog }) => {
-    dialog.showMessageBoxSync = () => 1;
-    setImmediate(() => app.quit());
+  const pendingSave = await desktop.app.evaluateHandle(({ ipcMain }) => {
+    type Handler = (event: Electron.IpcMainInvokeEvent, raw: unknown) => Promise<unknown>;
+    const { _invokeHandlers: handlers } = ipcMain as unknown as {
+      _invokeHandlers: Map<string, Handler>;
+    };
+    const write = handlers.get("projects:writeFile");
+    if (!write) throw new Error("Missing real project write handler");
+    let holding = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Delay only the acknowledgment after the real revision-checked disk write.
+    handlers.set("projects:writeFile", async (event, raw) => {
+      const result = await write(event, raw);
+      holding = true;
+      await gate;
+      return result;
+    });
+    return {
+      holding: () => holding,
+      release,
+      restore() {
+        release();
+        handlers.set("projects:writeFile", write);
+      },
+    };
   });
-  await closed;
+  try {
+    await desktop.page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => pendingSave.evaluate((probe) => probe.holding())).toBe(true);
+    await projectsEditor.press("Control+z");
+    await expect
+      .poll(() => projectsEditor.locator(".cm-line").allTextContents())
+      .toEqual(originalFile.content.split("\n"));
+    await expect(desktop.page.getByRole("status").filter({ hasText: "Saving…" })).toBeVisible();
+    await expect(
+      desktop.page.getByRole("button", { name: "Run Agent in Project", exact: true }),
+    ).toBeDisabled();
+    await desktop.page.getByRole("button", { name: "Work", exact: true }).click();
+    await desktop.app.evaluate(({ app }) => app.quit());
+    await expect
+      .poll(() =>
+        desktop.app.evaluate(
+          () => (globalThis as unknown as { closePrompts: number }).closePrompts,
+        ),
+      )
+      .toBe(2);
+    expect(desktop.page.isClosed()).toBe(false);
+    await desktop.page.getByRole("button", { name: "Projects", exact: true }).click();
+    await expect
+      .poll(() => projectsEditor.locator(".cm-line").allTextContents())
+      .toEqual(originalFile.content.split("\n"));
+    await pendingSave.evaluate((probe) => probe.release());
+    await expect(
+      desktop.page.getByRole("status").filter({ hasText: "Unsaved changes" }),
+    ).toBeVisible();
+    const savedBytes = fs.readFileSync(path.join(desktop.projectDir, "keep.txt"));
+    expect(savedBytes).toEqual(Buffer.from("unsaved draft retained after quit veto\n"));
+    expect(
+      await desktop.page.evaluate(
+        ({ projectId, filePath }) => window.epocanvas.projects.readFile(projectId, filePath),
+        { projectId: project.id, filePath: "keep.txt" },
+      ),
+    ).toEqual({
+      content: savedBytes.toString("utf8"),
+      revision: createHash("sha256").update(savedBytes).digest("hex"),
+    });
+  } finally {
+    await pendingSave.evaluate((probe) => probe.restore());
+    await pendingSave.dispose();
+  }
+  await desktop.app.evaluate(({ dialog }) => {
+    dialog.showMessageBoxSync = () => 1;
+  });
+  await Promise.all([desktop.app.waitForEvent("close"), desktop.stop()]);
+  expect(desktop.logs).toContain("[lifecycle] stop discarded code=0");
   expect(desktop.page.isClosed()).toBe(true);
 });
 

@@ -2,9 +2,10 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-14 (Asia/Taipei)
+最后更新时间: 2026-12-18 (Asia/Taipei)
+[x] REPO-SYNC-20261215 — 当前开发分支 desktop/stage1-readiness 普通推送返回 Everything up-to-date，远端与本地提交均为 3848a96。其他工作树及 .zcode/ 保持原样。
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前任务：R05-A / WINDOWS-DELIVERY-PIPELINE — WINDOWS_INSTALLATION_GUARDS=PASS（327 tests / 326 PASS / 0 FAIL / 1 权限 SKIP）；双 PowerShell 哈希与原 DPAPI 往返通过；typecheck/lint/format/diff通过。已核对远端提交63b77d2，准确head CI待核对，STAGE1_RC仍BLOCKED。
+当前任务：R07-A / CANDIDATE-DELIVERY — SOURCE_CONVERGENCE=PASS；SOURCE_E2E=PASS（38/38 零重试）；全仓静态/build/Vitest（621 PASS/3 live SKIP）/四套守卫（329 PASS/2 环境 SKIP）/Native Smoke（25/25）均通过。待提交并普通快进推送至 origin/desktop/stage1-readiness，核对准确 head_sha 完整 CI 与 Windows 候选产物；Win10/11 客户端安装、R07-B 安装态恢复切换及真实 Provider 保持独立门槛，STAGE1_RC 仍 BLOCKED。
 历史摘要（双方原始记录保留；R03-B历史测试证据状态仍为NOT_VERIFIED，本轮整合后的新证据见R03-C-FINAL条目）：
 
 R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取未取得 D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json，无法确认 HANDOFF=PASS 或 canonical_source_sha；最新 R02-02 记录也为 OFFLINE_REGRESSION=BLOCKED、未选择/测试任何SHA。未使用替代SHA，未创建最终工作树/分支，frozen install与四套测试均NOT_RUN；真实Provider请求0，无源码/CI修改、安装/卸载、NSIS、Actions或push。证据 D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/；历史325/324PASS/1SKIP不继承。
@@ -2520,3 +2521,39 @@ Push=NOT_RUN；新候选CI未创建。已观察最新基线REMOTE_CI=FAILED，ru
 验收：frozen install=0（695 packages）；指定完整四套Windows守卫=0，327 tests/326 PASS/0 FAIL/1 SKIP；原325项全部保留、新增双PowerShell回归2项；原DPAPI往返通过。唯一skip为主机缺文件symlink权限，directory junction真实测试通过。typecheck/lint/format:check/diff均exit0，记录格式在提交前复核。
 证据：D:/_work/EpoWork-R05-A-evidence-20261214/；完整回归stdout SHA256 70e3e851780bc0a389fc9f356e8381681f5d9b41f25a2f71ebca4f2d72643217。早期回归断言失败及工具启动失败保留，最终源码后整套真实通过。
 交付：Owner已授权通过验证的源码普通快进至desktop/stage1-readiness；源码和三份必要记录同一提交，推送后完整远端SHA、准确head CI及Native/Windows Vitest/NSIS/Electron E2E/Installed Core实际结果见会话及外部证据，不新增纯同步记录提交。上述后续阶段本机NOT_RUN；日常主机安装/真实Provider/公开发布均未执行。
+
+## R07-C / WINDOWS-INSTALLATION-CLOSURE — 2026-12-16
+
+[ ] R07-C — 实际 Windows 安装、迁移、卸载保留与重装恢复
+阶段：DESKTOP-P1 / INSTALLED-PRODUCT / MIGRATION-ACCEPTANCE
+优先级：P0
+状态：BLOCKED（外部候选与授权环境前置缺失；未达到最低安装验收目标，不是产品 FAIL 或 VERIFIED）
+控制源码：desktop/stage1-readiness，HEAD 3848a96a7062cac7d4020c5c3a5fefa24e6e3a54；保留入口三份账本修改及 .zcode/，该 HEAD 不是已确立的 R07-A 构建来源。
+来源：有界本地/21个工作树发现未取得 R07-A 实际 Setup、准确源码 SHA、NSIS SHA256、artifact manifest 及主 EXE/ASAR/helper 绑定。R06-C-final 的 727e10b44f3f8126f04a57b432e96f2b8e1a0de0 存在未提交改动，既有预检标注 candidateAttribution=false，不作为候选。远端 gh 查询因未认证退出4，远端 run/artifact 未核实，不推断远端不存在。
+环境：当前可访问 Windows11 Pro x64/26300/ProductType1 为 LENOVO 83DG 物理开发宿主，非管理员，HypervisorPresent=false；未取得 Owner 授权、可访问且可回滚的 Win10/11 客机/连接记录。未启 guest 或安装器，未放宽 disposable-host/所有权/DPAPI 守卫。
+WIN11_INSTALLED_PRODUCT=BLOCKED；WIN10_INSTALLED_PRODUCT=BLOCKED；INTERACTIVE_INSTALL=BLOCKED；UPGRADE_MIGRATION=BLOCKED；UNINSTALL_RETENTION=BLOCKED；INSTALL_FAILURE_RECOVERY=BLOCKED。全部实际产品场景 NOT_RUN；27个子场景独立记录阻塞与执行状态，未将历史 MANUAL、Server CI 或 win-unpacked 计作客户端通过。
+升级：无本轮获批真实更旧安装候选及原始来源；同版本替换与跨版本升级均未执行，未篡改旧 manifest。
+数据与清理：未访问真实用户数据库/凭证，无实际迁移/恢复/安装后清理证据。入口宿主快照匹配产品/Setup/卸载器/helper进程0；会话末快照另存，不作为安装后进程清理 PASS。
+证据：D:/_work/EpoWork-R07-C-evidence-20261216-b5emaxa0/，含 RESULTS.md、results.json、逐命令记录、宿主快照、入口账本副本及脚本哈希；工具另置 D:/_work/EpoWork-R07-C-tools-20261216-e4bjftmc/。本轮未确证需修复的新产品/脚本缺陷，仅更新三份权威记录；未跑产品测试/typecheck/build/E2E，真实Provider请求0，无commit/push/公开发布。DESK-11及STAGE1_RC保持BLOCKED。
+解除阻塞：提供实际 R07-A 产物与来源核验材料，以及至少一台授权可回滚 Win10/11 隔离客机；升级另需获批真实旧安装候选及原manifest。无需降低验收标准或重跑已知物理宿主拒绝。
+
+## R07-A / CANDIDATE-DELIVERY — 2026-12-18
+
+[x] R07-A — 现有 R06 整合源码、完整离线 Electron 与 Windows 候选交付
+优先级：P0
+状态：SOURCE_CONVERGENCE=PASS；SOURCE_E2E=PASS；REMOTE_SOURCE_AVAILABLE/WINDOWS_CI/NSIS_INSTALLED_CORE/CANDIDATE_ARTIFACT_AVAILABLE 以本提交普通快进推送后的远端 ls-remote 及准确 head_sha Actions 实测结果为准（会话与外部证据记录，不追加纯同步文档提交）；STAGE1_RC=BLOCKED。
+入口与保留：直接续作 C:/_work/EpoWork-R06-C-final（分支 integration/r06-c-final，入口 727e10b44f3f8126f04a57b432e96f2b8e1a0de0 领先远端 3848a96a7062cac7d4020c5c3a5fefa24e6e3a54 共10个提交），完整保留既有10提交、入口未提交修复、主工作区三份未提交记录及 .zcode/，未重开 R06-A/B、未重复 cherry-pick 或合并 main。
+三个阻塞核验与修复：
+1. Work/Projects 交接及 CodeMirror 内容一致性：ProjectEditor/ProjectsView 使用 useLayoutEffect 与 sliceDoc() 同步文档状态与行尾，增加 savePending 在保存未确认（含保存途中 Undo）期间禁用 Run Agent in Project 并在交接刷新前清除陈旧错误；ipcMain 延迟探针实测验证在途读取与 Work 返回交接无陈旧覆盖。
+2. 未保存内容退出保护：useLayoutEffect 在 dirty/working/savePending 同一提交立即挂载 beforeunload（含切换至 Work 隐藏 Projects 视图及保存未落盘 Undo 场景），main.ts will-prevent-unload Keep editing 否决后 SQLite 与编辑器草稿完整保留，Discard and close 正常退出。
+3. Electron fixture 生命周期及 teardown 超时：DesktopSession fixture 独立 120s 预算，ElectronLifetime 通过 sourceQuitHandler 完成窗口关闭后再调用 application.close() 断开 Main 调试器并等待进程退出，辅以 launchMarker 绑定应急终止与有界临时目录清理。
+候选导出与恢复产品化边界：desktop-independent-verify.mjs 支持并严格校验 9 阶段独立 BLOCKED Provider 证据矩阵（含重复/漏标/缺附件负向拒绝）；保留 Settings 内 SQLite 备份与隔离新目录恢复成果，安装态应用内直接一键切换/启动已恢复目录等后续产品化增强留交 R07-B。
+冻结源码实测（四个 Live 开关均为0，剥离凭证环境变量，真实 Provider 请求 0）：
+- pnpm install --frozen-lockfile：exit 0（14 workspaces）。
+- pnpm typecheck / pnpm lint / pnpm format:check / git diff --check：均 exit 0。
+- pnpm build：exit 0（Web + Desktop renderer/main/preload/executor CJS + MSVC 14.44.35207 编译 epowork-job.exe）。
+- pnpm test:windows-job:smoke：exit 0，25/25 PASS。
+- node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs：exit 0，331 tests（329 PASS / 0 FAIL / 2 环境 SKIP：主机无文件 symlink 权限及未装 pwsh 7）。
+- pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --retry=0：exit 0，31 files（30 passed / 1 live-gated skipped），624 tests（621 PASS / 0 FAIL / 3 live-gated SKIP）。
+- pnpm test:e2e：exit 0，38/38 PASS（保留全部原 33 项并新增 5 项回归，1 worker，retries=0），测试后清点 Electron/EpoCanvas/helper 残留进程为 0。
+推送与边界：提交后立即 fetch 确认最新 origin/desktop/stage1-readiness 为祖先，普通推送 git push origin HEAD:refs/heads/desktop/stage1-readiness，核对完整 SHA 与 GitHub Actions run_id/产物/SHA256。不提前宣称 Win10/11 实机安装、长稳压测或真实 Provider 已通过。

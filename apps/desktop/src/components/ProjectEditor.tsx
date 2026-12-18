@@ -10,7 +10,7 @@ import {
 } from "@codemirror/view";
 import { openSearchPanel, searchKeymap, gotoLine } from "@codemirror/search";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 function editorState(
   path: string,
@@ -65,10 +65,7 @@ function editorState(
         ".cm-panels": { backgroundColor: "var(--surface)", color: "var(--fg)" },
       }),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged)
-          callbacks.current.onChange(
-            update.state.doc.toString().replace(/\n/g, update.state.lineBreak),
-          );
+        if (update.docChanged) callbacks.current.onChange(update.state.sliceDoc());
         if (update.selectionSet || update.docChanged)
           callbacks.current.onLine(
             update.state.doc.lineAt(update.state.selection.main.head).number,
@@ -94,11 +91,11 @@ export function ProjectEditor({
   const container = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onLine });
-  useEffect(() => {
+  useLayoutEffect(() => {
     callbacks.current = { onChange, onLine };
   }, [onChange, onLine]);
   const initial = useRef(content);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!container.current) return;
     const instance = new EditorView({
       parent: container.current,
@@ -110,17 +107,14 @@ export function ProjectEditor({
       instance.destroy();
     };
   }, [path]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const instance = view.current;
-    if (
-      instance &&
-      instance.state.doc.toString().replace(/\n/g, instance.state.lineBreak) !== content
-    ) {
+    if (instance && instance.state.sliceDoc() !== content) {
       instance.setState(editorState(path, content, callbacks));
       callbacks.current.onLine(1);
     }
   }, [content, path]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const instance = view.current;
     if (!active || !instance) return;
     instance.requestMeasure();

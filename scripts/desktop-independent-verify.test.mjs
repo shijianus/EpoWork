@@ -649,7 +649,56 @@ test("modern fresh core exports PASS_WITH_MANUAL_SCENARIOS while preserving the 
   });
 });
 
+function currentProviderMatrix(reports) {
+  const report = reports.installedPlaywright;
+  const specs = report.suites[0].specs;
+  const [template] = specs.splice(3);
+  for (const provider of ["openai", "anthropic", "google"]) {
+    for (const stage of ["NATIVE", "CHAT", "WORK"]) {
+      const spec = structuredClone(template);
+      spec.title = `CLOSE-R3B/${provider}/${stage}: manual evidence consistency`;
+      spec.tests[0].annotations = [
+        { type: "BLOCKED", description: `BLOCKED ${provider}/${stage}: no evidence` },
+      ];
+      spec.tests[0].results[0].attachments = [{ name: "provider-stage-manual-evidence-matrix" }];
+      specs.push(spec);
+    }
+  }
+  report.stats.skipped = 9;
+  return specs;
+}
+
+test("installed core accepts all nine independently blocked provider stages", () => {
+  withFixture((fixture) => {
+    const reports = modernReportFixtures(fixture);
+    currentProviderMatrix(reports);
+    reports.save();
+    const summary = exportEvidence(reports.options);
+    assert.equal(summary.status, "PASS_WITH_MANUAL_SCENARIOS");
+    assert.equal(summary.reports.installation.installedPlaywright.skipped, 9);
+  });
+});
+
 const invalidModernReports = [
+  [
+    "duplicate-provider-stage",
+    (reports) => {
+      const specs = currentProviderMatrix(reports);
+      specs[3] = structuredClone(specs[4]);
+    },
+  ],
+  [
+    "unmarked-provider-skip",
+    (reports) => {
+      currentProviderMatrix(reports)[3].tests[0].annotations = [];
+    },
+  ],
+  [
+    "missing-provider-matrix",
+    (reports) => {
+      currentProviderMatrix(reports)[3].tests[0].results[0].attachments = [];
+    },
+  ],
   [
     "core-status",
     (reports) => {

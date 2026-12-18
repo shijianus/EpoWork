@@ -652,7 +652,7 @@ for (const providerId of ["openai", "anthropic", "google"] as const) {
     // Existing evidence only: no DesktopSession fixture, product launch or request.
     // eslint-disable-next-line no-empty-pattern
     test(`CLOSE-R3B/${providerId}/${stage}: manual evidence consistency`, async ({}, info) => {
-      const verifierUrl = new URL("../../../scripts/desktop-live-evidence.mjs", import.meta.url);
+      const verifierUrl = new URL("../../scripts/desktop-live-evidence.mjs", import.meta.url);
       const { evidencePathFor, verifyLiveEvidence, selectedEvidenceStatus } = await import(
         verifierUrl.href
       );

@@ -454,6 +454,7 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       .getByLabel("Local directory path")
       .fill(path.join(path.dirname(desktop.projectDir), "other-project"));
     await page.getByRole("button", { name: "Create Project", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Other project", exact: true })).toBeVisible();
     const otherProjectRoot = path.join(path.dirname(desktop.projectDir), "other-project");
     const otherProjectId = await page.evaluate(async (rootPath) => {
       const { projects } = await window.epocanvas.projects.list();
@@ -473,7 +474,17 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       createHash("sha256").update(originalOtherSourceBytes).digest("hex"),
     );
     const editor = page.getByRole("textbox", { name: "Edit src/index.mjs", exact: true });
-    await editor.fill("Unsaved in the other project");
+    await expect
+      .poll(() => editor.locator(".cm-line").allTextContents())
+      .toEqual(originalOtherSource.split("\n"));
+    // Use CodeMirror's select-all command. DOM range selection via fill() can
+    // leave the scaffold's trailing empty line outside the selection.
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Unsaved in the other project");
+    await expect
+      .poll(() => editor.locator(".cm-line").allTextContents())
+      .toEqual(["Unsaved in the other project"]);
+    await expect(page.getByRole("status").filter({ hasText: "Unsaved changes" })).toBeVisible();
     const work = page.getByRole("button", { name: "Work", exact: true });
     const openResult = page.getByRole("button", { name: "Open project in Projects", exact: true });
     await work.click();
@@ -533,63 +544,71 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       { id: projectId, relPath: "package.json" },
     );
     expect(initialManifest).toEqual({ content: beforeRefresh, revision: beforeRefreshRevision });
-    await page.evaluate(() => {
-      const bridge = window.epocanvas.projects;
-      const realReadFile = bridge.readFile.bind(bridge);
-      const realList = bridge.list.bind(bridge);
-      const state = window as unknown as {
-        r06EditorRace: { started: boolean; listCalls: number; resume: () => void };
+    // contextBridge is immutable. Delay one real Main response without changing
+    // the sender, the project lookup, the executor read or the returned bytes.
+    const race = await desktop.app.evaluateHandle(({ app, ipcMain }) => {
+      if (app.isPackaged) throw new Error("Source-only IPC timing probe");
+      type Handler = (
+        event: Electron.IpcMainInvokeEvent,
+        raw: { relPath?: string },
+      ) => Promise<unknown>;
+      const { _invokeHandlers: handlers } = ipcMain as unknown as {
+        _invokeHandlers: Map<string, Handler>;
       };
-      let releaseRead!: () => void;
-      const readGate = new Promise<void>((resolve) => {
-        releaseRead = resolve;
+      const read = handlers.get("projects:readFile");
+      const list = handlers.get("projects:list");
+      if (!read || !list) throw new Error("Missing project IPC handlers");
+      let holding = false;
+      let calls = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
       });
-      state.r06EditorRace = {
-        started: false,
-        listCalls: 0,
-        resume: () => releaseRead(),
-      };
-      bridge.readFile = async (id, relPath) => {
-        if (relPath === "package.json" && !state.r06EditorRace.started) {
-          state.r06EditorRace.started = true;
-          await readGate;
+      handlers.set("projects:readFile", async (event, raw) => {
+        const result = await read(event, raw);
+        if (raw.relPath === "package.json" && !holding) {
+          holding = true;
+          await gate;
         }
-        return realReadFile(id, relPath);
-      };
-      bridge.list = async () => {
-        state.r06EditorRace.listCalls += 1;
-        return realList();
+        return result;
+      });
+      handlers.set("projects:list", (event, raw) => {
+        calls++;
+        return list(event, raw);
+      });
+      return {
+        holding: () => holding,
+        calls: () => calls,
+        release,
+        restore() {
+          release();
+          handlers.set("projects:readFile", read);
+          handlers.set("projects:list", list);
+        },
       };
     });
     const manifestEditor = page.getByRole("textbox", { name: "Edit package.json", exact: true });
-    await page.getByRole("button", { name: "package.json", exact: true }).click();
     try {
-      await expect
-        .poll(() =>
-          page.evaluate(
-            () =>
-              (window as unknown as { r06EditorRace: { started: boolean } }).r06EditorRace.started,
-          ),
-        )
-        .toBe(true);
+      await page.getByRole("button", { name: "package.json", exact: true }).click();
+      await expect.poll(() => race.evaluate((probe) => probe.holding())).toBe(true);
       await work.click();
+      // Work loads its own project list. Only count the subsequent Projects handoff.
+      await expect.poll(() => race.evaluate((probe) => probe.calls())).toBe(1);
       await openResult.click();
-    } finally {
-      await page.evaluate(() =>
-        (window as unknown as { r06EditorRace: { resume: () => void } }).r06EditorRace.resume(),
+      await expect(page.getByRole("button", { name: "Projects", exact: true })).toHaveAttribute(
+        "aria-current",
+        "page",
       );
+      expect(await race.evaluate((probe) => probe.calls())).toBe(1);
+      await race.evaluate((probe) => probe.release());
+      await expect
+        .poll(() => manifestEditor.locator(".cm-line").allTextContents())
+        .toEqual(beforeRefresh.split("\n"));
+      await expect.poll(() => race.evaluate((probe) => probe.calls())).toBe(2);
+    } finally {
+      await race.evaluate((probe) => probe.restore());
+      await race.dispose();
     }
-    await expect
-      .poll(() => manifestEditor.locator(".cm-line").allTextContents())
-      .toEqual(beforeRefresh.split("\n"));
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            (window as unknown as { r06EditorRace: { listCalls: number } }).r06EditorRace.listCalls,
-        ),
-      )
-      .toBe(1);
     await work.click();
     fs.appendFileSync(diskManifest, "\n");
     const expectedManifestBytes = fs.readFileSync(diskManifest);
@@ -651,7 +670,9 @@ test("G5/G13-offline: approve real write and trusted build once; persist ordered
       content: { text: expectedHandoff },
     });
     await expect(
-      page.getByText("Offline fixture completed: real file edit and build.", { exact: false }),
+      page
+        .getByRole("region", { name: "Conversation", exact: true })
+        .getByText("Offline fixture completed: real file edit and build.", { exact: false }),
     ).toBeVisible();
     await desktop.restart(provider.url);
     const restored = await desktop.page.evaluate(
