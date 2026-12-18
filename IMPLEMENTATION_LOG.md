@@ -460,3 +460,9 @@ The user subsequently requested a push of the local updates. Confirmed that `ori
   - Full Vitest suite (`pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --retry=0`): exit 0, 31 files (30 passed, 1 live-gated skipped), 624 tests (621 passed, 0 failed, 3 live-gated skipped).
   - Full real Electron `source-offline` E2E (`pnpm test:e2e`): exit 0, **38/38 passed** (all 33 baseline tests preserved + 5 new regressions, 1 worker, 0 retries, 0 residual Electron/helper processes).
 - Next: re-verify formatting on the updated ledgers, commit the frozen candidate, fetch and confirm `origin/desktop/stage1-readiness` is an ancestor, push fast-forward to `origin/desktop/stage1-readiness`, and monitor the exact-SHA GitHub Actions run for Ubuntu verify, Windows CI, NSIS installed-core acceptance, and candidate artifacts.
+
+## 2026-12-18 — Primary worktree synchronization and push check
+
+- Inspected `desktop/stage1-readiness` in the primary worktree (`3848a96`, 11 commits behind `origin/desktop/stage1-readiness` at `5e412fc64b788c43bd3a38de398f7d3de8072aa2`) and verified that the three local uncommitted ledger edits (2026-12-15 push check and 2026-12-16 R07-C entries) were already incorporated verbatim in `origin/desktop/stage1-readiness` via R07-A (`5e412fc`).
+- Preserved the pre-fast-forward ledger edits in local stash `repo-sync-20261218-pre-ff-ledgers`, fast-forwarded `desktop/stage1-readiness` to `5e412fc64b788c43bd3a38de398f7d3de8072aa2`, and ran `git -c http.version=HTTP/1.1 push origin HEAD:refs/heads/desktop/stage1-readiness`, which returned `Everything up-to-date`.
+- Left `.zcode/` and all secondary worktrees untouched, and kept these synchronization log updates local to avoid triggering an extra documentation-only CI run on `origin/desktop/stage1-readiness`.

@@ -1,6 +1,6 @@
 # Test & Verification Report
 
-Last updated 2026-12-11 (Asia/Taipei).
+Last updated 2026-12-18 (Asia/Taipei).
 
 ## CLOSE-R3B-RESUME recovery — 2026-12-11
 
@@ -1057,3 +1057,12 @@ Integrated candidate worktree: `C:/_work/EpoWork-R06-C-final` on `integration/r0
 - `SOURCE_CONVERGENCE=PASS`, `SOURCE_E2E=PASS`.
 - Ordinary fast-forward push to `origin/desktop/stage1-readiness`, exact remote commit SHA, GitHub Actions `run_id` (`verify` + `package-windows` + NSIS installed-core acceptance), and candidate artifact SHA256 digests follow this commit without a post-push documentation-only commit.
 - Separate gates not claimed by R07-A: Windows 10 / Windows 11 disposable-client interactive installation/upgrade/failure-recovery (`R07-C` / `DESK-11`), in-app active-profile switch/launch for restored data directories (`R07-B`), 60-minute endurance run, and authorized live paid Provider execution (`DESK-12`). `STAGE1_RC` remains `BLOCKED`.
+
+## 2026-12-18 — Primary worktree synchronization and push check
+
+- `git -c http.version=HTTP/1.1 fetch --no-tags origin` succeeded; `origin/desktop/stage1-readiness` was at `5e412fc64b788c43bd3a38de398f7d3de8072aa2` (11 commits ahead of primary worktree `3848a96`).
+- Line-by-line comparison confirmed the three local uncommitted ledger edits in the primary worktree (2026-12-15 push check and 2026-12-16 R07-C) were already included in `5e412fc64b788c43bd3a38de398f7d3de8072aa2`.
+- `git stash push -m "repo-sync-20261218-pre-ff-ledgers" -- CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md` preserved the pre-fast-forward working tree snapshot; `git merge --ff-only origin/desktop/stage1-readiness` exited 0 (`Updating 3848a96..5e412fc`, `Fast-forward`).
+- `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` returned `0 0`; `git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD` exited 0.
+- `git -c http.version=HTTP/1.1 push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0 with `Everything up-to-date`.
+- `git rev-parse HEAD` and `git -c http.version=HTTP/1.1 ls-remote --exit-code origin refs/heads/desktop/stage1-readiness` both returned `5e412fc64b788c43bd3a38de398f7d3de8072aa2`. No product tests were rerun during this Git synchronization check.
