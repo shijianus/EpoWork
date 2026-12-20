@@ -541,3 +541,49 @@ ConvertTo-Json -InputObject @{ nodeHits = $nodeHits; pnpmHits = $pnpmHits; toolc
     });
   },
 );
+
+test(
+  "packaged EXE ProductVersion binds major.minor.patch and allows only a numeric build field",
+  windows,
+  () => {
+    // A Windows system file carries the same four-field form electron-builder writes for the
+    // packaged EXE (major.minor.patch.build). No build, installer or Electron is run.
+    const systemFile = ["notepad.exe", "whoami.exe", "cmd.exe", "winver.exe"]
+      .map((name) => path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", name))
+      .find((file) => fs.existsSync(file));
+    assert.ok(systemFile, "No Windows system executable is available as a version fixture");
+    const result = json(
+      powershell(`
+. ${literal(common)};
+$observed = [string][Diagnostics.FileVersionInfo]::GetVersionInfo(${literal(systemFile)}).ProductVersion
+if ($observed -cnotmatch '^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)$') { throw "Unexpected system ProductVersion: $observed" }
+$major = $Matches[1]; $minor = $Matches[2]; $patch = $Matches[3]; $build = $Matches[4]
+$systemSource = '{0}.{1}.{2}' -f $major, $minor, $patch
+$accepted = 0; $denied = 0
+if ((Assert-DesktopAcceptanceProductVersion -ProductVersion $observed -Version $systemSource) -cne $observed) { throw 'Observed ProductVersion was not returned' }
+$accepted++
+foreach ($productVersion in @('0.1.0', '0.1.0.0', '0.1.0.7')) {
+  if ((Assert-DesktopAcceptanceProductVersion -ProductVersion $productVersion -Version '0.1.0') -cne $productVersion) { throw 'Matching ProductVersion was not returned' }
+  $accepted++
+}
+foreach ($productVersion in @('', '0.1', '0.1.1', '0.2.0', '1.0.0', '00.1.0', '0.1.00', '0.1.0.0.0', '0.1.0.00', '0.1.0.01', '0.1.0.-1', '0.1.0+1', '0.1.0-beta', '0.1.0.0-beta', '0.1.0rc1', '0.1.0 ', ' 0.1.0', '0.1.0.0 ')) {
+  try { $null = Assert-DesktopAcceptanceProductVersion -ProductVersion $productVersion -Version '0.1.0' } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+}
+foreach ($source in @('0.1', '0.1.0-rc.1', 'v0.1.0', '00.1.0', '0.1.0.0', '')) {
+  try { $null = Assert-DesktopAcceptanceProductVersion -ProductVersion $source -Version $source } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+}
+$nextPatch = '{0}.{1}.{2}' -f $major, $minor, ([int]$patch + 1)
+$nextMajor = '{0}.{1}.{2}' -f ([int]$major + 1), $minor, $patch
+$fullVersion = '{0}.{1}.{2}.{3}' -f $major, $minor, $patch, $build
+foreach ($other in @($nextPatch, $nextMajor, $fullVersion)) {
+  try { $null = Assert-DesktopAcceptanceProductVersion -ProductVersion $observed -Version $other } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+}
+ConvertTo-Json -InputObject @{ observed = $observed; systemSource = $systemSource; accepted = $accepted; denied = $denied } -Compress;
+`),
+    );
+    assert.match(result.observed, /^\d+\.\d+\.\d+\.\d+$/);
+    assert.equal(result.systemSource, result.observed.split(".").slice(0, 3).join("."));
+    assert.equal(result.accepted, 4);
+    assert.equal(result.denied, 27);
+  },
+);

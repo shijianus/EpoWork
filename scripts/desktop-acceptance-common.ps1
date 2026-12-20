@@ -229,6 +229,15 @@ function Get-DesktopAcceptanceToolchain {
   } finally { Pop-Location }
 }
 
+function Assert-DesktopAcceptanceProductVersion {
+  param([string]$ProductVersion, [string]$Version)
+  if ($Version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "BLOCKED: A stable major.minor.patch source version is required." }
+  # electron-builder stores the Windows ProductVersion as major.minor.patch.build. The three
+  # source-bound fields must match exactly; a fourth field may only be a plain build number.
+  if ($ProductVersion -cnotmatch ('^' + [regex]::Escape($Version) + '(?:\.(0|[1-9]\d*))?$')) { throw "BLOCKED: Actual packaged EXE product version '$ProductVersion' differs from the source package version '$Version'." }
+  $ProductVersion
+}
+
 function Get-DesktopAcceptanceArtifact {
   param([string]$Repository, [string]$Installer, [string]$Manifest, [string]$ExpectedSourceSha, [string]$ExpectedInstallerSha256, [switch]$RequireCleanSource)
   if (-not $Installer -or -not $Manifest -or $ExpectedSourceSha -notmatch '^[a-fA-F0-9]{40}$') { throw "BLOCKED: A real installer, artifact manifest and full expected source SHA are required." }
@@ -250,9 +259,9 @@ function Get-DesktopAcceptanceArtifact {
     $files += [ordered]@{ type = $type; sha256 = $artifact[0].sha256; bytes = $artifact[0].bytes }
   }
   $main = @($provenance.artifacts | Where-Object { $_.type -eq "packaged-main-exe" })[0]
-  $peVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Repository $main.name)).ProductVersion
-  if ($peVersion -ne $version) { throw "BLOCKED: Actual packaged EXE product version differs from the source package version." }
-  [ordered]@{ installer = $installerFile; manifest = $manifestFile; sourceSha = $ExpectedSourceSha; sourceTreeSha256 = $provenance.source.after.sourceTreeSha256; sourceDirty = $provenance.source.after.dirty; lockfileSha256 = $provenance.source.after.lockfile.sha256; packageJsonSha256 = $provenance.source.after.packageJson.sha256; version = $version; artifacts = $files; buildToolchain = $provenance.toolchain; verifyExitCode = 0 }
+  $peProductVersion = [string][Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Repository $main.name)).ProductVersion
+  $productVersion = Assert-DesktopAcceptanceProductVersion -ProductVersion $peProductVersion -Version $version
+  [ordered]@{ installer = $installerFile; manifest = $manifestFile; sourceSha = $ExpectedSourceSha; sourceTreeSha256 = $provenance.source.after.sourceTreeSha256; sourceDirty = $provenance.source.after.dirty; lockfileSha256 = $provenance.source.after.lockfile.sha256; packageJsonSha256 = $provenance.source.after.packageJson.sha256; version = $version; peProductVersion = $productVersion; artifacts = $files; buildToolchain = $provenance.toolchain; verifyExitCode = 0 }
 }
 
 function Get-DesktopAcceptanceTemporaryRoots {

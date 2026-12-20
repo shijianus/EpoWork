@@ -1096,3 +1096,27 @@ All four live flags (`RUN_LIVE_PROVIDER_TESTS`, `RUN_LIVE_OPENAI_TESTS`, `RUN_LI
 - `git status --short` reported only `?? .zcode/`; `git -c http.version=HTTP/1.1 fetch --no-tags origin` and `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` exited 0 (`0 0` at `9563d26526d2ddb8acc39fb4b9e4b4e5ecc083c2`).
 - `git -c http.version=HTTP/1.1 push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0 with `Everything up-to-date`; `git -c http.version=HTTP/1.1 ls-remote --exit-code origin refs/heads/desktop/stage1-readiness` confirmed `9563d26526d2ddb8acc39fb4b9e4b4e5ecc083c2`.
 - Formatted and checked `CHECKLIST.log`, `IMPLEMENTATION_LOG.md`, and `TEST_REPORT.md` (`pnpm exec prettier --check CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md` and `git diff --check` exit 0), then committed and pushed the ledger sync fast-forward to `origin/desktop/stage1-readiness`. No product tests were rerun during this Git push check.
+
+## 2026-12-21 — R07-A / CANDIDATE-DELIVERY: Windows CI Step 13 PE ProductVersion guard fix
+
+### Remote CI observation (`a71b3f54d286b1062f815f8ae7ad0559a4503be6e`, run `50629558231`; same result for `9563d26`, run `50628685806`)
+
+- Ubuntu `verify` (`156225022756`): **PASS**.
+- Windows `package-windows` (`156225621088`) Steps 1–12: **PASS** (guards, native smoke, full Vitest, clean source record, NSIS package + binding, source-bound verify, **38/38** source Electron E2E).
+- Step 13 (`desktop-acceptance.ps1`): **FAIL** after 3 s at `scripts/desktop-acceptance-common.ps1:254`, `BLOCKED: Actual packaged EXE product version differs from the source package version.` The source-bound verifier had already reported `verified:true, dirty:false, installerSha256:2220b4b71275a12e937bd9aa67412e3e04d770a49e2010b8b7c2a4d82444fd23`. Steps 14–16 (independent evidence, SHA256 manifest, candidate upload) were skipped.
+- Root cause: the packaged EXE carries `ProductVersion` `0.1.0.0` (electron-builder writes `major.minor.patch.build`; the primary worktree's real packaged EXE shows the same value) while the guard required strict equality with `0.1.0`.
+
+### Local verification after the guard fix (`C:/_work/EpoWork-R06-C-final`)
+
+All four live flags were `0` and provider credential env vars were unset; real provider requests: **0**. Product source (`apps/`, `packages/`, `tests/`) is unchanged from `a71b3f5`, so its frozen install, typecheck, lint, format:check, build, native smoke, Vitest (621 passed / 3 live-gated skipped) and Electron E2E (38/38) results are reused from the 2026-12-20 local run and run `50629558231`.
+
+| Command / check                                                                                                                                                                   | Exit | Observed result                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---: | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm exec eslint scripts/desktop-installation-guards.test.mjs`                                                                                                                   |    0 | 0 errors/warnings                                                                                                                                  |
+| `node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs` |    0 | **333 tests: 331 passed, 0 failed, 2 skipped** (includes the new four-field `ProductVersion` regression; skips are the same host-capability skips) |
+| Guard vs. real packaged EXE (`ProductVersion` `0.1.0.0`) with source `0.1.0`                                                                                                      |    — | Previous comparison: BLOCKED. New guard: accepted, returns `0.1.0.0`.                                                                              |
+| Guard vs. real packaged EXE with source `0.1.1`, `0.2.0`, `1.0.0`                                                                                                                 |    — | **BLOCKED** for all three                                                                                                                          |
+| `pnpm exec prettier --check` (changed files) & `git diff --check`                                                                                                                 |    0 | Formatted; no whitespace issues                                                                                                                    |
+
+- The first run of the new regression test failed its own count assertion (25 rejected instead of 27) because of a PowerShell `-f` precedence mistake in the test draft; the guard itself rejected all 27 shapes when invoked directly. The draft was corrected and the suite above is the rerun after that edit.
+- No installer or uninstaller was run locally; Step 13's install, installed-EXE offline tests and uninstall have never completed in CI and remain unverified until the next remote run.
