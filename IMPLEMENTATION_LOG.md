@@ -476,3 +476,8 @@ The user subsequently requested a push of the local updates. Confirmed that `ori
   - `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `git diff --check`: all exit 0.
   - `pnpm build`, `pnpm test:windows-job:smoke` (25/25), four Windows guard suites (`332` total: `330` passed, `0` failed, `2` host-capability skips), and full real Electron `source-offline` E2E (`38/38` passed, 1 worker, 0 retries, 0 residual Electron/helper processes): all exit 0 (reusing unchanged product Vitest `621` passed / `3` live-gated skipped from `5e412fc` & remote CI `df1919c`).
 - Pushing fast-forward to `origin/desktop/stage1-readiness` after fresh `git fetch origin` ancestor check to run full Ubuntu + Windows CI, NSIS installed-core acceptance, and candidate artifact upload.
+
+## 2026-12-20 — Primary worktree push check and ledger sync
+
+- Verified `desktop/stage1-readiness` in the primary worktree had no uncommitted tracked edits (`?? .zcode/` only) and matched `origin/desktop/stage1-readiness` (`0 0` ahead/behind at `9563d26526d2ddb8acc39fb4b9e4b4e5ecc083c2`).
+- Ran `git -c http.version=HTTP/1.1 push origin HEAD:refs/heads/desktop/stage1-readiness`, observing `Everything up-to-date`, then recorded this push verification in `CHECKLIST.log`, `IMPLEMENTATION_LOG.md`, and `TEST_REPORT.md` and pushed the fast-forward ledger sync commit so the primary worktree stays clean and synchronized with `origin/desktop/stage1-readiness`. Other worktrees and `.zcode/` were left untouched.
