@@ -1,6 +1,6 @@
 # Test & Verification Report
 
-Last updated 2026-12-18 (Asia/Taipei).
+Last updated 2026-12-20 (Asia/Taipei).
 
 ## CLOSE-R3B-RESUME recovery — 2026-12-11
 
@@ -1066,3 +1066,27 @@ Integrated candidate worktree: `C:/_work/EpoWork-R06-C-final` on `integration/r0
 - `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` returned `0 0`; `git merge-base --is-ancestor origin/desktop/stage1-readiness HEAD` exited 0.
 - `git -c http.version=HTTP/1.1 push origin HEAD:refs/heads/desktop/stage1-readiness` exited 0 with `Everything up-to-date`.
 - `git rev-parse HEAD` and `git -c http.version=HTTP/1.1 ls-remote --exit-code origin refs/heads/desktop/stage1-readiness` both returned `5e412fc64b788c43bd3a38de398f7d3de8072aa2`. No product tests were rerun during this Git synchronization check.
+
+## 2026-12-20 — R07-A / CANDIDATE-DELIVERY: CI Step 13 toolchain fix & full Electron verification
+
+### Remote CI root-cause observation (`df1919c3f13aa4de8b8dbfca03ebba2bf755e958`, run `50312581473`)
+
+- Ubuntu `verify` (`155194352530`): **PASS** (typecheck, lint, format:check, provenance/independent-verify/live-evidence contracts, Vitest, full build).
+- Windows `package-windows` (`155195843156`) Steps 1–12: **PASS** (Windows guards, native Windows Job smoke, full Windows Vitest, clean source snapshot, NSIS build + manifest binding, `verify` SHA256 check `b812262c1edc403741bae91e7a5241a9895e92c3985bcaa98a1dd39d38f58441`, and **38/38** `source-offline` Electron E2E in 3.1m with 0 retries).
+- Step 13 (`desktop-acceptance.ps1`): failed before launching NSIS at `scripts/desktop-acceptance-common.ps1:222` because `Get-Command node -CommandType Application` matched both `C:\hostedtoolcache\windows\node\22.24.0\x64\node.exe` and `C:\Program Files\nodejs\node.exe`, returning a 2-element string array for `.Source`.
+
+### Local verification after `Get-DesktopAcceptanceToolchain` fix (`C:/_work/EpoWork-R06-C-final`)
+
+All four live flags (`RUN_LIVE_PROVIDER_TESTS`, `RUN_LIVE_OPENAI_TESTS`, `RUN_LIVE_ANTHROPIC_TESTS`, `RUN_LIVE_GEMINI_TESTS`) were `0` and provider credential env vars were unset; real provider requests: **0**. Product source (`apps/`, `packages/`) is unchanged from `5e412fc`/`df1919c` where full Vitest passed **621 passed / 3 live-gated skipped** locally and on Ubuntu + Windows CI.
+
+| Command                                                                                                                                                                           | Exit | Observed result                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---: | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile`                                                                                                                                                  |    0 | 14 workspace projects, lockfile up to date                                                                                         |
+| `pnpm typecheck`                                                                                                                                                                  |    0 | 13 workspace typecheck projects passed                                                                                             |
+| `pnpm lint`                                                                                                                                                                       |    0 | ESLint completed with 0 errors/warnings                                                                                            |
+| `pnpm format:check` & `git diff --check`                                                                                                                                          |    0 | All matched files formatted; no whitespace issues                                                                                  |
+| `node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs` |    0 | **332 tests: 330 passed, 0 failed, 2 skipped** (includes new multi-PATH `node.exe` & `pnpm.cmd` resolution regression)             |
+| `pnpm build`                                                                                                                                                                      |    0 | Web Worker/client, Desktop renderer/Electron CJS (`main.cjs`, `preload.cjs`, `executor-host.cjs`) and MSVC `epowork-job.exe`       |
+| `pnpm test:windows-job:smoke`                                                                                                                                                     |    0 | **25 passed**, 0 failed                                                                                                            |
+| `pnpm test:e2e`                                                                                                                                                                   |    0 | **38 passed, 0 failed, 0 skipped, 0 flaky** (`source-offline`, 1 worker, retries=0, Chromium sandbox enabled; 33 original + 5 new) |
+| Post-E2E `tasklist` process check                                                                                                                                                 |    0 | **0** residual `electron.exe`, `EpoCanvas AI Workspace.exe`, or `epowork-job*.exe` processes                                       |

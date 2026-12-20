@@ -217,13 +217,15 @@ function Get-DesktopAcceptanceToolchain {
   param([string]$Repository)
   Push-Location $Repository
   try {
-    $nodePath = (Get-Command node -CommandType Application -ErrorAction Stop).Source
-    $pnpmPath = (Get-Command pnpm.cmd -CommandType Application -ErrorAction Stop).Source
-    $nodeVersion = & $nodePath --version
-    if ($LASTEXITCODE -ne 0) { throw "BLOCKED: Installed Node version probe failed." }
-    $pnpmVersion = & $pnpmPath --version
-    if ($LASTEXITCODE -ne 0) { throw "BLOCKED: Installed pnpm version probe failed; no download is allowed." }
-    [ordered]@{ node = [ordered]@{ path = $nodePath; version = [string]$nodeVersion }; pnpm = [ordered]@{ path = $pnpmPath; version = [string]$pnpmVersion }; powershell = $PSVersionTable.PSVersion.ToString() }
+    $nodeCommands = @(Get-Command node -CommandType Application -ErrorAction Stop)
+    $pnpmCommands = @(Get-Command pnpm.cmd -CommandType Application -ErrorAction Stop)
+    $nodePath = [string]$nodeCommands[0].Source
+    $pnpmPath = [string]$pnpmCommands[0].Source
+    $nodeVersion = (& $nodePath --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $nodeVersion) { throw "BLOCKED: Installed Node version probe failed." }
+    $pnpmVersion = (& $pnpmPath --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $pnpmVersion) { throw "BLOCKED: Installed pnpm version probe failed; no download is allowed." }
+    [ordered]@{ node = [ordered]@{ path = $nodePath; version = $nodeVersion }; pnpm = [ordered]@{ path = $pnpmPath; version = $pnpmVersion }; powershell = $PSVersionTable.PSVersion.ToString() }
   } finally { Pop-Location }
 }
 

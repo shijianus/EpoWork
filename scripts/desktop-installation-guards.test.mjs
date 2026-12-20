@@ -479,3 +479,65 @@ ConvertTo-Json -InputObject @{ denied = $denied; installerExecutions = 0 } -Comp
     });
   },
 );
+
+test(
+  "Get-DesktopAcceptanceToolchain selects the leading PATH node and pnpm.cmd when multiple installations exist",
+  windows,
+  () => {
+    temporary((directory) => {
+      const firstBin = path.join(directory, "first toolcache 空格");
+      const secondBin = path.join(directory, "second system bin");
+      fs.mkdirSync(firstBin);
+      fs.mkdirSync(secondBin);
+      const realNode = process.execPath;
+      // Copy node.exe or wrap via cmd? Get-Command -CommandType Application matches .exe/.cmd/.bat.
+      // Create two distinct node.cmd / pnpm.cmd pairs plus verify node resolution when two directories provide matching executables.
+      const realNodeDir = path.dirname(realNode);
+      fs.copyFileSync(realNode, path.join(firstBin, "node.exe"));
+      fs.writeFileSync(
+        path.join(firstBin, "pnpm.cmd"),
+        "@echo off\r\necho 10.34.5\r\nexit /b 0\r\n",
+        "ascii",
+      );
+      fs.writeFileSync(
+        path.join(secondBin, "pnpm.cmd"),
+        "@echo off\r\necho 9.0.0-shadowed\r\nexit /b 1\r\n",
+        "ascii",
+      );
+      const env = {
+        ...process.env,
+        PATH: [firstBin, realNodeDir, secondBin, process.env.PATH ?? ""].filter(Boolean).join(";"),
+      };
+      const result = json(
+        powershell(
+          `
+. ${literal(common)};
+$nodeHits = @(Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -ExpandProperty Source);
+$pnpmHits = @(Get-Command pnpm.cmd -CommandType Application -ErrorAction Stop | Select-Object -ExpandProperty Source);
+$toolchain = Get-DesktopAcceptanceToolchain ${literal(path.resolve(scripts, ".."))};
+ConvertTo-Json -InputObject @{ nodeHits = $nodeHits; pnpmHits = $pnpmHits; toolchain = $toolchain } -Depth 5 -Compress;
+`,
+          env,
+        ),
+      );
+      assert.ok(
+        result.nodeHits.length >= 2,
+        `Expected >=2 node PATH hits, got ${result.nodeHits.length}`,
+      );
+      assert.ok(
+        result.pnpmHits.length >= 2,
+        `Expected >=2 pnpm.cmd PATH hits, got ${result.pnpmHits.length}`,
+      );
+      assert.equal(
+        fs.realpathSync.native(result.toolchain.node.path),
+        fs.realpathSync.native(path.join(firstBin, "node.exe")),
+      );
+      assert.equal(result.toolchain.node.version, process.version);
+      assert.equal(
+        fs.realpathSync.native(result.toolchain.pnpm.path),
+        fs.realpathSync.native(path.join(firstBin, "pnpm.cmd")),
+      );
+      assert.equal(result.toolchain.pnpm.version, "10.34.5");
+    });
+  },
+);

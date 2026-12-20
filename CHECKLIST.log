@@ -2,11 +2,11 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-18 (Asia/Taipei)
+最后更新时间: 2026-12-20 (Asia/Taipei)
 [x] REPO-SYNC-20261215 — 当前开发分支 desktop/stage1-readiness 普通推送返回 Everything up-to-date，远端与本地提交均为 3848a96。其他工作树及 .zcode/ 保持原样。
 [x] REPO-SYNC-20261218 — 主工作区 desktop/stage1-readiness 已从 3848a96 快进至远端 R07-A 提交 5e412fc（入口未提交的 2026-12-15/16 记录已完整包含于远端并备份于本地 stash）；普通推送返回 Everything up-to-date，远端与本地均为 5e412fc64b788c43bd3a38de398f7d3de8072aa2。其他工作树及 .zcode/ 保持原样。
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
-当前任务：R07-A / CANDIDATE-DELIVERY — SOURCE_CONVERGENCE=PASS；SOURCE_E2E=PASS（38/38 零重试）；全仓静态/build/Vitest（621 PASS/3 live SKIP）/四套守卫（329 PASS/2 环境 SKIP）/Native Smoke（25/25）均通过。待提交并普通快进推送至 origin/desktop/stage1-readiness，核对准确 head_sha 完整 CI 与 Windows 候选产物；Win10/11 客户端安装、R07-B 安装态恢复切换及真实 Provider 保持独立门槛，STAGE1_RC 仍 BLOCKED。
+当前任务：R07-A / CANDIDATE-DELIVERY（CI Step 13 工具链多 PATH 修复） — SOURCE_CONVERGENCE=PASS；SOURCE_E2E=PASS（38/38 零重试）；全仓静态/build/四套守卫（330 PASS/2 环境 SKIP）/Native Smoke（25/25）及准确 5e412fc/df1919c Vitest（621 PASS/3 live SKIP）均通过；已修复 Windows Actions 多 Node/pnpm PATH 枚举缺陷并普通快进推送至 origin/desktop/stage1-readiness，核对完整 CI 与 Windows 候选产物。Win10/11 客户端安装、R07-B 安装态恢复切换及真实 Provider 保持独立门槛，STAGE1_RC 仍 BLOCKED。
 历史摘要（双方原始记录保留；R03-B历史测试证据状态仍为NOT_VERIFIED，本轮整合后的新证据见R03-C-FINAL条目）：
 
 R02-03 最终证据回归: BLOCKED（2026-12-12）；有界发现及直接读取未取得 D:/_work/EpoWork-R02-handoff/R02-HANDOFF.json，无法确认 HANDOFF=PASS 或 canonical_source_sha；最新 R02-02 记录也为 OFFLINE_REGRESSION=BLOCKED、未选择/测试任何SHA。未使用替代SHA，未创建最终工作树/分支，frozen install与四套测试均NOT_RUN；真实Provider请求0，无源码/CI修改、安装/卸载、NSIS、Actions或push。证据 D:/_work/EpoWork-R02-C-FINAL-evidence-20261212-blocked/；历史325/324PASS/1SKIP不继承。
@@ -2558,3 +2558,4 @@ WIN11_INSTALLED_PRODUCT=BLOCKED；WIN10_INSTALLED_PRODUCT=BLOCKED；INTERACTIVE_
 - pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --retry=0：exit 0，31 files（30 passed / 1 live-gated skipped），624 tests（621 PASS / 0 FAIL / 3 live-gated SKIP）。
 - pnpm test:e2e：exit 0，38/38 PASS（保留全部原 33 项并新增 5 项回归，1 worker，retries=0），测试后清点 Electron/EpoCanvas/helper 残留进程为 0。
 推送与边界：提交后立即 fetch 确认最新 origin/desktop/stage1-readiness 为祖先，普通推送 git push origin HEAD:refs/heads/desktop/stage1-readiness，核对完整 SHA 与 GitHub Actions run_id/产物/SHA256。不提前宣称 Win10/11 实机安装、长稳压测或真实 Provider 已通过。
+2026-12-20 R07-A CI Step 13 修复与复验：远端 run 50309858206（5e412fc）与 50312581473（df1919c）已完成 Ubuntu verify、Windows 守卫、Native Smoke、全量 Vitest、NSIS package+verify 与 38/38 源码 Electron E2E，仅在 Step 13 因 GitHub Actions runner PATH 同时存在 hostedtoolcache 与系统 nodejs 导致 Get-DesktopAcceptanceToolchain 的 Get-Command 成员枚举返回数组失败。已在 scripts/desktop-acceptance-common.ps1 选取 PATH 首项应用并新增双 PATH 回归测试；本地复验 frozen install、typecheck/lint/format:check/diff --check、pnpm build、Native Smoke 25/25、四套守卫 332（330 PASS/2 环境 SKIP）、完整 Electron source-offline E2E 38/38（零重试、零残留进程）全 exit 0，普通快进推送后核对新 run_id 与候选产物 SHA256。
