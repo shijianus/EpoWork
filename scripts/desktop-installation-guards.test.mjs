@@ -593,7 +593,7 @@ for (const [label, executable] of [
   ["PowerShell 7", "pwsh.exe"],
 ]) {
   test(
-    `owned shortcut identity ignores 8.3 aliases and still rejects foreign targets (${label})`,
+    `owned shortcut identity survives 8.3 aliases and non-ANSI paths and still rejects foreign targets (${label})`,
     windows,
     (t) => {
       if (executable === "pwsh.exe") {
@@ -610,7 +610,7 @@ for (const [label, executable] of [
           powershell(
             `
 . ${literal(common)};
-$install = Join-Path ${literal(directory)} 'isolated install with a long directory name'
+$install = Join-Path ${literal(directory)} 'isolated install 独立安装 含空格 हिन्दी'
 $other = Join-Path ${literal(directory)} 'another installation'
 foreach ($created in @($install, $other)) { New-Item -ItemType Directory -Path $created -Force | Out-Null }
 $exe = Join-Path $install 'EpoCanvas AI Workspace.exe'
@@ -639,7 +639,7 @@ try { $null = Assert-DesktopAcceptanceOwnedFootprints $footprints $run } catch {
 foreach ($missing in @((Join-Path $install 'missing.exe'), (Join-Path $install '..\\missing.exe'), '', $install)) {
   try { $null = Get-DesktopAcceptanceFileIdentity $missing } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
 }
-ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identity; readBack = $readBack; exe = $exe; denied = $denied; version = $PSVersionTable.PSVersion.ToString() } -Compress;
+ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identity; ansiReaderTarget = $readBack; ansiCodePage = [Text.Encoding]::Default.CodePage; exe = $exe; denied = $denied; version = $PSVersionTable.PSVersion.ToString() } -Compress;
 `,
             process.env,
             executable,
@@ -653,7 +653,9 @@ ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identit
           fold(canonical.slice(0, -"\\EpoCanvas AI Workspace.exe".length)),
         );
         assert.equal(fold(result.identity), fold(canonical));
-        assert.equal(fold(result.readBack), fold(canonical));
+        // Documents the defect this covers: WScript.Shell loses every character outside the
+        // system ANSI code page, unless the host already uses a UTF-8 one.
+        assert.equal(result.ansiReaderTarget.includes("?"), result.ansiCodePage !== 65001);
         assert.equal(result.denied, 5);
       });
     },

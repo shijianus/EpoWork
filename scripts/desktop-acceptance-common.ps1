@@ -61,6 +61,56 @@ function Assert-DesktopAcceptancePath {
   $absolute
 }
 
+function Import-DesktopAcceptanceInterop {
+  if ("EpoCanvas.Acceptance.NativeMethods" -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+namespace EpoCanvas.Acceptance {
+  public static class NativeMethods {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint buffer);
+  }
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+  public class CShellLink { }
+  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+  public interface IShellLinkW {
+    void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, IntPtr pfd, uint fFlags);
+    void GetIDList(out IntPtr ppidl);
+    void SetIDList(IntPtr pidl);
+    void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+    void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+    void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+    void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+    void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+    void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+    void GetHotkey(out short pwHotkey);
+    void SetHotkey(short wHotkey);
+    void GetShowCmd(out int piShowCmd);
+    void SetShowCmd(int iShowCmd);
+    void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+    void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+    void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+    void Resolve(IntPtr hwnd, uint fFlags);
+    void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+  }
+  public static class ShellLinks {
+    // Reads the resolved target through the shell's own Unicode interface.
+    public static string ReadTarget(string shortcutPath) {
+      var link = (IShellLinkW)new CShellLink();
+      ((IPersistFile)link).Load(shortcutPath, 0);
+      var buffer = new StringBuilder(32768);
+      link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 0);
+      return buffer.ToString();
+    }
+  }
+}
+'@
+}
+
 function Get-DesktopAcceptanceFileIdentity {
   param([string]$Path)
   if (-not $Path) { throw "BLOCKED: A path is required for identity comparison." }
@@ -69,9 +119,7 @@ function Get-DesktopAcceptanceFileIdentity {
   # is the canonical long path of an existing file, for comparison only. It is never an operation path.
   $absolute = Assert-DesktopAcceptancePath $Path
   if (-not (Test-Path -LiteralPath $absolute -PathType Leaf)) { throw "BLOCKED: Expected an existing file for identity comparison: $Path" }
-  if (-not ("EpoCanvas.Acceptance.NativeMethods" -as [type])) {
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; namespace EpoCanvas.Acceptance { public static class NativeMethods { [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint buffer); } }'
-  }
+  Import-DesktopAcceptanceInterop
   $buffer = [Text.StringBuilder]::new(4096)
   $length = [EpoCanvas.Acceptance.NativeMethods]::GetLongPathName($absolute, $buffer, [uint32]$buffer.Capacity)
   if ($length -le 0 -or $length -ge $buffer.Capacity) { throw "BLOCKED: Could not resolve the canonical path: $Path" }
@@ -198,15 +246,13 @@ function Assert-DesktopAcceptanceOwnedFootprints {
     if (-not [string]::Equals($registeredInstallIdentity, $runInstallIdentity, [StringComparison]::OrdinalIgnoreCase)) { throw "BLOCKED: Registration install location differs from the isolated directory." }
   }
   $expectedExeIdentity = Get-DesktopAcceptanceFileIdentity ([IO.Path]::Combine($Run.installDirectory, "EpoCanvas AI Workspace.exe"))
-  $shell = New-Object -ComObject WScript.Shell
-  try {
-    foreach ($file in $Footprints.shortcuts) {
-      if ([IO.Path]::GetExtension($file.path) -ne ".lnk") { throw "BLOCKED: Unknown EpoCanvas shortcut footprint." }
-      $link = $shell.CreateShortcut($file.path)
-      $shortcutTargetIdentity = Get-DesktopAcceptanceFileIdentity $link.TargetPath
-      if (-not [string]::Equals($shortcutTargetIdentity, $expectedExeIdentity, [StringComparison]::OrdinalIgnoreCase)) { throw "BLOCKED: Shortcut target is outside the isolated installation: '$($link.TargetPath)' is not '$expectedExeIdentity'." }
-    }
-  } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+  foreach ($file in $Footprints.shortcuts) {
+    if ([IO.Path]::GetExtension($file.path) -ne ".lnk") { throw "BLOCKED: Unknown EpoCanvas shortcut footprint." }
+    # WScript.Shell returns the target through the system ANSI code page and turns every other character into "?".
+    try { $shortcutTarget = [EpoCanvas.Acceptance.ShellLinks]::ReadTarget($file.path) } catch { throw "BLOCKED: Shortcut target could not be read: $($file.path)" }
+    $shortcutTargetIdentity = Get-DesktopAcceptanceFileIdentity $shortcutTarget
+    if (-not [string]::Equals($shortcutTargetIdentity, $expectedExeIdentity, [StringComparison]::OrdinalIgnoreCase)) { throw "BLOCKED: Shortcut target is outside the isolated installation: '$shortcutTarget' is not '$expectedExeIdentity'." }
+  }
 }
 
 function Enter-DesktopAcceptanceEnvironment {

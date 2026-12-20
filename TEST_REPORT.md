@@ -1141,3 +1141,35 @@ All four live flags were `0`; real provider requests: **0**. Product source is u
 | `pnpm exec prettier --check` (changed files) & `git diff --check`                                                                                                                                     |    0 | Formatted; no whitespace issues                                                                                                                                      |
 
 - Not verified locally: the .NET Core (`pwsh` 7) behavior of the new code, the installed-EXE offline tests and the uninstall. No installer or uninstaller was run locally.
+
+## 2026-12-21 — R07-A / CANDIDATE-DELIVERY: shortcut targets read through IShellLinkW
+
+### Remote CI observation (`1331a55e433f76e321fb6f9b593d85b23e53028b`, run `50656953342`)
+
+- Ubuntu `verify` (`156310933968`): **PASS**. Windows `package-windows` (`156311782431`) Steps 1–12: **PASS**; Step 6 took 101 s because the new `pwsh` 7 regression variant ran there.
+- Step 13: **FAIL** after 16 s at the owned-shortcut guard. Source-bound verify reported `verified:true, dirty:false, installerSha256:0e41b20fa7f055bcfea34306281b42951b06b4b1f0c4a57f8a98ebaa561fb87b`; the silent install succeeded and the installed bytes matched. The guard's message showed the shortcut target read back as `C:\Users\runneradmin\AppData\Local\Temp\EpoCanvas fresh ?? 1cabf28f2dc94f7ca5f30118714b0633\???? ???\EpoCanvas AI Workspace.exe`.
+
+### Controlled comparison (development host, Windows PowerShell 5.1, ANSI code page 936)
+
+| Shortcut written by  | Read by         | Target read back                          |
+| -------------------- | --------------- | ----------------------------------------- |
+| `IShellLinkW` (NSIS) | `IShellLinkW`   | Intact, including `独立安装 含空格 हिन्दी` |
+| `IShellLinkW` (NSIS) | `WScript.Shell` | `独立安装 含空格 ??????`                  |
+| `WScript.Shell`      | `WScript.Shell` | `独立安装 含空格 ??????`                  |
+| `WScript.Shell`      | `IShellLinkW`   | Intact                                    |
+
+The stored shortcut is correct. `WScript.Shell` converts the target through the system ANSI code page and replaces every other character with `?`.
+
+### Local verification after the reader fix (`C:/_work/EpoWork-R06-C-final`)
+
+All four live flags were `0`; real provider requests: **0**. Product source is unchanged from `a71b3f5`.
+
+| Command / check                                                                                                                                                                                       | Exit | Observed result                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---: | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm exec eslint scripts/desktop-installation-guards.test.mjs`                                                                                                                                       |    0 | 0 errors/warnings                                                                                                                                          |
+| Four guard suites (`node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs`) |    0 | **335 tests: 332 passed, 0 failed, 3 skipped** (owned-shortcut regression with a CJK/Devanagari install path passes on 5.1; `pwsh` 7 variant skipped here) |
+| Electron spelling probe (repository Electron 45.3.4, short-spelled launch and `--user-data-dir`)                                                                                                      |    — | `process.execPath` and `app.getPath("userData")` are reported in the spelling given                                                                        |
+| `pnpm exec prettier --check` (changed files) & `git diff --check`                                                                                                                                     |    0 | Formatted; no whitespace issues                                                                                                                            |
+
+- One draft of the updated test asserted that the ANSI reader returns the intact path; it failed as the comparison predicted and was corrected to assert the loss instead.
+- Not verified locally: the new reader under .NET Core, the installed-EXE offline tests, the uninstall and Steps 14–16.
