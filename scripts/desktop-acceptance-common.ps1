@@ -73,6 +73,8 @@ namespace EpoCanvas.Acceptance {
   public static class NativeMethods {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint buffer);
+    [DllImport("kernel32.dll")]
+    public static extern uint GetACP();
   }
   [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
   public class CShellLink { }

@@ -639,7 +639,10 @@ try { $null = Assert-DesktopAcceptanceOwnedFootprints $footprints $run } catch {
 foreach ($missing in @((Join-Path $install 'missing.exe'), (Join-Path $install '..\\missing.exe'), '', $install)) {
   try { $null = Get-DesktopAcceptanceFileIdentity $missing } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
 }
-ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identity; ansiReaderTarget = $readBack; ansiCodePage = [Text.Encoding]::Default.CodePage; exe = $exe; denied = $denied; version = $PSVersionTable.PSVersion.ToString() } -Compress;
+# Encoding.Default is always UTF-8 on .NET Core; the system ANSI code page decides what WScript.Shell loses.
+Import-DesktopAcceptanceInterop
+$ansiCodePage = [EpoCanvas.Acceptance.NativeMethods]::GetACP()
+ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identity; ansiReaderTarget = $readBack; ansiCodePage = $ansiCodePage; exe = $exe; denied = $denied; version = $PSVersionTable.PSVersion.ToString() } -Compress;
 `,
             process.env,
             executable,
@@ -654,7 +657,7 @@ ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identit
         );
         assert.equal(fold(result.identity), fold(canonical));
         // Documents the defect this covers: WScript.Shell loses every character outside the
-        // system ANSI code page, unless the host already uses a UTF-8 one.
+        // system ANSI code page, unless that code page is already UTF-8.
         assert.equal(result.ansiReaderTarget.includes("?"), result.ansiCodePage !== 65001);
         assert.equal(result.denied, 5);
       });

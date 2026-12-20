@@ -1173,3 +1173,8 @@ All four live flags were `0`; real provider requests: **0**. Product source is u
 
 - One draft of the updated test asserted that the ANSI reader returns the intact path; it failed as the comparison predicted and was corrected to assert the loss instead.
 - Not verified locally: the new reader under .NET Core, the installed-EXE offline tests, the uninstall and Steps 14–16.
+
+## 2026-12-21 — R07-A / CANDIDATE-DELIVERY: regression assertion used the real ANSI code page
+
+- Run `50659755344` (`43ad2f3`): Ubuntu `verify` (`156319672597`) **PASS**; Windows Step 6 (`156320302847`) **FAIL**: `not ok 126 - owned shortcut identity … (PowerShell 7)`, `expected: false, actual: true`. The Windows PowerShell 5.1 variant passed (`ok 125`). The guard's own assertions in the `pwsh` 7 variant had passed; the added documentation assertion read the code page from `Encoding.Default` (always 65001 on .NET Core).
+- After switching that assertion to `GetACP()`: four guard suites exit 0, **335 tests: 332 passed, 0 failed, 3 skipped**; ESLint, Prettier and `git diff --check` exit 0. The `pwsh` 7 variant is skipped on this host and is exercised by CI Step 6.
