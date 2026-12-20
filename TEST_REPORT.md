@@ -1120,3 +1120,24 @@ All four live flags were `0` and provider credential env vars were unset; real p
 
 - The first run of the new regression test failed its own count assertion (25 rejected instead of 27) because of a PowerShell `-f` precedence mistake in the test draft; the guard itself rejected all 27 shapes when invoked directly. The draft was corrected and the suite above is the rerun after that edit.
 - No installer or uninstaller was run locally; Step 13's install, installed-EXE offline tests and uninstall have never completed in CI and remain unverified until the next remote run.
+
+## 2026-12-21 — R07-A / CANDIDATE-DELIVERY: owned-shortcut identity across 8.3 aliases
+
+### Remote CI observation (`e70543f7955840b05cb40e5fc1175453dcd0a75d`, run `50654191508`)
+
+- Ubuntu `verify`: **PASS**. Windows `package-windows` (`156302921611`) Steps 1–12: **PASS**.
+- Step 13: the source-bound verifier reported `verified:true, dirty:false, installerSha256:867283941adaacbfd768e3f69989a73df64201c27812ba586a83919640cef35d`; the PE `ProductVersion` guard passed; the NSIS installer ran silently into the isolated directory and the installed EXE/ASAR/helper matched the artifact hashes; the registration matched. It then **FAILED** at `scripts/desktop-acceptance-common.ps1:190`, `BLOCKED: Shortcut target is outside the isolated installation.` (21 s). The failure summary reports installation `BLOCKED`, 0 PASS / 0 FAIL / 9 BLOCKED / 6 MANUAL.
+- Root cause: short (`C:\Users\RUNNER~1`) versus long (`C:\Users\runneradmin`) spelling of one file, compared unequal under .NET Core.
+
+### Local verification after the identity fix (`C:/_work/EpoWork-R06-C-final`)
+
+All four live flags were `0`; real provider requests: **0**. Product source is unchanged from `a71b3f5`; its earlier results are reused.
+
+| Command / check                                                                                                                                                                                       | Exit | Observed result                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local behavior probe (Windows PowerShell 5.1)                                                                                                                                                         |    — | `.lnk` saved with a short-spelled target reads back in long spelling; `GetFullPath` expands on 5.1                                                                   |
+| `pnpm exec eslint scripts/desktop-installation-guards.test.mjs`                                                                                                                                       |    0 | 0 errors/warnings                                                                                                                                                    |
+| Four guard suites (`node --test scripts/desktop-acceptance.test.mjs scripts/desktop-independent-verify.test.mjs scripts/desktop-installation-guards.test.mjs scripts/desktop-live-evidence.test.mjs`) |    0 | **335 tests: 332 passed, 0 failed, 3 skipped** (new owned-shortcut regression passes on 5.1; its `pwsh` 7 variant is skipped because `pwsh` 7 is not installed here) |
+| `pnpm exec prettier --check` (changed files) & `git diff --check`                                                                                                                                     |    0 | Formatted; no whitespace issues                                                                                                                                      |
+
+- Not verified locally: the .NET Core (`pwsh` 7) behavior of the new code, the installed-EXE offline tests and the uninstall. No installer or uninstaller was run locally.

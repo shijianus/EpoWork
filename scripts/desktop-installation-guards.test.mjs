@@ -587,3 +587,75 @@ ConvertTo-Json -InputObject @{ observed = $observed; systemSource = $systemSourc
     assert.equal(result.denied, 27);
   },
 );
+
+for (const [label, executable] of [
+  ["Windows PowerShell 5.1", "powershell.exe"],
+  ["PowerShell 7", "pwsh.exe"],
+]) {
+  test(
+    `owned shortcut identity ignores 8.3 aliases and still rejects foreign targets (${label})`,
+    windows,
+    (t) => {
+      if (executable === "pwsh.exe") {
+        const probe = powershell("$PSVersionTable.PSVersion.Major", process.env, executable);
+        if (probe.error?.code === "ENOENT") {
+          t.skip("PowerShell 7 is not installed");
+          return;
+        }
+        assert.equal(probe.status, 0, probe.error?.message || probe.stderr);
+        assert.ok(Number(probe.stdout.trim()) >= 7);
+      }
+      temporary((directory) => {
+        const result = json(
+          powershell(
+            `
+. ${literal(common)};
+$install = Join-Path ${literal(directory)} 'isolated install with a long directory name'
+$other = Join-Path ${literal(directory)} 'another installation'
+foreach ($created in @($install, $other)) { New-Item -ItemType Directory -Path $created -Force | Out-Null }
+$exe = Join-Path $install 'EpoCanvas AI Workspace.exe'
+[IO.File]::WriteAllBytes($exe, [byte[]]@(1, 2, 3))
+[IO.File]::WriteAllBytes((Join-Path $install 'Uninstall EpoCanvas AI Workspace.exe'), [byte[]]@(4, 5, 6))
+$foreignExe = Join-Path $other 'EpoCanvas AI Workspace.exe'
+[IO.File]::WriteAllBytes($foreignExe, [byte[]]@(1, 2, 3))
+$fso = New-Object -ComObject Scripting.FileSystemObject
+# The run and its registration keep the short spelling of the temporary root, as on a hosted runner.
+$shortInstall = $fso.GetFolder($install).ShortPath
+$shell = New-Object -ComObject WScript.Shell
+$ownedLink = Join-Path ${literal(directory)} 'EpoCanvas AI Workspace.lnk'
+$foreignLink = Join-Path ${literal(directory)} 'EpoCanvas AI Workspace (foreign).lnk'
+$shortcut = $shell.CreateShortcut($ownedLink); $shortcut.TargetPath = $fso.GetFile($exe).ShortPath; $shortcut.Save()
+$shortcut = $shell.CreateShortcut($foreignLink); $shortcut.TargetPath = $foreignExe; $shortcut.Save()
+$shortUninstaller = Join-Path $shortInstall 'Uninstall EpoCanvas AI Workspace.exe'
+$run = @{ installDirectory = $shortInstall; uninstaller = @{ path = $shortUninstaller } }
+$registration = @{ uninstallString = '"' + $shortUninstaller + '" /currentuser'; installLocation = $shortInstall }
+$footprints = @{ defaultDirectories = @(); registrations = @($registration); shortcuts = @(@{ path = $ownedLink }) }
+Assert-DesktopAcceptanceOwnedFootprints $footprints $run
+$readBack = $shell.CreateShortcut($ownedLink).TargetPath
+$identity = Get-DesktopAcceptanceFileIdentity $exe
+$denied = 0
+$footprints.shortcuts = @(@{ path = $foreignLink })
+try { $null = Assert-DesktopAcceptanceOwnedFootprints $footprints $run } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+foreach ($missing in @((Join-Path $install 'missing.exe'), (Join-Path $install '..\\missing.exe'), '', $install)) {
+  try { $null = Get-DesktopAcceptanceFileIdentity $missing } catch { if ($_.Exception.Message -notlike 'BLOCKED:*') { throw }; $denied++ }
+}
+ConvertTo-Json -InputObject @{ shortInstall = $shortInstall; identity = $identity; readBack = $readBack; exe = $exe; denied = $denied; version = $PSVersionTable.PSVersion.ToString() } -Compress;
+`,
+            process.env,
+            executable,
+          ),
+        );
+        const canonical = fs.realpathSync.native(result.exe);
+        const fold = (value) => value.toLowerCase();
+        // The fixture is only meaningful when the short spelling differs from the long one.
+        assert.notEqual(
+          fold(result.shortInstall),
+          fold(canonical.slice(0, -"\\EpoCanvas AI Workspace.exe".length)),
+        );
+        assert.equal(fold(result.identity), fold(canonical));
+        assert.equal(fold(result.readBack), fold(canonical));
+        assert.equal(result.denied, 5);
+      });
+    },
+  );
+}

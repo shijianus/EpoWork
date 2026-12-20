@@ -61,6 +61,23 @@ function Assert-DesktopAcceptancePath {
   $absolute
 }
 
+function Get-DesktopAcceptanceFileIdentity {
+  param([string]$Path)
+  if (-not $Path) { throw "BLOCKED: A path is required for identity comparison." }
+  # The shell reports a shortcut target in its long spelling while a temporary root can be an
+  # 8.3 alias (C:\Users\RUNNER~1), and .NET Core does not expand aliases in GetFullPath. Identity
+  # is the canonical long path of an existing file, for comparison only. It is never an operation path.
+  $absolute = Assert-DesktopAcceptancePath $Path
+  if (-not (Test-Path -LiteralPath $absolute -PathType Leaf)) { throw "BLOCKED: Expected an existing file for identity comparison: $Path" }
+  if (-not ("EpoCanvas.Acceptance.NativeMethods" -as [type])) {
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; namespace EpoCanvas.Acceptance { public static class NativeMethods { [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint buffer); } }'
+  }
+  $buffer = [Text.StringBuilder]::new(4096)
+  $length = [EpoCanvas.Acceptance.NativeMethods]::GetLongPathName($absolute, $buffer, [uint32]$buffer.Capacity)
+  if ($length -le 0 -or $length -ge $buffer.Capacity) { throw "BLOCKED: Could not resolve the canonical path: $Path" }
+  $buffer.ToString()
+}
+
 function Get-DesktopAcceptanceFile {
   param([string]$Path)
   $absolute = Assert-DesktopAcceptancePath $Path
@@ -180,14 +197,14 @@ function Assert-DesktopAcceptanceOwnedFootprints {
     $registeredInstallIdentity = (Assert-DesktopAcceptancePath $Footprints.registrations[0].installLocation).TrimEnd('\')
     if (-not [string]::Equals($registeredInstallIdentity, $runInstallIdentity, [StringComparison]::OrdinalIgnoreCase)) { throw "BLOCKED: Registration install location differs from the isolated directory." }
   }
-  $expectedExeIdentity = Assert-DesktopAcceptancePath ([IO.Path]::Combine($Run.installDirectory, "EpoCanvas AI Workspace.exe"))
+  $expectedExeIdentity = Get-DesktopAcceptanceFileIdentity ([IO.Path]::Combine($Run.installDirectory, "EpoCanvas AI Workspace.exe"))
   $shell = New-Object -ComObject WScript.Shell
   try {
     foreach ($file in $Footprints.shortcuts) {
       if ([IO.Path]::GetExtension($file.path) -ne ".lnk") { throw "BLOCKED: Unknown EpoCanvas shortcut footprint." }
       $link = $shell.CreateShortcut($file.path)
-      $shortcutTargetIdentity = Assert-DesktopAcceptancePath $link.TargetPath
-      if (-not [string]::Equals($shortcutTargetIdentity, $expectedExeIdentity, [StringComparison]::OrdinalIgnoreCase)) { throw "BLOCKED: Shortcut target is outside the isolated installation." }
+      $shortcutTargetIdentity = Get-DesktopAcceptanceFileIdentity $link.TargetPath
+      if (-not [string]::Equals($shortcutTargetIdentity, $expectedExeIdentity, [StringComparison]::OrdinalIgnoreCase)) { throw "BLOCKED: Shortcut target is outside the isolated installation: '$($link.TargetPath)' is not '$expectedExeIdentity'." }
     }
   } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
 }
