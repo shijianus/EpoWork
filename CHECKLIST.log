@@ -2,10 +2,11 @@
 
 项目名称: EpoCanvas AI Workspace (EpoWork)
 当前版本: 0.1.0-alpha
-最后更新时间: 2026-12-20 (Asia/Taipei)
+最后更新时间: 2026-12-21 (Asia/Taipei)
 [x] REPO-SYNC-20261215 — 当前开发分支 desktop/stage1-readiness 普通推送返回 Everything up-to-date，远端与本地提交均为 3848a96。其他工作树及 .zcode/ 保持原样。
 [x] REPO-SYNC-20261218 — 主工作区 desktop/stage1-readiness 已从 3848a96 快进至远端 R07-A 提交 5e412fc（入口未提交的 2026-12-15/16 记录已完整包含于远端并备份于本地 stash）；普通推送返回 Everything up-to-date，远端与本地均为 5e412fc64b788c43bd3a38de398f7d3de8072aa2。其他工作树及 .zcode/ 保持原样。
 [x] REPO-SYNC-20261220 — 主工作区 desktop/stage1-readiness 无未提交的已跟踪改动，普通推送（HTTP/1.1）返回 Everything up-to-date，本地与远端 origin/desktop/stage1-readiness 均为 9563d26526d2ddb8acc39fb4b9e4b4e5ecc083c2；已把本次同步记录提交并普通快进推送至远端。其他工作树及 .zcode/ 保持原样。
+[x] REPO-SYNC-20261221 — 主工作区 desktop/stage1-readiness 无未提交的已跟踪改动（仅 ?? .zcode/），git fetch origin --prune 后领先/落后均为 0，普通推送返回 Everything up-to-date，本地与远端 origin/desktop/stage1-readiness 均为 509b9be08657df7024a7a2ac5d2bb79dd4a48a88；已把本次同步记录提交并普通快进推送至远端。其他工作树及 .zcode/ 保持原样、未推送：11 个其他本地分支共 22 个提交不在任何远端分支上，git cherry 对照远端开发分支，17 个有等价补丁，5 个没有（7805b1a 为纯记录提交；6c6f72b、d5f0eeb、cf72235、4ab5f14 为修复分支原始提交，其触及文件与远端 head 有差异，是否已全部并入远端未判定）。
 当前开发阶段: DESKTOP-P1 — Local-first Desktop (Windows EXE) + Optional Cloudflare Web
 当前任务：R07-A / CANDIDATE-DELIVERY（CI Step 13 工具链多 PATH 修复） — SOURCE_CONVERGENCE=PASS；SOURCE_E2E=PASS（38/38 零重试）；全仓静态/build/四套守卫（330 PASS/2 环境 SKIP）/Native Smoke（25/25）及准确 5e412fc/df1919c Vitest（621 PASS/3 live SKIP）均通过；已修复 Windows Actions 多 Node/pnpm PATH 枚举缺陷并普通快进推送至 origin/desktop/stage1-readiness，核对完整 CI 与 Windows 候选产物。Win10/11 客户端安装、R07-B 安装态恢复切换及真实 Provider 保持独立门槛，STAGE1_RC 仍 BLOCKED。
 历史摘要（双方原始记录保留；R03-B历史测试证据状态仍为NOT_VERIFIED，本轮整合后的新证据见R03-C-FINAL条目）：

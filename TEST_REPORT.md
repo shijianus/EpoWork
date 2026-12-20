@@ -1178,3 +1178,10 @@ All four live flags were `0`; real provider requests: **0**. Product source is u
 
 - Run `50659755344` (`43ad2f3`): Ubuntu `verify` (`156319672597`) **PASS**; Windows Step 6 (`156320302847`) **FAIL**: `not ok 126 - owned shortcut identity … (PowerShell 7)`, `expected: false, actual: true`. The Windows PowerShell 5.1 variant passed (`ok 125`). The guard's own assertions in the `pwsh` 7 variant had passed; the added documentation assertion read the code page from `Encoding.Default` (always 65001 on .NET Core).
 - After switching that assertion to `GetACP()`: four guard suites exit 0, **335 tests: 332 passed, 0 failed, 3 skipped**; ESLint, Prettier and `git diff --check` exit 0. The `pwsh` 7 variant is skipped on this host and is exercised by CI Step 6.
+
+## 2026-12-21 — Primary worktree push verification
+
+- `git status --short` reported only `?? .zcode/`; `git fetch origin --prune` and `git rev-list --left-right --count HEAD...origin/desktop/stage1-readiness` exited 0 (`0 0` at `509b9be08657df7024a7a2ac5d2bb79dd4a48a88`).
+- `git push origin desktop/stage1-readiness` exited 0 with `Everything up-to-date`; `git ls-remote origin refs/heads/desktop/stage1-readiness` confirmed `509b9be08657df7024a7a2ac5d2bb79dd4a48a88`.
+- `git rev-list --count <branch> --not --remotes` over the 20 local branches reported 22 commits on 11 branches that are on no remote branch; `git cherry origin/desktop/stage1-readiness <branch>` classified 17 as patch-equivalent on the remote development branch and 5 as unmatched.
+- Checked `CHECKLIST.log`, `IMPLEMENTATION_LOG.md`, and `TEST_REPORT.md` (`pnpm exec prettier --check CHECKLIST.log IMPLEMENTATION_LOG.md TEST_REPORT.md` and `git diff --check` exit 0), then committed and pushed the ledger sync fast-forward to `origin/desktop/stage1-readiness`. No product tests were rerun during this Git push check.
